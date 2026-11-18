@@ -1,0 +1,21 @@
+# The agent runs as the desktop user so it can read their X session.
+#   systemctl enable --now rdesk-agent@alice
+[Unit]
+Description=rdesk agent for %i
+After=network-online.target rdesk-desktop@%i.service
+Wants=network-online.target
+
+[Service]
+User=%i
+Environment=DISPLAY=:0
+Environment=RUST_LOG=info
+ExecStart=/usr/local/bin/rdesk-agent run
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.config/rdesk
+
+[Install]
+WantedBy=multi-user.target

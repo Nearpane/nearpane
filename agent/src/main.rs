@@ -1,0 +1,340 @@
+//! rdesk-agent: runs on the user's Linux server and serves its X11 desktop to
+//! browsers over WebRTC. It only makes outbound connections (to the signaling
+//! server, and WebRTC/TURN), so the server needs no open ports.
+
+mod auth;
+mod clipboard;
+mod config;
+mod display;
+mod input;
+mod media;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+
+use config::Config;
+use media::{Encoder, IceServer, Links, MediaOpts, Peer};
+
+#[derive(Parser)]
+#[command(name = "rdesk-agent", version, about = "Stream this machine's X11 desktop to your browser")]
+struct Cli {
+    /// Config file (default: $XDG_CONFIG_HOME/rdesk/agent.json)
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create a device id and key, and print the connect link.
+    Init {
+        /// Signaling server base URL, e.g. wss://rdesk.example.com
+        #[arg(long)]
+        signal_url: String,
+        /// Web client base URL (defaults to signal URL with http(s)).
+        #[arg(long)]
+        web_url: Option<String>,
+        /// Overwrite an existing config.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Print the connect link.
+    Link,
+    /// Generate a new key (old links stop working).
+    ResetKey,
+    /// Run the agent.
+    Run {
+        /// X display to capture and control.
+        #[arg(long, env = "DISPLAY", default_value = ":0")]
+        display: String,
+        #[arg(long, value_enum, default_value_t = Encoder::Auto)]
+        encoder: Encoder,
+        #[arg(long, default_value_t = 30)]
+        fps: u32,
+        #[arg(long, default_value_t = 4000)]
+        bitrate_kbps: u32,
+        /// Ignore browser requests to resize the X screen.
+        #[arg(long)]
+        no_resize: bool,
+    },
+}
+
+/// Internal control messages from GStreamer/data-channel threads to the main loop.
+pub enum Ctl {
+    EndSession { sid: String, reason: String },
+}
+
+fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,arboard=warn".into()))
+        .init();
+    let cli = Cli::parse();
+    let path = cli.config.unwrap_or_else(Config::default_path);
+
+    match cli.cmd {
+        Cmd::Init { signal_url, web_url, force } => {
+            if path.exists() && !force {
+                anyhow::bail!("{} already exists (use --force to replace it, or `link` to show it)", path.display());
+            }
+            let web_url = web_url.unwrap_or_else(|| signal_url.replacen("wss://", "https://", 1).replacen("ws://", "http://", 1));
+            let cfg = Config::new(signal_url, web_url);
+            cfg.save(&path)?;
+            println!("Saved {}\n\nConnect link (keep it secret, it grants full access):\n\n  {}\n", path.display(), cfg.connect_link());
+        }
+        Cmd::Link => println!("{}", Config::load(&path)?.connect_link()),
+        Cmd::ResetKey => {
+            let mut cfg = Config::load(&path)?;
+            cfg.key = auth::random_b64(32);
+            cfg.save(&path)?;
+            println!("New key saved; old links no longer work. Restart the agent, then use:\n\n  {}\n", cfg.connect_link());
+        }
+        Cmd::Run { display, encoder, fps, bitrate_kbps, no_resize } => {
+            let cfg = Config::load(&path)?;
+            let opts = MediaOpts {
+                display,
+                encoder,
+                fps: fps.clamp(5, 60),
+                bitrate_kbps: bitrate_kbps.clamp(300, 50_000),
+                allow_resize: !no_resize,
+            };
+            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run(cfg, opts))?;
+        }
+    }
+    Ok(())
+}
+
+async fn run(cfg: Config, opts: MediaOpts) -> Result<()> {
+    gst::init()?;
+    // arboard and xrandr find the X server through $DISPLAY.
+    std::env::set_var("DISPLAY", &opts.display);
+    if let Ok((w, h)) = display::current_size(&opts.display) {
+        tracing::info!("capturing {} at {w}x{h}", opts.display);
+    }
+
+    let key = Arc::new(cfg.key_bytes()?);
+    let input = input::spawn(opts.display.clone())?;
+    let active_dc: Arc<Mutex<Option<gst_webrtc::WebRTCDataChannel>>> = Arc::default();
+    let clip = {
+        let active_dc = active_dc.clone();
+        clipboard::spawn(move |text| {
+            if let Some(dc) = active_dc.lock().unwrap().as_ref() {
+                dc.send_string(Some(&json!({ "t": "clip", "text": text }).to_string()));
+            }
+        })
+    };
+
+    tracing::info!("device {}; signaling {}", cfg.device_id, cfg.signal_url);
+    let mut backoff = Duration::from_secs(1);
+    let mut lockout = Lockout::default();
+    loop {
+        let started = Instant::now();
+        let (ws_tx, ws_rx) = mpsc::unbounded_channel();
+        let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
+        let links = Links { key: key.clone(), ws: ws_tx, ctl: ctl_tx, input: input.clone(), clip: clip.clone(), active_dc: active_dc.clone() };
+        let mut agent = Agent { opts: opts.clone(), links, sessions: HashMap::new(), lockout: &mut lockout };
+        match connection(&cfg, &mut agent, ws_rx, ctl_rx).await {
+            Ok(()) => tracing::warn!("signaling connection closed"),
+            Err(e) => tracing::warn!("signaling error: {e:#}"),
+        }
+        agent.end_all();
+        if started.elapsed() > Duration::from_secs(60) {
+            backoff = Duration::from_secs(1);
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(30));
+    }
+}
+
+async fn connection(
+    cfg: &Config,
+    agent: &mut Agent<'_>,
+    mut ws_rx: mpsc::UnboundedReceiver<Value>,
+    mut ctl_rx: mpsc::UnboundedReceiver<Ctl>,
+) -> Result<()> {
+    let (ws, _) = tokio_tungstenite::connect_async(cfg.agent_ws_url()).await.context("connect to signaling server")?;
+    let (mut sink, mut stream) = ws.split();
+    let mut keepalive = tokio::time::interval(Duration::from_secs(25));
+    loop {
+        tokio::select! {
+            msg = stream.next() => match msg {
+                Some(Ok(Message::Text(t))) => agent.handle(&t),
+                Some(Ok(Message::Close(_))) | None => return Ok(()),
+                Some(Err(e)) => return Err(e.into()),
+                _ => {}
+            },
+            Some(v) = ws_rx.recv() => sink.send(Message::Text(v.to_string())).await?,
+            Some(c) = ctl_rx.recv() => agent.handle_ctl(c),
+            // Writing regularly also flushes queued pongs to the server's pings.
+            _ = keepalive.tick() => sink.send(Message::Text(json!({ "type": "keepalive" }).to_string())).await?,
+        }
+    }
+}
+
+/// Brute-force guard: after 5 failed auths in 10 minutes, refuse for 5 minutes.
+#[derive(Default)]
+struct Lockout {
+    failures: VecDeque<Instant>,
+    until: Option<Instant>,
+}
+
+impl Lockout {
+    fn locked(&self) -> bool {
+        self.until.is_some_and(|t| Instant::now() < t)
+    }
+    fn fail(&mut self) {
+        let now = Instant::now();
+        self.failures.push_back(now);
+        while self.failures.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(600)) {
+            self.failures.pop_front();
+        }
+        if self.failures.len() >= 5 {
+            tracing::warn!("too many failed connection attempts; refusing new ones for 5 minutes");
+            self.until = Some(now + Duration::from_secs(300));
+            self.failures.clear();
+        }
+    }
+}
+
+enum State {
+    Joined,
+    Challenged { nonce: String },
+    Active(Peer),
+}
+
+struct Session {
+    ice: Vec<IceServer>,
+    state: State,
+}
+
+struct Agent<'a> {
+    opts: MediaOpts,
+    links: Links,
+    sessions: HashMap<String, Session>,
+    lockout: &'a mut Lockout,
+}
+
+impl Agent<'_> {
+    fn send(&self, v: Value) {
+        let _ = self.links.ws.send(v);
+    }
+
+    fn bye(&mut self, sid: &str, reason: &str) {
+        self.send(json!({ "type": "bye", "sid": sid, "reason": reason }));
+        self.drop_session(sid);
+    }
+
+    fn drop_session(&mut self, sid: &str) {
+        if let Some(s) = self.sessions.remove(sid) {
+            if matches!(s.state, State::Active(_)) {
+                *self.links.active_dc.lock().unwrap() = None;
+                let _ = self.links.input.send(input::InputEvent::Reset);
+                tracing::info!("[{sid}] session ended");
+            }
+        }
+    }
+
+    fn end_all(&mut self) {
+        let sids: Vec<String> = self.sessions.keys().cloned().collect();
+        for sid in sids {
+            self.drop_session(&sid);
+        }
+    }
+
+    fn handle_ctl(&mut self, c: Ctl) {
+        match c {
+            Ctl::EndSession { sid, reason } => {
+                if self.sessions.contains_key(&sid) {
+                    self.bye(&sid, &reason);
+                }
+            }
+        }
+    }
+
+    fn handle(&mut self, text: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(text) else { return };
+        let ty = v.get("type").and_then(Value::as_str).unwrap_or_default();
+        let sid = v.get("sid").and_then(Value::as_str).unwrap_or_default().to_string();
+        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default();
+
+        match ty {
+            "registered" => tracing::info!("registered with signaling server; waiting for browsers"),
+            "client-joined" => {
+                let ice = serde_json::from_value(v.get("iceServers").cloned().unwrap_or_default()).unwrap_or_default();
+                self.sessions.insert(sid, Session { ice, state: State::Joined });
+            }
+            "client-left" | "bye" => self.drop_session(&sid),
+            "hello" => {
+                let cnonce = s("cnonce");
+                let Some(sess) = self.sessions.get_mut(&sid) else { return };
+                if !matches!(sess.state, State::Joined) || cnonce.is_empty() || cnonce.len() > 128 {
+                    return;
+                }
+                let nonce = auth::random_b64(16);
+                let proof = auth::mac(&self.links.key, "agent", &sid, cnonce);
+                sess.state = State::Challenged { nonce: nonce.clone() };
+                self.send(json!({ "type": "challenge", "sid": sid, "nonce": nonce, "proof": proof }));
+            }
+            "auth" => {
+                let nonce = match self.sessions.get(&sid) {
+                    Some(Session { state: State::Challenged { nonce }, .. }) => nonce.clone(),
+                    _ => return,
+                };
+                if self.lockout.locked() {
+                    return self.bye(&sid, "too many failed attempts; try again later");
+                }
+                if !auth::verify(&self.links.key, "client", &sid, &nonce, s("mac")) {
+                    tracing::warn!("[{sid}] authentication failed");
+                    self.lockout.fail();
+                    return self.bye(&sid, "authentication failed");
+                }
+                // One viewer at a time: the newest authenticated browser wins.
+                let others: Vec<String> =
+                    self.sessions.iter().filter(|(k, v)| **k != sid && matches!(v.state, State::Active(_))).map(|(k, _)| k.clone()).collect();
+                for other in others {
+                    self.bye(&other, "another browser connected");
+                }
+                let ice = self.sessions[&sid].ice.clone();
+                match Peer::start(&sid, &self.opts, &ice, &self.links) {
+                    Ok(peer) => {
+                        tracing::info!("[{sid}] authenticated; streaming");
+                        self.sessions.get_mut(&sid).unwrap().state = State::Active(peer);
+                    }
+                    Err(e) => {
+                        tracing::error!("[{sid}] could not start stream: {e:#}");
+                        self.bye(&sid, "agent could not start the stream");
+                    }
+                }
+            }
+            "answer" => {
+                let sdp = s("sdp");
+                if !auth::verify(&self.links.key, "answer", &sid, sdp, s("mac")) {
+                    return self.bye(&sid, "answer failed integrity check");
+                }
+                let res = match self.sessions.get(&sid) {
+                    Some(Session { state: State::Active(peer), .. }) => peer.set_answer(sdp),
+                    _ => return,
+                };
+                if let Err(e) = res {
+                    tracing::warn!("[{sid}] {e:#}");
+                    self.bye(&sid, "bad answer");
+                }
+            }
+            "ice" => {
+                if let Some(Session { state: State::Active(peer), .. }) = self.sessions.get(&sid) {
+                    let mline = v.get("sdpMLineIndex").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    peer.add_ice(mline, s("candidate"));
+                }
+            }
+            _ => {}
+        }
+    }
+}

@@ -1,0 +1,4 @@
+agent/target/
+signal/node_modules/
+*.log
+agent.json

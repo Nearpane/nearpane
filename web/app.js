@@ -1,0 +1,245 @@
+// rdesk web client: signaling, end-to-end auth, WebRTC receive, reconnects.
+
+import { importDeviceKey, mac, parseConnectLocation, randomNonce, verifyMac } from './protocol.js';
+import { attachInput } from './input.js';
+
+const $ = (id) => document.getElementById(id);
+const video = $('screen');
+const overlay = $('overlay');
+const statsEl = $('stats');
+
+function setStatus(text, detail = '', error = false) {
+  overlay.hidden = false;
+  overlay.classList.toggle('error', error);
+  $('status').textContent = text;
+  $('detail').textContent = detail;
+}
+
+const link = parseConnectLocation(location);
+if (!link) {
+  setStatus('Invalid link', 'Open the full link printed by `rdesk-agent link`, including the part after #.', true);
+  throw new Error('invalid link');
+}
+// Keep the key out of history/screenshots of the address bar once read.
+history.replaceState(null, '', `/c/${link.deviceId}`);
+const keyPromise = importDeviceKey(link.key).catch(() => null);
+
+let attempt = 0;
+let session = null;
+let resizedThisSession = false;
+
+async function connect() {
+  const key = await keyPromise;
+  if (!key) return setStatus('Invalid link', 'The key in this link is malformed.', true);
+
+  session?.close();
+  const s = (session = new Session(key));
+  try {
+    await s.run();
+  } catch (e) {
+    console.warn('session ended:', e);
+  }
+  if (session !== s) return; // superseded
+  if (s.fatal) return setStatus(s.fatal, '', true);
+  const delay = s.reason === 'resize' ? 200 : Math.min(30_000, 1000 * 2 ** Math.min(attempt++, 5));
+  setStatus(s.reason === 'resize' ? 'Resizing…' : 'Reconnecting…', s.reason && s.reason !== 'resize' ? s.reason : '');
+  setTimeout(connect, delay);
+}
+
+class Session {
+  constructor(key) {
+    this.key = key;
+    this.reason = '';
+    this.fatal = '';
+    this.closed = false;
+  }
+
+  close() {
+    this.closed = true;
+    this.detachInput?.();
+    clearInterval(this.statsTimer);
+    this.pc?.close();
+    this.ws?.close();
+  }
+
+  run() {
+    return new Promise((resolve) => {
+      this.done = (reason) => {
+        if (this.closed) return;
+        this.reason ||= reason;
+        this.close();
+        resolve();
+      };
+      setStatus('Connecting…');
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      this.ws = new WebSocket(`${proto}://${location.host}/ws/client?id=${encodeURIComponent(link.deviceId)}`);
+      this.ws.onmessage = (ev) => this.onSignal(JSON.parse(ev.data)).catch((e) => this.done(String(e)));
+      this.ws.onclose = () => this.done('connection to server closed');
+      this.ws.onerror = () => this.done('cannot reach server');
+    });
+  }
+
+  send(msg) {
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+  }
+
+  async onSignal(msg) {
+    switch (msg.type) {
+      case 'config': {
+        this.sid = msg.sid;
+        this.iceServers = msg.iceServers;
+        this.cnonce = randomNonce();
+        setStatus('Authenticating…');
+        this.send({ type: 'hello', cnonce: this.cnonce });
+        break;
+      }
+      case 'challenge': {
+        // The agent must prove it holds the key before we reveal anything.
+        if (!(await verifyMac(this.key, 'agent', this.sid, this.cnonce, msg.proof))) {
+          this.fatal = "Key mismatch: this link's key doesn't match the agent. It's probably an old link (run `rdesk-agent link` for the current one).";
+          return this.done('agent auth failed');
+        }
+        this.send({ type: 'auth', mac: await mac(this.key, 'client', this.sid, msg.nonce) });
+        setStatus('Starting stream…');
+        break;
+      }
+      case 'offer': {
+        if (!(await verifyMac(this.key, 'offer', this.sid, msg.sdp, msg.mac))) {
+          this.fatal = 'Connection tampered with (offer failed integrity check).';
+          return this.done('bad offer mac');
+        }
+        await this.answer(msg.sdp);
+        break;
+      }
+      case 'ice':
+        if (this.pc && msg.candidate) {
+          await this.pc.addIceCandidate({ candidate: msg.candidate, sdpMLineIndex: msg.sdpMLineIndex }).catch(() => {});
+        }
+        break;
+      case 'bye':
+        if (msg.reason === 'authentication failed') this.fatal = 'Wrong key. Get a fresh link with `rdesk-agent link`.';
+        if (msg.reason?.startsWith('too many')) this.fatal = msg.reason;
+        return this.done(msg.reason || 'agent ended the session');
+      case 'error':
+        if (msg.code === 'offline') return this.done('Agent is offline. Is rdesk-agent running?');
+        return this.done(msg.message || 'server error');
+    }
+  }
+
+  async answer(offerSdp) {
+    const pc = (this.pc = new RTCPeerConnection({ iceServers: this.iceServers, bundlePolicy: 'max-bundle' }));
+    const channels = {};
+
+    pc.ontrack = (e) => {
+      // Ask the browser to play frames as soon as they decode.
+      try {
+        e.receiver.jitterBufferTarget = 0;
+      } catch {}
+      try {
+        e.receiver.playoutDelayHint = 0;
+      } catch {}
+      video.srcObject = e.streams[0] ?? new MediaStream([e.track]);
+      video.play().catch(() => {});
+    };
+    pc.ondatachannel = (e) => {
+      channels[e.channel.label] = e.channel;
+      if (e.channel.label === 'input') {
+        e.channel.onmessage = (m) => this.onAgentMessage(JSON.parse(m.data));
+      }
+    };
+    pc.onicecandidate = (e) => {
+      if (e.candidate) this.send({ type: 'ice', candidate: e.candidate.candidate, sdpMLineIndex: e.candidate.sdpMLineIndex ?? 0 });
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') {
+        attempt = 0;
+        overlay.hidden = true;
+        $('toolbar').hidden = false;
+        video.focus();
+      } else if (pc.connectionState === 'failed') {
+        this.done('network path failed (is a TURN relay configured?)');
+      }
+    };
+    video.onloadedmetadata = () => this.maybeFit(false);
+
+    this.detachInput = attachInput(video, channels);
+    this.statsTimer = setInterval(() => this.updateStats(), 1000);
+
+    await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    const sdp = pc.localDescription.sdp;
+    this.send({ type: 'answer', sdp, mac: await mac(this.key, 'answer', this.sid, sdp) });
+    this.channels = channels;
+  }
+
+  onAgentMessage(msg) {
+    if (msg.t === 'clip' && typeof msg.text === 'string') {
+      navigator.clipboard?.writeText(msg.text).catch(() => {});
+    }
+  }
+
+  /** Ask the agent to match the remote screen to this window (once per session). */
+  maybeFit(force) {
+    const dc = this.channels?.input;
+    if (!dc || dc.readyState !== 'open') return;
+    const w = Math.round(window.innerWidth / 8) * 8;
+    const h = Math.round(window.innerHeight / 8) * 8;
+    const off = Math.abs(video.videoWidth - w) > 32 || Math.abs(video.videoHeight - h) > 32;
+    if ((force || (off && !resizedThisSession)) && localStorage.getItem('rdesk.autofit') !== '0') {
+      resizedThisSession = true;
+      dc.send(JSON.stringify({ t: 'resize', w, h }));
+    }
+  }
+
+  async updateStats() {
+    if (statsEl.hidden || !this.pc) return;
+    const report = await this.pc.getStats();
+    let rtt = '-';
+    let fps = '-';
+    let kbps = '-';
+    let lost = '-';
+    let codec = '-';
+    let jitter = '-';
+    report.forEach((r) => {
+      if (r.type === 'candidate-pair' && r.nominated && r.currentRoundTripTime != null) rtt = `${Math.round(r.currentRoundTripTime * 1000)} ms`;
+      if (r.type === 'inbound-rtp' && r.kind === 'video') {
+        fps = r.framesPerSecond ?? '-';
+        lost = r.packetsLost;
+        if (r.jitterBufferEmittedCount) jitter = `${Math.round((r.jitterBufferDelay / r.jitterBufferEmittedCount) * 1000)} ms`;
+        if (this.lastBytes != null) kbps = Math.round(((r.bytesReceived - this.lastBytes) * 8) / 1000);
+        this.lastBytes = r.bytesReceived;
+        codec = report.get(r.codecId)?.mimeType ?? '-';
+      }
+    });
+    statsEl.textContent = `${video.videoWidth}x${video.videoHeight}  ${codec}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}`;
+  }
+}
+
+// Toolbar and shortcuts
+$('btn-fullscreen').onclick = async () => {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  await document.documentElement.requestFullscreen().catch(() => {});
+  // In fullscreen, Chromium lets us capture Esc, Alt-Tab, Meta, etc.
+  await navigator.keyboard?.lock?.().catch(() => {});
+  video.focus();
+};
+$('btn-fit').onclick = () => {
+  resizedThisSession = false;
+  session?.maybeFit(true);
+};
+const toggleStats = () => (statsEl.hidden = !statsEl.hidden);
+$('btn-stats').onclick = toggleStats;
+window.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && e.altKey && e.shiftKey && e.code === 'KeyS') toggleStats();
+});
+let fitTimer;
+window.addEventListener('resize', () => {
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(() => {
+    resizedThisSession = false;
+    session?.maybeFit(false);
+  }, 600);
+});
+
+connect();

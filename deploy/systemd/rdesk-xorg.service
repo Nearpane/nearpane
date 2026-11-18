@@ -1,0 +1,10 @@
+[Unit]
+Description=rdesk headless X server (:0, dummy driver)
+After=network.target
+
+[Service]
+ExecStart=/usr/lib/xorg/Xorg :0 -config /etc/X11/rdesk-dummy.conf -noreset -nolisten tcp -logfile /var/log/rdesk-xorg.log
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

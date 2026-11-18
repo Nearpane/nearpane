@@ -1,0 +1,36 @@
+[package]
+name = "rdesk-agent"
+version = "0.1.0"
+edition = "2021"
+description = "rdesk host agent: streams an X11 desktop to the browser over WebRTC"
+license = "UNLICENSED"
+publish = false
+
+[[bin]]
+name = "rdesk-agent"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+arboard = { version = "3", default-features = false }
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+gst = { package = "gstreamer", version = "0.23" }
+gst-sdp = { package = "gstreamer-sdp", version = "0.23" }
+# v1_22: data channels + transceiver props; Debian 13 / Ubuntu 24.04 ship >= 1.22
+gst-webrtc = { package = "gstreamer-webrtc", version = "0.23", features = ["v1_22"] }
+hmac = "0.12"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+x11rb = { version = "0.13", features = ["xtest"] }
+
+[profile.release]
+lto = "thin"
+strip = true

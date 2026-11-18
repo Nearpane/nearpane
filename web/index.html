@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="referrer" content="no-referrer" />
+    <title>rdesk</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <video id="screen" autoplay playsinline muted disablepictureinpicture></video>
+
+    <div id="overlay" role="status" aria-live="polite">
+      <div class="card">
+        <div class="spinner" aria-hidden="true"></div>
+        <p id="status">Starting…</p>
+        <p id="detail" class="muted"></p>
+      </div>
+    </div>
+
+    <div id="toolbar" hidden>
+      <button id="btn-fullscreen" title="Fullscreen (captures Alt-Tab, Win key)">⛶</button>
+      <button id="btn-fit" title="Resize remote screen to this window">⤢</button>
+      <button id="btn-stats" title="Show stats (Ctrl+Alt+Shift+S)">ⓘ</button>
+    </div>
+
+    <pre id="stats" hidden></pre>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
