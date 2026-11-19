@@ -287,9 +287,14 @@ struct EncCtl {
     max_kbps: u32,
 }
 
-/// Once a second: probe RTT, read the receiver's RTCP loss counters, update
-/// the controller, apply the new target to the encoder, and report it to the
-/// browser. Ends when the peer's pipeline is torn down.
+/// RTT probes per controller interval. The controller sees the minimum, so a
+/// momentary queue (one big frame sitting in a router for a moment) is
+/// filtered out, while a sustained queue shows up in every probe.
+const PROBES_PER_TICK: u32 = 5;
+
+/// Probe RTT several times a second; once a second read the receiver's RTCP
+/// loss counters, update the controller, apply the new target to the encoder,
+/// and report it to the browser. Ends when the peer's pipeline is torn down.
 fn spawn_rate_control(
     sid: &str,
     webrtc: &gst::Element,
@@ -303,11 +308,18 @@ fn spawn_rate_control(
         let mut ctl = rate::Controller::new(MIN_KBPS, enc.max_kbps);
         let mut prev: Option<(u64, i64)> = None; // (packets sent, packets lost)
         let mut applied = ctl.target_kbps();
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
+        let open = |dc: &WebRTCDataChannel| dc.ready_state() == gst_webrtc::WebRTCDataChannelState::Open;
+        for n in 1u64.. {
+            std::thread::sleep(std::time::Duration::from_millis(1000 / PROBES_PER_TICK as u64));
             let (Some(webrtc), Some(encoder)) = (webrtc.upgrade(), enc.enc.upgrade()) else { return };
             if webrtc.current_state() != gst::State::Playing {
                 return;
+            }
+            if open(&probe_dc) {
+                probe_dc.send_string(Some(&json!({ "t": "ping", "ts": pinger.now_ms() }).to_string()));
+            }
+            if n % PROBES_PER_TICK as u64 != 0 {
+                continue;
             }
             let Some(fb) = read_feedback(&webrtc) else { continue };
             // Loss over this interval, from cumulative counters.
@@ -319,9 +331,6 @@ fn spawn_rate_control(
             };
             prev = Some((fb.sent, fb.lost));
             let rtt = pinger.take().or(fb.rtt.filter(|r| *r > 0.0));
-            if probe_dc.ready_state() == gst_webrtc::WebRTCDataChannelState::Open {
-                probe_dc.send_string(Some(&json!({ "t": "ping", "ts": pinger.now_ms() }).to_string()));
-            }
             let sample = rate::Sample { loss, rtt };
             let (target, verdict) = ctl.update(sample);
             if target != applied {
@@ -333,7 +342,7 @@ fn spawn_rate_control(
                 );
                 applied = target;
             }
-            if let Some(dc) = dc.lock().unwrap().as_ref() {
+            if let Some(dc) = dc.lock().unwrap().as_ref().filter(|dc| open(dc)) {
                 let msg = json!({
                     "t": "rate",
                     "kbps": target,
@@ -471,7 +480,7 @@ fn encoder_desc(opts: &MediaOpts) -> Result<(String, &'static str, u32)> {
         ),
         Encoder::X264 => (
             format!(
-                "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} key-int-max={{gop}} bframes=0 \
+                "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} vbv-buf-capacity=150 key-int-max={{gop}} bframes=0 \
                  ! video/x-h264,profile=constrained-baseline"
             ),
             "I420",

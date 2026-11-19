@@ -39,6 +39,8 @@ pub struct Controller {
     prev_queue: Option<f64>,
     /// No decrease before this tick.
     cut_allowed_at: u64,
+    /// No congestion seen yet this session: ramp up faster.
+    slow_start: bool,
 }
 
 /// Loss above this is congestion (back off).
@@ -75,6 +77,7 @@ impl Controller {
             hold_until: 0,
             prev_queue: None,
             cut_allowed_at: 0,
+            slow_start: true,
         }
     }
 
@@ -133,14 +136,17 @@ impl Controller {
         }
         match verdict {
             Verdict::Congested => {
+                self.slow_start = false;
                 self.target = (self.target * DECREASE).max(self.min_kbps as f64);
                 self.hold_until = self.tick + HOLD_TICKS;
                 self.cut_allowed_at = self.tick + 1 + CUT_COOLDOWN_TICKS;
             }
             Verdict::Mild => {}
             Verdict::Clear if self.tick >= self.hold_until => {
-                // +5% or +150 kbps per second, whichever is larger.
-                let step = (self.target * 0.05).max(150.0);
+                // +5% or +150 kbps per second, whichever is larger; +15% until
+                // the first congestion, so a good path reaches the cap quickly.
+                let pct = if self.slow_start { 0.15 } else { 0.05 };
+                let step = (self.target * pct).max(150.0);
                 self.target = (self.target + step).min(self.max_kbps as f64);
             }
             Verdict::Clear => {}
@@ -258,6 +264,25 @@ mod tests {
         let targets: Vec<u32> = losses.iter().map(|&loss| c.update(Sample { loss, rtt: Some(0.2) }).0).collect();
         // 4000 -> 2800, hold, hold, 1960, hold, hold, 1372, hold, hold
         assert_eq!(targets, [2800, 2800, 2800, 1960, 1960, 1960, 1372, 1372, 1372]);
+    }
+
+    #[test]
+    fn slow_start_reaches_cap_fast_then_ramps_gently() {
+        let mut c = Controller::new(300, 4000);
+        let mut secs = 0;
+        while c.target_kbps() < 4000 {
+            c.update(clean(0.3));
+            secs += 1;
+        }
+        assert!(secs <= 6, "took {secs} s to reach the cap");
+        // After a congestion event, increases drop back to +5%.
+        c.update(Sample { loss: 0.2, rtt: Some(0.3) });
+        for _ in 0..3 {
+            c.update(clean(0.3)); // hold period
+        }
+        let before = c.target_kbps();
+        let (after, _) = c.update(clean(0.3));
+        assert_eq!(after, before + 150, "{before} -> {after}");
     }
 
     #[test]
