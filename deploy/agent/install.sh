@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # rdesk agent installer (Debian 12+/Ubuntu 22.04+).
 #
-#   sudo ./install.sh --user alice --signal wss://rdesk.example.com [--binary ./rdesk-agent] [--desktop]
+#   sudo ./install.sh --user alice [--signal wss://rdesk.example.com] [--binary ./rdesk-agent] [--desktop]
 #
+# --signal   service URL; only needed if the binary wasn't built with
+#            RDESK_PROD_SIGNAL_URL (release builds for the hosted service are).
 # --desktop  also installs a headless X server (dummy driver) + XFCE, for
 #            servers without a desktop. Omit it to share an existing X session.
 #
@@ -22,13 +24,13 @@ while [[ $# -gt 0 ]]; do
     --signal) SIGNAL="$2"; shift 2 ;;
     --binary) BINARY="$2"; shift 2 ;;
     --desktop) DESKTOP=1; shift ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
 [[ $EUID -eq 0 ]] || { echo "run as root (sudo)" >&2; exit 1; }
-[[ -n "$USER_NAME" && -n "$SIGNAL" ]] || { echo "--user and --signal are required" >&2; exit 2; }
+[[ -n "$USER_NAME" ]] || { echo "--user is required" >&2; exit 2; }
 id "$USER_NAME" >/dev/null 2>&1 || { echo "no such user: $USER_NAME" >&2; exit 1; }
 [[ -x "$BINARY" ]] || { echo "agent binary not found: $BINARY" >&2; exit 1; }
 
@@ -52,9 +54,10 @@ install -m 0755 "$BINARY" /usr/local/bin/rdesk-agent
 install -m 0644 "$HERE/systemd/rdesk-agent@.service" /etc/systemd/system/
 
 HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
-CFG="$HOME_DIR/.config/rdesk/agent.json"
-if [[ ! -f "$CFG" ]]; then
-  sudo -u "$USER_NAME" HOME="$HOME_DIR" /usr/local/bin/rdesk-agent init --signal-url "$SIGNAL" >/dev/null
+# Installs always use the "prod" profile, never a developer's "dev" config.
+AGENT=(sudo -u "$USER_NAME" HOME="$HOME_DIR" /usr/local/bin/rdesk-agent --profile prod)
+if [[ ! -f "$HOME_DIR/.config/rdesk/prod.json" ]]; then
+  "${AGENT[@]}" init ${SIGNAL:+--signal-url "$SIGNAL"} >/dev/null
 fi
 
 systemctl daemon-reload
@@ -66,6 +69,6 @@ systemctl enable --now "rdesk-agent@$USER_NAME.service"
 echo
 echo "Done. Open this link in your browser (keep it secret; it grants full access):"
 echo
-echo "  $(sudo -u "$USER_NAME" HOME="$HOME_DIR" /usr/local/bin/rdesk-agent link)"
+echo "  $("${AGENT[@]}" link)"
 echo
 echo "Logs: journalctl -u rdesk-agent@$USER_NAME -f"

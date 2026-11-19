@@ -27,7 +27,11 @@ use media::{Encoder, IceServer, Links, MediaOpts, Peer};
 #[derive(Parser)]
 #[command(name = "rdesk-agent", version, about = "Stream this machine's X11 desktop to your browser")]
 struct Cli {
-    /// Config file (default: $XDG_CONFIG_HOME/rdesk/agent.json)
+    /// Environment profile; each has its own config ($XDG_CONFIG_HOME/rdesk/<profile>.json)
+    /// and default service. Debug builds default to "dev", release builds to "prod".
+    #[arg(long, global = true, env = "RDESK_PROFILE", default_value = DEFAULT_PROFILE)]
+    profile: String,
+    /// Config file path, overriding the profile's.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     #[command(subcommand)]
@@ -39,8 +43,9 @@ enum Cmd {
     /// Create a device id and key, and print the connect link.
     Init {
         /// Signaling server base URL, e.g. wss://rdesk.example.com
+        /// (default: the profile's service; see `default_signal_url`).
         #[arg(long)]
-        signal_url: String,
+        signal_url: Option<String>,
         /// Web client base URL (defaults to signal URL with http(s)).
         #[arg(long)]
         web_url: Option<String>,
@@ -69,6 +74,22 @@ enum Cmd {
     },
 }
 
+const DEFAULT_PROFILE: &str = if cfg!(debug_assertions) { "dev" } else { "prod" };
+
+/// Production service URL, baked in at build time so end users never type it:
+///   RDESK_PROD_SIGNAL_URL=wss://rdesk.example.com cargo build --release
+const PROD_SIGNAL_URL: Option<&str> = option_env!("RDESK_PROD_SIGNAL_URL");
+
+fn default_signal_url(profile: &str) -> Result<String> {
+    match profile {
+        "dev" => Ok("ws://127.0.0.1:8080".into()),
+        "prod" => PROD_SIGNAL_URL.map(str::to_string).context(
+            "this build has no production service URL; rebuild with RDESK_PROD_SIGNAL_URL=wss://… or pass --signal-url",
+        ),
+        other => anyhow::bail!("profile {other:?} has no default service; pass --signal-url"),
+    }
+}
+
 /// Internal control messages from GStreamer/data-channel threads to the main loop.
 pub enum Ctl {
     EndSession { sid: String, reason: String },
@@ -79,13 +100,20 @@ fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,arboard=warn".into()))
         .init();
     let cli = Cli::parse();
-    let path = cli.config.unwrap_or_else(Config::default_path);
+    let path = match cli.config {
+        Some(p) => p,
+        None => Config::path_for(&cli.profile)?,
+    };
 
     match cli.cmd {
         Cmd::Init { signal_url, web_url, force } => {
             if path.exists() && !force {
                 anyhow::bail!("{} already exists (use --force to replace it, or `link` to show it)", path.display());
             }
+            let signal_url = match signal_url {
+                Some(u) => u,
+                None => default_signal_url(&cli.profile)?,
+            };
             let web_url = web_url.unwrap_or_else(|| signal_url.replacen("wss://", "https://", 1).replacen("ws://", "http://", 1));
             let cfg = Config::new(signal_url, web_url);
             cfg.save(&path)?;

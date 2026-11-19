@@ -22,7 +22,7 @@ const list = (v) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
 export const config = {
   port: Number(process.env.PORT ?? 8080),
-  host: process.env.HOST ?? '0.0.0.0',
+  host: process.env.HOST ?? '127.0.0.1', // public traffic arrives via the TLS proxy
   webRoot: process.env.WEB_ROOT ?? fileURLToPath(new URL('../web/', import.meta.url)),
   stunUrls: list(process.env.STUN_URLS ?? 'stun:stun.l.google.com:19302'),
   turnUrls: list(process.env.TURN_URLS),

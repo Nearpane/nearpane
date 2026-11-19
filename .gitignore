@@ -2,3 +2,9 @@ agent/target/
 signal/node_modules/
 *.log
 agent.json
+# Real environment settings and personal overrides stay out of git.
+*.env
+!*.env.example
+.env*
+!.env.example
+deploy/local/

@@ -20,7 +20,9 @@ browser ──WebRTC (UDP, DTLS-SRTP)── direct or via TURN ──► agent o
 | `agent/` | Rust agent: GStreamer pipeline, WebRTC, XTEST input, clipboard, resize |
 | `signal/` | Node signaling relay + static file server + TURN credential minting |
 | `web/` | Browser client (plain ES modules, no build step) |
-| `deploy/` | Installer, systemd units, headless Xorg config, coturn config |
+| `deploy/agent/` | End-user side: agent installer, systemd units, headless Xorg config |
+| `deploy/server/` | Hosted-service side: server installer, Caddy, coturn, signal unit + env template |
+| `scripts/dev.sh` | Whole stack locally in one command |
 | `bench/` | Latency tools: `netem.sh` link simulator, `clock.html` glass-to-glass clock |
 
 ## Security model
@@ -37,56 +39,74 @@ browser ──WebRTC (UDP, DTLS-SRTP)── direct or via TURN ──► agent o
 - After 5 failed auths in 10 minutes the agent refuses new attempts for 5 minutes.
 - `rdesk-agent reset-key` invalidates every old link.
 
+## Environments
+
+Development and production never share configuration:
+
+| | Development | Production (hosted service) |
+|---|---|---|
+| Where | Developer machine, localhost only | Dedicated server with its own domain |
+| Signal server | `127.0.0.1:8080`, no TLS, no TURN | systemd `rdesk-signal`, behind Caddy (TLS) + coturn |
+| Settings | Built-in defaults | `/etc/rdesk/signal.env`, generated on the server |
+| Agent build | `cargo build` (debug) | `RDESK_PROD_SIGNAL_URL=wss://<domain> cargo build --release` |
+| Agent profile | `dev` → `~/.config/rdesk/dev.json` | `prod` → `~/.config/rdesk/prod.json` |
+
+Debug builds default to the `dev` profile and release builds to `prod`
+(override with `--profile` or `RDESK_PROFILE`). Each profile has its own device
+id, key and service URL. A release build without `RDESK_PROD_SIGNAL_URL`
+refuses to `init` instead of guessing. Real `*.env` files and `deploy/local/`
+are git-ignored; commit only templates with `example.com` placeholders.
+
 ## Develop locally
 
-Requirements: Rust (rustup), Node 20+, and GStreamer:
+Requirements: Rust (rustup), Node 20+, GStreamer, and for the virtual desktop Xvfb + XFCE:
 
 ```bash
 sudo apt install build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   libgstreamer-plugins-bad1.0-dev gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-x \
-  gstreamer1.0-nice x11-xserver-utils
+  gstreamer1.0-nice x11-xserver-utils xvfb xfce4
 ```
 
 ```bash
-# 1. signaling server (serves the web client too) on :8080
-cd signal && npm install && npm start
-
-# 2. agent, against your current X display
-cd agent && cargo build
-./target/debug/rdesk-agent init --signal-url ws://127.0.0.1:8080
-./target/debug/rdesk-agent run --no-resize        # --no-resize: don't change your real screen size
-
-# 3. open the printed link in a browser
+scripts/dev.sh      # signal server + virtual desktop on :20 + dev agent; prints the link
 ```
+
+Open the printed `http://127.0.0.1:8080/...` link (localhost counts as a secure
+origin, so no TLS is needed). Ctrl+C stops everything the script started.
+`PORT`, `DISPLAY_NUM`, `SIZE` and `PROFILE` run a second stack side by side.
 
 Tests: `cd signal && npm test` and `cd agent && cargo test`.
 
 Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|openh264|x264|va|nvenc`,
 `--fps` (default 30), `--bitrate-kbps` (default 4000), `--no-resize`.
 
-## Deploy
+## Deploy the hosted service
 
-**Signaling server** (any small VPS, behind TLS, e.g. Caddy → `localhost:8080`).
-HTTPS is required: browsers disable WebCrypto on plain `http://` except localhost.
-`deploy/Caddyfile` is a ready config (no domain? use `<ip-with-dashes>.sslip.io`).
+On a dedicated server (not a developer machine), with DNS for the domain pointing at it:
 
 ```bash
-HOST=127.0.0.1 PORT=8080 TRUST_PROXY=1 TURN_URLS=turn:turn.example.com:3478,turns:turn.example.com:443 \
-TURN_SECRET=<same as coturn> node signal/server.js
+sudo deploy/server/install-server.sh --domain rdesk.example.com
 ```
 
-**TURN relay**: `apt install coturn`, use `deploy/turnserver.conf`, and set the same secret.
-Without TURN, connections fail whenever a direct path isn't possible (strict NAT/firewalls).
+This installs the signal server and web client to `/opt/rdesk` (systemd
+`rdesk-signal`, user `rdesk`), Caddy for TLS, and coturn for TURN, and generates
+the TURN secret into `/etc/rdesk/signal.env`. Re-run it to update; secrets are kept.
+Open ports 80, 443, 3478 tcp/udp and 49152–65535/udp.
 
-**Agent on the user's server** (Debian/Ubuntu):
+Then build the agent that end users install:
 
 ```bash
-sudo deploy/install.sh --user alice --signal wss://rdesk.example.com \
-  --binary agent/target/release/rdesk-agent --desktop
+cd agent && RDESK_PROD_SIGNAL_URL=wss://rdesk.example.com cargo build --release
+```
+
+## Install the agent (end user's server)
+
+```bash
+sudo deploy/agent/install.sh --user alice --binary agent/target/release/rdesk-agent --desktop
 ```
 
 `--desktop` installs a headless Xorg (dummy driver, resizable) + XFCE. Leave it
-off to share an existing X session.
+off to share an existing X session. The agent runs with the `prod` profile.
 
 ## Measuring latency
 

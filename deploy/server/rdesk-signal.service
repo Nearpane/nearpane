@@ -1,0 +1,30 @@
+# rdesk signal server + web client for the hosted service.
+# Installed by install-server.sh; settings in /etc/rdesk/signal.env.
+[Unit]
+Description=rdesk signal server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=rdesk
+Group=rdesk
+WorkingDirectory=/opt/rdesk/signal
+EnvironmentFile=/etc/rdesk/signal.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node server.js
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=false
+
+[Install]
+WantedBy=multi-user.target

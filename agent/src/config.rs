@@ -1,4 +1,8 @@
-//! Agent identity and settings, stored at $XDG_CONFIG_HOME/rdesk/agent.json (mode 0600).
+//! Agent identity and settings, stored per profile at
+//! $XDG_CONFIG_HOME/rdesk/<profile>.json (mode 0600).
+//!
+//! Profiles keep environments apart: a developer's local agent ("dev") and a
+//! production install ("prod") never share a device id, key or service URL.
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -47,12 +51,15 @@ impl Config {
         format!("{}/ws/agent?id={}", self.signal_url.trim_end_matches('/'), self.device_id)
     }
 
-    pub fn default_path() -> PathBuf {
+    pub fn path_for(profile: &str) -> Result<PathBuf> {
+        if profile.is_empty() || !profile.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+            bail!("profile must be lowercase letters, digits and '-': {profile:?}");
+        }
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .unwrap_or_else(|| PathBuf::from("/etc"));
-        base.join("rdesk").join("agent.json")
+        Ok(base.join("rdesk").join(format!("{profile}.json")))
     }
 
     pub fn load(path: &Path) -> Result<Self> {

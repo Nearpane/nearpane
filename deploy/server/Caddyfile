@@ -1,0 +1,8 @@
+# TLS front for the hosted rdesk service. install-server.sh replaces the
+# example domain and installs this as /etc/caddy/Caddyfile. Caddy fetches and
+# renews a Let's Encrypt certificate automatically (ports 80 and 443).
+
+rdesk.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080
+}
