@@ -183,6 +183,12 @@ class Session {
       channels[e.channel.label] = e.channel;
       if (e.channel.label === 'input') {
         e.channel.onmessage = (m) => this.onAgentMessage(JSON.parse(m.data));
+      } else if (e.channel.label === 'mouse') {
+        // RTT probe for the agent's bitrate control: echo immediately.
+        e.channel.onmessage = (m) => {
+          const msg = JSON.parse(m.data);
+          if (msg.t === 'ping' && e.channel.readyState === 'open') e.channel.send(JSON.stringify({ t: 'pong', ts: msg.ts }));
+        };
       }
     };
     pc.onicecandidate = (e) => {
@@ -214,6 +220,8 @@ class Session {
   onAgentMessage(msg) {
     if (msg.t === 'cursor') {
       remoteCursor.set(msg);
+    } else if (msg.t === 'rate') {
+      this.rate = msg;
     } else if (msg.t === 'clip' && typeof msg.text === 'string') {
       navigator.clipboard?.writeText(msg.text).catch(() => {});
     }
@@ -252,7 +260,9 @@ class Session {
         codec = report.get(r.codecId)?.mimeType ?? '-';
       }
     });
-    statsEl.textContent = `${video.videoWidth}x${video.videoHeight}  ${codec}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}`;
+    const r = this.rate;
+    const target = r ? `\ntarget ${r.kbps} kbps  queue ${r.queueMs ?? '-'} ms\nagent rtt ${r.rttMs ?? '-'} ms  loss ${r.loss}%` : '';
+    statsEl.textContent = `${video.videoWidth}x${video.videoHeight}  ${codec}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${target}`;
   }
 }
 

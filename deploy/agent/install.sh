@@ -38,7 +38,7 @@ echo "==> Installing runtime packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq \
-  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
   gstreamer1.0-x gstreamer1.0-nice x11-xserver-utils x11-utils >/dev/null
 
 if [[ $DESKTOP -eq 1 ]]; then

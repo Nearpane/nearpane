@@ -1,0 +1,274 @@
+//! Adaptive bitrate: a loss- and delay-based AIMD controller.
+//!
+//! Input comes from the browser's RTCP receiver reports, read once a second
+//! through webrtcbin's `get-stats`. Two congestion signals:
+//!   - packet loss over the last interval
+//!   - queueing delay: RTT above the lowest RTT seen recently. A growing
+//!     queue means we send faster than the path drains, *before* it overflows
+//!     into loss, so reacting to it keeps latency low.
+//!
+//! On congestion the target drops multiplicatively and increases pause for a
+//! few seconds; on a clean interval it climbs additively back to the cap.
+
+use std::collections::VecDeque;
+
+/// One feedback interval.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Sample {
+    /// Fraction of packets lost in the interval, 0.0..=1.0.
+    pub loss: f64,
+    /// Round-trip time in seconds, if the receiver reported one.
+    pub rtt: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Congested,
+    Mild,
+    Clear,
+}
+
+pub struct Controller {
+    min_kbps: u32,
+    max_kbps: u32,
+    target: f64,
+    rtts: VecDeque<f64>,
+    tick: u64,
+    hold_until: u64,
+    /// Queueing delay at the previous fresh RTT sample.
+    prev_queue: Option<f64>,
+    /// No decrease before this tick.
+    cut_allowed_at: u64,
+}
+
+/// Loss above this is congestion (back off).
+const LOSS_HIGH: f64 = 0.08;
+/// Loss above this stops increases (random loss on long paths is ~1%).
+const LOSS_MILD: f64 = 0.02;
+/// Queueing delay (s) that counts as congestion / that stops increases.
+const QUEUE_HIGH: f64 = 0.15;
+const QUEUE_MILD: f64 = 0.06;
+/// Queue shrinkage (s) per interval that counts as "draining".
+const QUEUE_FALLING: f64 = 0.02;
+/// RTT samples kept for the baseline (one per second).
+const RTT_WINDOW: usize = 30;
+const DECREASE: f64 = 0.7;
+/// Seconds without increases after a decrease.
+const HOLD_TICKS: u64 = 3;
+/// Seconds without a further decrease after one. Loss reports arrive about
+/// once a second and describe the past, so the interval after a cut still
+/// shows the old rate's loss; cutting on it again would overshoot.
+const CUT_COOLDOWN_TICKS: u64 = 2;
+
+impl Controller {
+    pub fn new(min_kbps: u32, max_kbps: u32) -> Self {
+        let max_kbps = max_kbps.max(min_kbps);
+        // Start in the middle: high enough to look good, low enough not to
+        // swamp a slow path in the first seconds.
+        let start = (max_kbps / 2).max(min_kbps);
+        Self {
+            min_kbps,
+            max_kbps,
+            target: start as f64,
+            rtts: VecDeque::new(),
+            tick: 0,
+            hold_until: 0,
+            prev_queue: None,
+            cut_allowed_at: 0,
+        }
+    }
+
+    pub fn target_kbps(&self) -> u32 {
+        self.target.round() as u32
+    }
+
+    /// Queueing delay estimate for the latest sample, seconds.
+    pub fn queue_delay(&self) -> Option<f64> {
+        let last = *self.rtts.back()?;
+        let base = self.rtts.iter().copied().fold(f64::INFINITY, f64::min);
+        Some((last - base).max(0.0))
+    }
+
+    /// `queue`: this interval's queueing delay, or None without a fresh RTT
+    /// sample. A queue already shrinking (by > QUEUE_FALLING) means an earlier
+    /// cut is taking effect, so it doesn't call for another one; cutting again
+    /// while an old backlog drains would overshoot far below the path rate.
+    fn classify(&self, loss: f64, queue: Option<f64>) -> Verdict {
+        if loss > LOSS_HIGH {
+            return Verdict::Congested;
+        }
+        let Some(q) = queue else {
+            // No fresh RTT: probes are stuck in a queue or lost. Don't cut on
+            // stale data, but don't climb blind either.
+            return Verdict::Mild;
+        };
+        let falling = self.prev_queue.is_some_and(|p| q < p - QUEUE_FALLING);
+        if q > QUEUE_HIGH && !falling {
+            Verdict::Congested
+        } else if loss > LOSS_MILD || q > QUEUE_MILD {
+            Verdict::Mild
+        } else {
+            Verdict::Clear
+        }
+    }
+
+    /// Feed one interval; returns the new target in kbps and the verdict.
+    pub fn update(&mut self, s: Sample) -> (u32, Verdict) {
+        self.tick += 1;
+        let mut queue = None;
+        if let Some(rtt) = s.rtt.filter(|r| r.is_finite() && *r > 0.0) {
+            if self.rtts.len() == RTT_WINDOW {
+                self.rtts.pop_front();
+            }
+            self.rtts.push_back(rtt);
+            queue = self.queue_delay();
+        }
+        let mut verdict = self.classify(s.loss, queue);
+        if queue.is_some() {
+            self.prev_queue = queue;
+        }
+        if verdict == Verdict::Congested && self.tick < self.cut_allowed_at {
+            // Still within the last cut's cooldown: hold and let it take effect.
+            verdict = Verdict::Mild;
+        }
+        match verdict {
+            Verdict::Congested => {
+                self.target = (self.target * DECREASE).max(self.min_kbps as f64);
+                self.hold_until = self.tick + HOLD_TICKS;
+                self.cut_allowed_at = self.tick + 1 + CUT_COOLDOWN_TICKS;
+            }
+            Verdict::Mild => {}
+            Verdict::Clear if self.tick >= self.hold_until => {
+                // +5% or +150 kbps per second, whichever is larger.
+                let step = (self.target * 0.05).max(150.0);
+                self.target = (self.target + step).min(self.max_kbps as f64);
+            }
+            Verdict::Clear => {}
+        }
+        (self.target_kbps(), verdict)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clean(rtt: f64) -> Sample {
+        Sample {
+            loss: 0.0,
+            rtt: Some(rtt),
+        }
+    }
+
+    #[test]
+    fn starts_mid_range_and_climbs_to_cap() {
+        let mut c = Controller::new(300, 4000);
+        assert_eq!(c.target_kbps(), 2000);
+        for _ in 0..60 {
+            c.update(clean(0.25));
+        }
+        assert_eq!(c.target_kbps(), 4000);
+    }
+
+    #[test]
+    fn heavy_loss_backs_off_then_holds() {
+        let mut c = Controller::new(300, 4000);
+        c.update(clean(0.25));
+        let before = c.target_kbps();
+        let (after, _) = c.update(Sample {
+            loss: 0.2,
+            rtt: Some(0.25),
+        });
+        assert!(after < before * 3 / 4 + 1, "{before} -> {after}");
+        // No increase during the hold period even on clean samples.
+        assert_eq!(c.update(clean(0.25)).0, after);
+        assert_eq!(c.update(clean(0.25)).0, after);
+    }
+
+    #[test]
+    fn rising_rtt_is_congestion_even_without_loss() {
+        let mut c = Controller::new(300, 4000);
+        for _ in 0..5 {
+            c.update(clean(0.25)); // baseline 250 ms (long-haul link)
+        }
+        let before = c.target_kbps();
+        let (after, v) = c.update(clean(0.25 + 0.3)); // +300 ms of queue
+        assert_eq!(v, Verdict::Congested);
+        assert!(after < before, "{before} -> {after}");
+    }
+
+    #[test]
+    fn high_but_stable_rtt_is_not_congestion() {
+        let mut c = Controller::new(300, 4000);
+        let start = c.target_kbps();
+        for _ in 0..10 {
+            c.update(clean(0.26));
+        }
+        assert!(c.target_kbps() > start);
+    }
+
+    #[test]
+    fn mild_loss_freezes_target() {
+        let mut c = Controller::new(300, 4000);
+        let t = c.target_kbps();
+        assert_eq!(
+            c.update(Sample {
+                loss: 0.04,
+                rtt: Some(0.1)
+            })
+            .0,
+            t
+        );
+    }
+
+    #[test]
+    fn draining_queue_holds_instead_of_cutting_again() {
+        let mut c = Controller::new(300, 4000);
+        for _ in 0..5 {
+            c.update(clean(0.1));
+        }
+        let (first, v) = c.update(clean(3.0)); // big backlog appears
+        assert_eq!(v, Verdict::Congested);
+        // The backlog drains: still high, but shrinking each second.
+        for rtt in [2.5, 1.8, 1.0, 0.5] {
+            let (t, v) = c.update(clean(rtt));
+            assert_eq!(v, Verdict::Mild, "rtt {rtt}");
+            assert_eq!(t, first);
+        }
+    }
+
+    #[test]
+    fn missing_rtt_holds_without_cutting() {
+        let mut c = Controller::new(300, 4000);
+        c.update(clean(0.1));
+        let t = c.target_kbps();
+        for _ in 0..5 {
+            assert_eq!(c.update(Sample { loss: 0.0, rtt: None }), (t, Verdict::Mild));
+        }
+    }
+
+    #[test]
+    fn lagging_loss_reports_cut_once_per_cooldown() {
+        // Replay of a real test: 1.5 Mbps cap, loss reports lagging a second.
+        let mut c = Controller::new(300, 4000);
+        for _ in 0..40 {
+            c.update(clean(0.1)); // climb to 4000
+        }
+        let losses = [0.24, 1.0, 0.79, 1.0, 0.7, 0.59, 0.42, 0.0, 0.0];
+        let targets: Vec<u32> = losses.iter().map(|&loss| c.update(Sample { loss, rtt: Some(0.2) }).0).collect();
+        // 4000 -> 2800, hold, hold, 1960, hold, hold, 1372, hold, hold
+        assert_eq!(targets, [2800, 2800, 2800, 1960, 1960, 1960, 1372, 1372, 1372]);
+    }
+
+    #[test]
+    fn never_below_min() {
+        let mut c = Controller::new(300, 4000);
+        for _ in 0..50 {
+            c.update(Sample {
+                loss: 0.5,
+                rtt: None,
+            });
+        }
+        assert_eq!(c.target_kbps(), 300);
+    }
+}

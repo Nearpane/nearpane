@@ -9,6 +9,7 @@ mod cursor;
 mod display;
 mod input;
 mod media;
+mod rate;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};

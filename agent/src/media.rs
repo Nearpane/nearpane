@@ -19,15 +19,19 @@ use crate::auth;
 use crate::clipboard::ClipCmd;
 use crate::display;
 use crate::input::InputEvent;
+use crate::rate;
 use crate::Ctl;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Encoder {
-    /// Pick the first available software encoder (openh264, then x264).
+    /// Pick the first available software encoder (x264, then openh264).
     Auto,
-    /// Cisco OpenH264 (BSD). Default; fine for closed-source distribution.
+    /// Cisco OpenH264 (BSD). Fallback: on a still screen its text stays
+    /// slightly soft (~1.5% of text pixels visibly off) at any bitrate.
     Openh264,
-    /// x264 (GPL). Better quality per bit; mind the license.
+    /// x264 (GPL-2.0-or-later). Default: still text converges to pixel-exact
+    /// within ~0.4 s, and it uses less CPU than openh264. Its GPL is fine for
+    /// an open-source (GPL/AGPL) agent, not for a closed-source one.
     X264,
     /// VA-API hardware encoder (Intel/AMD GPUs).
     Va,
@@ -81,7 +85,7 @@ pub struct Peer {
 
 impl Peer {
     pub fn start(sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Self> {
-        let (enc, fmt) = encoder_desc(opts)?;
+        let (enc, fmt, bitrate_unit) = encoder_desc(opts)?;
         let gop = opts.fps * 10; // long GOP; browsers request keyframes via PLI when needed
         let desc = format!(
             "webrtcbin name=webrtc bundle-policy=max-bundle latency=0 \
@@ -115,8 +119,9 @@ impl Peer {
         let input_dc = create_dc(&webrtc, "input", None)?;
         let mouse_opts = gst::Structure::builder("config").field("ordered", false).field("max-retransmits", 0i32).build();
         let mouse_dc = create_dc(&webrtc, "mouse", Some(mouse_opts))?;
-        wire_data_channel(&input_dc, sid, links, opts);
-        wire_data_channel(&mouse_dc, sid, links, opts);
+        let pinger = Arc::new(Pinger::new());
+        wire_data_channel(&input_dc, sid, links, opts, &pinger);
+        wire_data_channel(&mouse_dc, sid, links, opts, &pinger);
         {
             let latest = links.cursor.clone();
             input_dc.connect_on_open(move |dc| {
@@ -206,6 +211,9 @@ impl Peer {
         }
 
         pipeline.set_state(gst::State::Playing)?;
+        let enc = pipeline.by_name("enc").context("encoder missing")?;
+        let enc = EncCtl { enc: enc.downgrade(), unit: bitrate_unit, max_kbps: opts.bitrate_kbps };
+        spawn_rate_control(sid, &webrtc, enc, links.active_dc.clone(), mouse_dc, pinger);
         Ok(Self { pipeline, webrtc })
     }
 
@@ -232,14 +240,176 @@ impl Drop for Peer {
     }
 }
 
+/// Lowest bitrate the controller will go to.
+const MIN_KBPS: u32 = 300;
+
+/// RTT probe over the "mouse" channel: the agent sends `{"t":"ping","ts"}`,
+/// the browser echoes `{"t":"pong","ts"}`. The channel shares the video's
+/// network path, so a filling bottleneck queue shows up here; it is
+/// unreliable, so a lost probe yields no sample instead of a retransmit delay.
+/// (Browsers' RTCP receiver reports carry no usable RTT for us.)
+struct Pinger {
+    /// Origin for probe timestamps.
+    epoch: std::time::Instant,
+    samples: Mutex<Vec<f64>>,
+}
+
+impl Pinger {
+    fn new() -> Self {
+        Self {
+            epoch: std::time::Instant::now(),
+            samples: Mutex::default(),
+        }
+    }
+    fn now_ms(&self) -> f64 {
+        self.epoch.elapsed().as_secs_f64() * 1000.0
+    }
+    fn pong(&self, ts: f64) {
+        let rtt = (self.now_ms() - ts) / 1000.0;
+        if (0.0..10.0).contains(&rtt) {
+            self.samples.lock().unwrap().push(rtt);
+        }
+    }
+    /// Lowest RTT since the last call; the minimum filters scheduling noise.
+    fn take(&self) -> Option<f64> {
+        let mut v = self.samples.lock().unwrap();
+        let min = v.iter().copied().reduce(f64::min);
+        v.clear();
+        min
+    }
+}
+
+/// Encoder handle plus what's needed to drive its bitrate.
+struct EncCtl {
+    enc: gst::glib::WeakRef<gst::Element>,
+    /// Bits per second per unit of the encoder's `bitrate` property.
+    unit: u32,
+    max_kbps: u32,
+}
+
+/// Once a second: probe RTT, read the receiver's RTCP loss counters, update
+/// the controller, apply the new target to the encoder, and report it to the
+/// browser. Ends when the peer's pipeline is torn down.
+fn spawn_rate_control(
+    sid: &str,
+    webrtc: &gst::Element,
+    enc: EncCtl,
+    dc: Arc<Mutex<Option<WebRTCDataChannel>>>,
+    probe_dc: WebRTCDataChannel,
+    pinger: Arc<Pinger>,
+) {
+    let (webrtc, sid) = (webrtc.downgrade(), sid.to_string());
+    let spawned = std::thread::Builder::new().name("rate".into()).spawn(move || {
+        let mut ctl = rate::Controller::new(MIN_KBPS, enc.max_kbps);
+        let mut prev: Option<(u64, i64)> = None; // (packets sent, packets lost)
+        let mut applied = ctl.target_kbps();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let (Some(webrtc), Some(encoder)) = (webrtc.upgrade(), enc.enc.upgrade()) else { return };
+            if webrtc.current_state() != gst::State::Playing {
+                return;
+            }
+            let Some(fb) = read_feedback(&webrtc) else { continue };
+            // Loss over this interval, from cumulative counters.
+            let loss = match prev {
+                Some((sent0, lost0)) if fb.sent > sent0 => {
+                    ((fb.lost - lost0).max(0) as f64 / (fb.sent - sent0) as f64).min(1.0)
+                }
+                _ => 0.0,
+            };
+            prev = Some((fb.sent, fb.lost));
+            let rtt = pinger.take().or(fb.rtt.filter(|r| *r > 0.0));
+            if probe_dc.ready_state() == gst_webrtc::WebRTCDataChannelState::Open {
+                probe_dc.send_string(Some(&json!({ "t": "ping", "ts": pinger.now_ms() }).to_string()));
+            }
+            let sample = rate::Sample { loss, rtt };
+            let (target, verdict) = ctl.update(sample);
+            if target != applied {
+                encoder.set_property("bitrate", target * 1000 / enc.unit);
+                tracing::debug!(
+                    "[{sid}] bitrate {applied} -> {target} kbps ({verdict:?}, loss {:.1}%, rtt {:?} ms)",
+                    loss * 100.0,
+                    rtt.map(|r| (r * 1000.0).round())
+                );
+                applied = target;
+            }
+            if let Some(dc) = dc.lock().unwrap().as_ref() {
+                let msg = json!({
+                    "t": "rate",
+                    "kbps": target,
+                    "loss": (loss * 1000.0).round() / 10.0,
+                    "rttMs": rtt.map(|r| (r * 1000.0).round()),
+                    "queueMs": ctl.queue_delay().map(|q| (q * 1000.0).round()),
+                });
+                dc.send_string(Some(&msg.to_string()));
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("rate control disabled: {e}");
+    }
+}
+
+struct Feedback {
+    sent: u64,
+    lost: i64,
+    rtt: Option<f64>,
+}
+
+/// Pull the video stream's send counters and the receiver's report out of `get-stats`.
+fn read_feedback(webrtc: &gst::Element) -> Option<Feedback> {
+    let promise = gst::Promise::new();
+    webrtc.emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
+    if promise.wait() != gst::PromiseResult::Replied {
+        return None;
+    }
+    let reply = promise.get_reply()?;
+    let (mut sent, mut lost, mut rtt, mut have_rr) = (None, None, None, false);
+    for (_, value) in reply.iter() {
+        let Ok(st) = value.get::<gst::Structure>() else {
+            continue;
+        };
+        match st.name().as_str() {
+            "outbound-rtp" => sent = sent.or_else(|| num(&st, "packets-sent").map(|v| v as u64)),
+            "remote-inbound-rtp" => {
+                tracing::trace!("receiver report: {st}");
+                have_rr = true;
+                lost = lost.or_else(|| num(&st, "packets-lost").map(|v| v as i64));
+                rtt = rtt.or_else(|| num(&st, "round-trip-time"));
+            }
+            _ => {}
+        }
+    }
+    if !have_rr {
+        return None;
+    }
+    Some(Feedback {
+        sent: sent?,
+        lost: lost.unwrap_or(0),
+        rtt,
+    })
+}
+
+/// Read a numeric stats field whatever its integer/float type.
+fn num(st: &gst::StructureRef, field: &str) -> Option<f64> {
+    let v = st.value(field).ok()?;
+    v.get::<f64>()
+        .ok()
+        .or_else(|| v.get::<u64>().ok().map(|x| x as f64))
+        .or_else(|| v.get::<i64>().ok().map(|x| x as f64))
+        .or_else(|| v.get::<u32>().ok().map(|x| x as f64))
+        .or_else(|| v.get::<i32>().ok().map(|x| x as f64))
+}
+
 fn create_dc(webrtc: &gst::Element, label: &str, opts: Option<gst::Structure>) -> Result<WebRTCDataChannel> {
     webrtc
         .emit_by_name::<Option<WebRTCDataChannel>>("create-data-channel", &[&label, &opts])
         .with_context(|| format!("create data channel {label}"))
 }
 
-fn wire_data_channel(dc: &WebRTCDataChannel, sid: &str, links: &Links, opts: &MediaOpts) {
+fn wire_data_channel(dc: &WebRTCDataChannel, sid: &str, links: &Links, opts: &MediaOpts, pinger: &Arc<Pinger>) {
     let sid = sid.to_string();
+    let pinger = pinger.clone();
     let links = links.clone();
     let display = opts.display.clone();
     let allow_resize = opts.allow_resize;
@@ -247,6 +417,11 @@ fn wire_data_channel(dc: &WebRTCDataChannel, sid: &str, links: &Links, opts: &Me
         let Some(text) = text else { return };
         let Ok(v) = serde_json::from_str::<Value>(text) else { return };
         match v.get("t").and_then(Value::as_str) {
+            Some("pong") => {
+                if let Some(ts) = v.get("ts").and_then(Value::as_f64) {
+                    pinger.pong(ts);
+                }
+            }
             Some("clip") => {
                 if let Some(t) = v.get("text").and_then(Value::as_str) {
                     let _ = links.clip.send(ClipCmd::Set(t.to_string()));
@@ -277,29 +452,33 @@ fn wire_data_channel(dc: &WebRTCDataChannel, sid: &str, links: &Links, opts: &Me
     });
 }
 
-fn encoder_desc(opts: &MediaOpts) -> Result<(String, &'static str)> {
+/// Returns (launch fragment, raw format, bits-per-second per unit of the `bitrate` property).
+fn encoder_desc(opts: &MediaOpts) -> Result<(String, &'static str, u32)> {
     let has = |name: &str| gst::ElementFactory::find(name).is_some();
-    let kbps = opts.bitrate_kbps;
+    // Start at the controller's initial target; it adapts from there.
+    let kbps = rate::Controller::new(MIN_KBPS, opts.bitrate_kbps).target_kbps();
     let enc = match opts.encoder {
-        Encoder::Auto if has("openh264enc") => Encoder::Openh264,
         Encoder::Auto if has("x264enc") => Encoder::X264,
-        Encoder::Auto => bail!("no H.264 encoder found: install gstreamer1.0-plugins-bad (openh264) or -ugly (x264)"),
+        Encoder::Auto if has("openh264enc") => Encoder::Openh264,
+        Encoder::Auto => bail!("no H.264 encoder found: install gstreamer1.0-plugins-ugly (x264) or -bad (openh264)"),
         e => e,
     };
     Ok(match enc {
         Encoder::Openh264 => (
-            format!("openh264enc usage-type=screen complexity=low rate-control=bitrate bitrate={} gop-size={{gop}}", kbps * 1000),
+            format!("openh264enc name=enc usage-type=screen complexity=low rate-control=bitrate bitrate={} gop-size={{gop}}", kbps * 1000),
             "I420",
+            1,
         ),
         Encoder::X264 => (
             format!(
-                "x264enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} key-int-max={{gop}} bframes=0 \
+                "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} key-int-max={{gop}} bframes=0 \
                  ! video/x-h264,profile=constrained-baseline"
             ),
             "I420",
+            1000,
         ),
-        Encoder::Va => (format!("vah264enc rate-control=cbr bitrate={kbps} key-int-max={{gop}} b-frames=0"), "NV12"),
-        Encoder::Nvenc => (format!("nvh264enc bitrate={kbps} gop-size={{gop}} zerolatency=true bframes=0"), "NV12"),
+        Encoder::Va => (format!("vah264enc name=enc rate-control=cbr bitrate={kbps} key-int-max={{gop}} b-frames=0"), "NV12", 1000),
+        Encoder::Nvenc => (format!("nvh264enc name=enc bitrate={kbps} gop-size={{gop}} zerolatency=true bframes=0"), "NV12", 1000),
         Encoder::Auto => unreachable!(),
     })
 }

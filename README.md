@@ -120,12 +120,16 @@ and jitter-buffer delay.
 
 ## Known gaps (next steps)
 
-- **No congestion control**: bitrate is fixed (`--bitrate-kbps`). Next: Google
-  congestion control via gst-plugins-rs `rtpgccbwe`, or `webrtcsink`.
+- **Congestion control** is a simple loss/queueing-delay AIMD controller
+  (`agent/src/rate.rs`); `--bitrate-kbps` is now the cap. RTT comes from a
+  data-channel ping, since browsers' RTCP reports carry none we can use. Under a
+  1.5 Mbps cap it settles around 1.0–1.5 Mbps in a sawtooth; Google congestion
+  control (gst-plugins-rs `rtpgccbwe`) would track capacity more smoothly.
 - **Cursor** is drawn locally from the remote shape (XFixes), so pointer motion has
   no network delay; programmatic pointer warps on the remote aren't mirrored yet.
 - **Resize** restarts the stream (ximagesrc can't renegotiate size mid-stream).
-- **Text sharpness**: no lossless refinement frame when the screen goes idle yet.
+- **Text sharpness**: x264 (the default) converges to pixel-exact still text within
+  ~0.4 s. openh264 (fallback) stays slightly soft on still text at any bitrate.
 - **Clipboard** polling can time out on some X servers (e.g. xrdp sessions).
 - **Wayland** desktops aren't supported (needs PipeWire capture + libei input).
 - Agent takeover on the signaling server is first-come; harmless (browsers verify
