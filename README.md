@@ -75,6 +75,15 @@ Open the printed `http://127.0.0.1:8080/...` link (localhost counts as a secure
 origin, so no TLS is needed). Ctrl+C stops everything the script started.
 `PORT`, `DISPLAY_NUM`, `SIZE` and `PROFILE` run a second stack side by side.
 
+To test browser-driven resizing, use a resizable X server instead of Xvfb.
+Xorg with the dummy driver runs as a normal user when started directly
+(not through the setuid wrapper):
+
+```bash
+/usr/lib/xorg/Xorg :23 -config "$PWD/deploy/agent/xorg-dummy.conf" -logfile /tmp/xorg23.log -noreset -nolisten tcp &
+RESIZE=1 DISPLAY_NUM=23 scripts/dev.sh
+```
+
 Tests: `cd signal && npm test` and `cd agent && cargo test`.
 
 Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|openh264|x264|va|nvenc`,
@@ -127,10 +136,23 @@ and jitter-buffer delay.
   control (gst-plugins-rs `rtpgccbwe`) would track capacity more smoothly.
 - **Cursor** is drawn locally from the remote shape (XFixes), so pointer motion has
   no network delay; programmatic pointer warps on the remote aren't mirrored yet.
-- **Resize** restarts the stream (ximagesrc can't renegotiate size mid-stream).
+- **Resize** happens in-session: the agent changes the X screen with xrandr and
+  restarts only the capture element, and the browser decodes the size change in
+  the stream (~0.1 s on the agent; the client waits 0.6 s for window drags to
+  settle). Needs an X server with RandR mode changes, e.g. Xorg + dummy driver;
+  Xvfb can't resize, so run it with `--no-resize`.
 - **Text sharpness**: x264 (the default) converges to pixel-exact still text within
   ~0.4 s. openh264 (fallback) stays slightly soft on still text at any bitrate.
-- **Clipboard** polling can time out on some X servers (e.g. xrdp sessions).
+- **Clipboard** syncs text and images both ways (files later). Images travel as
+  PNG in chunks over the data channel (up to 10 MB); the agent reads remote
+  images only when the clipboard owner changes (XFixes), and text wins when a
+  copy offers both. Pasting uses the browser's
+  `paste` event, so Cmd/Ctrl+V needs no permission prompt; on a Mac, Command is
+  sent as Ctrl so Cmd+C/V/X/Z work as expected (force with localStorage
+  `rdesk.macKeys` = `1`/`0`; a side effect is that Mac users can't send the
+  Super key). Browser-reserved shortcuts like Cmd+W/Q/T only reach the remote in
+  fullscreen (keyboard lock, Chromium only). Clipboard polling can time out on
+  some X servers (e.g. xrdp sessions).
 - **Wayland** desktops aren't supported (needs PipeWire capture + libei input).
 - Agent takeover on the signaling server is first-come; harmless (browsers verify
   the agent) but allows DoS by anyone who knows a device id.

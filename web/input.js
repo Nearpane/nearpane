@@ -2,7 +2,7 @@
 // the agent. Mouse motion goes on the unreliable "mouse" channel (a stale move
 // is worthless); everything else on the reliable "input" channel.
 
-export function attachInput(video, channels, remoteCursor) {
+export function attachInput(video, channels, remoteCursor, { remoteClipPending = () => false } = {}) {
   const send = (ch, msg) => {
     const dc = channels[ch];
     if (dc && dc.readyState === 'open') dc.send(JSON.stringify(msg));
@@ -79,10 +79,48 @@ export function attachInput(video, channels, remoteCursor) {
   };
 
   // Keyboard: send physical key codes; the agent maps them to X keycodes.
+  //
+  // Mac keyboards: Command does on the (Linux) remote what Ctrl does there, so
+  // Cmd+C / V / X / Z / A work the way a Mac user expects. Detected from the
+  // platform; force with localStorage `rdesk.macKeys` = '1' or '0'.
+  const macKeys = (() => {
+    try {
+      const forced = localStorage.getItem('rdesk.macKeys');
+      if (forced === '1' || forced === '0') return forced === '1';
+    } catch {}
+    return /mac/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? '');
+  })();
+  const MAC_MAP = { MetaLeft: 'ControlLeft', MetaRight: 'ControlRight' };
+  const remoteCode = (code) => (macKeys && MAC_MAP[code]) || code;
+  const sendKey = (t, code) => send('input', { t, code: remoteCode(code) });
+  // The local paste shortcut (Cmd+V on a Mac, Ctrl+V elsewhere; with or
+  // without Shift, for terminals).
+  const isPaste = (e) => e.code === 'KeyV' && !e.altKey && (macKeys ? e.metaKey : e.ctrlKey);
+
+  // Paste: the V keydown is held back and the browser's default action is
+  // left alone, so it fires a `paste` event carrying the local clipboard (no
+  // permission prompt). onPaste sends that text to the remote clipboard and
+  // then the V, in order on the same channel; the agent applies the text
+  // before it injects the key. If no paste event comes (e.g. the clipboard
+  // holds an image), V goes anyway and the remote pastes its own clipboard.
+  let pasteTimer = null;
+  const releasePaste = () => {
+    if (pasteTimer === null) return;
+    clearTimeout(pasteTimer);
+    pasteTimer = null;
+    sendKey('kd', 'KeyV');
+  };
+
   const down = new Set();
   const onKeyDown = (e) => {
     if (e.ctrlKey && e.altKey && e.shiftKey && e.code === 'KeyS') return; // stats toggle
     if (e.isComposing) return;
+    if (isPaste(e) && !e.repeat) {
+      down.add(e.code);
+      clearTimeout(pasteTimer);
+      pasteTimer = setTimeout(releasePaste, 150);
+      return; // no preventDefault: let the paste event happen
+    }
     e.preventDefault();
     if (e.repeat && down.has(e.code)) {
       // Let the remote X server do auto-repeat; still forward repeats for
@@ -90,30 +128,92 @@ export function attachInput(video, channels, remoteCursor) {
       return;
     }
     down.add(e.code);
-    send('input', { t: 'kd', code: e.code });
+    sendKey('kd', e.code);
   };
   const onKeyUp = (e) => {
     e.preventDefault();
+    if (e.code === 'KeyV') {
+      if (pasteBusy) {
+        // Still uploading a pasted image: release V after it's pressed.
+        heldKeyUp = true;
+        down.delete(e.code);
+        return;
+      }
+      releasePaste(); // released before the paste event came
+    }
     down.delete(e.code);
-    send('input', { t: 'ku', code: e.code });
+    sendKey('ku', e.code);
   };
   const releaseAll = () => {
     down.clear();
     send('input', { t: 'reset' });
   };
 
-  // Clipboard browser -> remote: on paste, and when the window regains focus.
+  // Text wins over an image when the clipboard has both (as on the agent).
+  let pasteBusy = false; // uploading a pasted image; V waits for it
+  let heldKeyUp = false;
+  const onPaste = async (e) => {
+    e.preventDefault();
+    const text = e.clipboardData?.getData('text/plain');
+    const file = text ? null : [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
+    if (!file) {
+      if (text) send('input', { t: 'clip', text });
+      releasePaste();
+      return;
+    }
+    const keyPending = pasteTimer !== null;
+    clearTimeout(pasteTimer);
+    pasteTimer = null;
+    pasteBusy = keyPending;
+    try {
+      await sendImage(file);
+    } catch (err) {
+      console.warn('image paste failed:', err); // V still goes: the remote pastes its own clipboard
+    }
+    pasteBusy = false;
+    if (keyPending) {
+      sendKey('kd', 'KeyV');
+      if (heldKeyUp) sendKey('ku', 'KeyV');
+    }
+    heldKeyUp = false;
+  };
+
+  // Images go to the agent as PNG in chunks on the ordered input channel,
+  // pausing while the channel is backed up so input isn't stuck behind them.
+  const IMAGE_CHUNK = 12 * 1024;
+  const MAX_IMAGE_BYTES = 10 << 20;
+  let imageId = 0;
+  const sendImage = async (blob) => {
+    const png = blob.type === 'image/png' ? blob : await toPng(blob);
+    if (png.size > MAX_IMAGE_BYTES) throw new Error(`image too large (${Math.round(png.size / 1024)} KB)`);
+    const bytes = new Uint8Array(await png.arrayBuffer());
+    const id = ++imageId;
+    const of = Math.ceil(bytes.length / IMAGE_CHUNK);
+    for (let n = 0; n < of; n++) {
+      const dc = channels.input;
+      if (!dc || dc.readyState !== 'open') throw new Error('channel closed');
+      while (dc.bufferedAmount > 1 << 20) await new Promise((r) => setTimeout(r, 10));
+      const chunk = bytes.subarray(n * IMAGE_CHUNK, (n + 1) * IMAGE_CHUNK);
+      dc.send(JSON.stringify({ t: 'clipimg', id, n, of, d: toBase64(chunk) }));
+    }
+  };
+
+
+  // When the window regains focus, also sync the local clipboard, so pasting
+  // with the remote's mouse menu gets it too. Only if reading was already
+  // allowed: a permission prompt on every focus would be obnoxious.
   const pushClipboard = async () => {
     try {
+      // Remote text still waiting to reach the local clipboard is newer;
+      // pushing the stale local text would overwrite it on the remote.
+      if (remoteClipPending()) return;
+      const perm = await navigator.permissions?.query({ name: 'clipboard-read' });
+      if (perm?.state !== 'granted' || remoteClipPending()) return;
       const text = await navigator.clipboard.readText();
       if (text) send('input', { t: 'clip', text });
     } catch {
-      /* permission denied or unsupported: paste event path still works */
+      /* unsupported: the paste shortcut still works */
     }
-  };
-  const onPaste = (e) => {
-    const text = e.clipboardData?.getData('text/plain');
-    if (text) send('input', { t: 'clip', text });
   };
 
   // Touch as a trackpad: one finger moves, tap clicks, two-finger drag scrolls.
@@ -182,4 +282,23 @@ export function attachInput(video, channels, remoteCursor) {
     window.removeEventListener('blur', releaseAll);
     window.removeEventListener('focus', pushClipboard);
   };
+}
+
+/** Re-encode any browser-decodable image (JPEG, TIFF on Safari, ...) as PNG. */
+async function toPng(blob) {
+  const bmp = await createImageBitmap(blob);
+  const canvas = document.createElement('canvas');
+  canvas.width = bmp.width;
+  canvas.height = bmp.height;
+  canvas.getContext('2d').drawImage(bmp, 0, 0);
+  bmp.close();
+  return await new Promise((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png'),
+  );
+}
+
+function toBase64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
 }

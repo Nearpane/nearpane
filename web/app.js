@@ -206,7 +206,7 @@ class Session {
     };
     video.onloadedmetadata = () => this.maybeFit(false);
 
-    this.detachInput = attachInput(video, channels, remoteCursor);
+    this.detachInput = attachInput(video, channels, remoteCursor, { remoteClipPending: () => pendingClip !== null });
     this.statsTimer = setInterval(() => this.updateStats(), 1000);
 
     await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
@@ -223,7 +223,10 @@ class Session {
     } else if (msg.t === 'rate') {
       this.rate = msg;
     } else if (msg.t === 'clip' && typeof msg.text === 'string') {
-      navigator.clipboard?.writeText(msg.text).catch(() => {});
+      writeLocalClipboard({ text: msg.text });
+    } else if (msg.t === 'clipimg') {
+      const png = incomingImage.add(msg);
+      if (png) writeLocalClipboard({ png });
     }
   }
 
@@ -231,8 +234,9 @@ class Session {
   maybeFit(force) {
     const dc = this.channels?.input;
     if (!dc || dc.readyState !== 'open') return;
-    const w = Math.round(window.innerWidth / 8) * 8;
-    const h = Math.round(window.innerHeight / 8) * 8;
+    // Round down: a remote screen larger than the window would be scaled down a bit.
+    const w = Math.floor(window.innerWidth / 8) * 8;
+    const h = Math.floor(window.innerHeight / 8) * 8;
     const off = Math.abs(video.videoWidth - w) > 32 || Math.abs(video.videoHeight - h) > 32;
     if ((force || (off && !resizedThisSession)) && localStorage.getItem('rdesk.autofit') !== '0') {
       resizedThisSession = true;
@@ -265,6 +269,44 @@ class Session {
     statsEl.textContent = `${video.videoWidth}x${video.videoHeight}  ${codec}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${target}`;
   }
 }
+
+// Remote clipboard -> local. Browsers only allow writing while the page has
+// focus; if it doesn't (you switched apps right after copying), keep the item
+// ({text} or {png}) and write it when the window is focused again.
+let pendingClip = null;
+function writeLocalClipboard(item) {
+  pendingClip = item;
+  const write = item.png
+    ? navigator.clipboard?.write([new ClipboardItem({ 'image/png': item.png })])
+    : navigator.clipboard?.writeText(item.text);
+  write
+    ?.then(() => {
+      if (pendingClip === item) pendingClip = null;
+    })
+    .catch(() => {});
+}
+
+// Reassembles a clipboard image the agent sends in chunks.
+const incomingImage = {
+  id: null,
+  parts: [],
+  /** Returns a PNG Blob after the last chunk. */
+  add(msg) {
+    if (msg.n === 0) {
+      this.id = msg.id;
+      this.parts = [];
+    }
+    if (msg.id !== this.id || msg.n !== this.parts.length) return null; // out of sequence
+    this.parts.push(Uint8Array.from(atob(msg.d), (c) => c.charCodeAt(0)));
+    if (this.parts.length < msg.of) return null;
+    const png = new Blob(this.parts, { type: 'image/png' });
+    this.parts = [];
+    return png;
+  },
+};
+window.addEventListener('focus', () => {
+  if (pendingClip !== null) writeLocalClipboard(pendingClip);
+});
 
 // Toolbar and shortcuts
 $('btn-fullscreen').onclick = async () => {

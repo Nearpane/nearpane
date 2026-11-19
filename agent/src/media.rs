@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::auth;
-use crate::clipboard::ClipCmd;
+use crate::clipboard::{self, ClipCmd};
 use crate::display;
 use crate::input::InputEvent;
 use crate::rate;
@@ -89,7 +89,7 @@ impl Peer {
         let gop = opts.fps * 10; // long GOP; browsers request keyframes via PLI when needed
         let desc = format!(
             "webrtcbin name=webrtc bundle-policy=max-bundle latency=0 \
-             ximagesrc display-name=\"{display}\" use-damage=false show-pointer=false \
+             ximagesrc name=src display-name=\"{display}\" use-damage=false show-pointer=false \
              ! video/x-raw,framerate={fps}/1 \
              ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream \
              ! videoconvert n-threads=2 ! video/x-raw,format={fmt} \
@@ -120,8 +120,8 @@ impl Peer {
         let mouse_opts = gst::Structure::builder("config").field("ordered", false).field("max-retransmits", 0i32).build();
         let mouse_dc = create_dc(&webrtc, "mouse", Some(mouse_opts))?;
         let pinger = Arc::new(Pinger::new());
-        wire_data_channel(&input_dc, sid, links, opts, &pinger);
-        wire_data_channel(&mouse_dc, sid, links, opts, &pinger);
+        wire_data_channel(&input_dc, sid, links, opts, &pinger, &pipeline);
+        wire_data_channel(&mouse_dc, sid, links, opts, &pinger, &pipeline);
         {
             let latest = links.cursor.clone();
             input_dc.connect_on_open(move |dc| {
@@ -133,10 +133,17 @@ impl Peer {
         *links.active_dc.lock().unwrap() = Some(input_dc);
 
         // Offer: create, set locally, send it MACed so the relay can't swap fingerprints.
+        // Only once: the browser answers a single offer per session, so later
+        // negotiation-needed signals (e.g. caps changing on a resize) are ignored.
         {
             let sid = sid.to_string();
             let links = links.clone();
+            let offered = std::sync::atomic::AtomicBool::new(false);
             webrtc.connect("on-negotiation-needed", false, move |values| {
+                if offered.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    tracing::debug!("[{sid}] ignoring renegotiation request");
+                    return None;
+                }
                 let webrtc = values[0].get::<gst::Element>().expect("webrtcbin");
                 let w = webrtc.clone();
                 let sid = sid.clone();
@@ -410,14 +417,98 @@ fn num(st: &gst::StructureRef, field: &str) -> Option<f64> {
         .or_else(|| v.get::<i32>().ok().map(|x| x as f64))
 }
 
+/// Raw bytes per image chunk (base64 in JSON stays well under the data
+/// channel's message size limit).
+const IMAGE_CHUNK: usize = 12 * 1024;
+/// Pause sending while this much is queued in the channel, so a big image
+/// doesn't sit in front of input events and swamp the link.
+const MAX_BUFFERED: u64 = 1 << 20;
+
+/// Send a PNG to the browser as `{"t":"clipimg","id","n","of","d"}` chunks.
+pub fn send_image(dc: &WebRTCDataChannel, png: &[u8]) {
+    use base64::Engine;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let total = png.len().div_ceil(IMAGE_CHUNK);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    for (n, chunk) in png.chunks(IMAGE_CHUNK).enumerate() {
+        while dc.property::<u64>("buffered-amount") > MAX_BUFFERED {
+            if std::time::Instant::now() > deadline || dc.ready_state() != gst_webrtc::WebRTCDataChannelState::Open {
+                tracing::warn!("clipboard image send abandoned");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let d = base64::engine::general_purpose::STANDARD.encode(chunk);
+        dc.send_string(Some(&json!({ "t": "clipimg", "id": id, "n": n, "of": total, "d": d }).to_string()));
+    }
+    tracing::info!("sent clipboard image to browser ({} KB)", png.len() / 1024);
+}
+
+/// Reassembles `clipimg` chunks from the browser.
+#[derive(Default)]
+struct ImageAssembly {
+    id: Option<u64>,
+    next: u64,
+    bytes: Vec<u8>,
+}
+
+impl ImageAssembly {
+    /// Add a chunk; returns the whole PNG after the last one.
+    fn add(&mut self, v: &Value) -> Option<Vec<u8>> {
+        use base64::Engine;
+        let (id, n, of) = (v.get("id")?.as_u64()?, v.get("n")?.as_u64()?, v.get("of")?.as_u64()?);
+        if n == 0 {
+            *self = Self { id: Some(id), next: 0, bytes: Vec::new() };
+        }
+        if self.id != Some(id) || n != self.next {
+            *self = Self::default(); // out of sequence: drop it
+            return None;
+        }
+        let chunk = base64::engine::general_purpose::STANDARD.decode(v.get("d")?.as_str()?).ok()?;
+        if self.bytes.len() + chunk.len() > clipboard::MAX_IMAGE_BYTES {
+            *self = Self::default();
+            return None;
+        }
+        self.bytes.extend_from_slice(&chunk);
+        self.next += 1;
+        (self.next == of).then(|| std::mem::take(&mut self.bytes))
+    }
+}
+
+/// Pick up a new X screen size without ending the session: ximagesrc reads
+/// the screen geometry when it starts, so cycle it through NULL and back. It
+/// then negotiates the new size downstream; the encoder reinitializes and
+/// starts with a keyframe carrying the new SPS, which browsers decode as an
+/// in-stream resolution change.
+fn restart_capture(pipeline: &gst::Pipeline) -> Result<()> {
+    let src = pipeline.by_name("src").context("capture element missing")?;
+    src.set_state(gst::State::Null)?;
+    src.sync_state_with_parent()?;
+    Ok(())
+}
+
 fn create_dc(webrtc: &gst::Element, label: &str, opts: Option<gst::Structure>) -> Result<WebRTCDataChannel> {
     webrtc
         .emit_by_name::<Option<WebRTCDataChannel>>("create-data-channel", &[&label, &opts])
         .with_context(|| format!("create data channel {label}"))
 }
 
-fn wire_data_channel(dc: &WebRTCDataChannel, sid: &str, links: &Links, opts: &MediaOpts, pinger: &Arc<Pinger>) {
+fn wire_data_channel(
+    dc: &WebRTCDataChannel,
+    sid: &str,
+    links: &Links,
+    opts: &MediaOpts,
+    pinger: &Arc<Pinger>,
+    pipeline: &gst::Pipeline,
+) {
     let sid = sid.to_string();
+    let pipeline = pipeline.downgrade();
+    let incoming_image = Mutex::new(ImageAssembly::default());
+    // Serializes resizes: a burst of window-resize events must not run
+    // xrandr and capture restarts concurrently.
+    let resizing = Arc::new(Mutex::new(()));
     let pinger = pinger.clone();
     let links = links.clone();
     let display = opts.display.clone();
@@ -431,9 +522,31 @@ fn wire_data_channel(dc: &WebRTCDataChannel, sid: &str, links: &Links, opts: &Me
                     pinger.pong(ts);
                 }
             }
+            Some("clipimg") => {
+                // A pasted image arrives in chunks, in order on this channel.
+                // On the last one, decode it and wait (briefly) until it's in
+                // the clipboard, like text, so the paste keystroke after it
+                // finds it there.
+                let Some(png) = incoming_image.lock().unwrap().add(&v) else { return };
+                match clipboard::decode_png(&png) {
+                    Ok(img) => {
+                        let (done, applied) = std::sync::mpsc::channel();
+                        if links.clip.send(ClipCmd::SetImage(img, Some(done))).is_ok() {
+                            let _ = applied.recv_timeout(std::time::Duration::from_secs(2));
+                        }
+                    }
+                    Err(e) => tracing::warn!("[{sid}] pasted image unreadable: {e:#}"),
+                }
+            }
             Some("clip") => {
                 if let Some(t) = v.get("text").and_then(Value::as_str) {
-                    let _ = links.clip.send(ClipCmd::Set(t.to_string()));
+                    // Wait (briefly) until it's in the clipboard: the browser sends
+                    // the paste keystroke right after this on the same ordered
+                    // channel, and the remote app must find the new text there.
+                    let (done, applied) = std::sync::mpsc::channel();
+                    if links.clip.send(ClipCmd::Set(t.to_string(), Some(done))).is_ok() {
+                        let _ = applied.recv_timeout(std::time::Duration::from_millis(500));
+                    }
                 }
             }
             Some("resize") => {
@@ -442,13 +555,23 @@ fn wire_data_channel(dc: &WebRTCDataChannel, sid: &str, links: &Links, opts: &Me
                 }
                 let (Some(w), Some(h)) = (v.get("w").and_then(Value::as_u64), v.get("h").and_then(Value::as_u64)) else { return };
                 let (display, ctl, sid) = (display.clone(), links.ctl.clone(), sid.clone());
-                // ximagesrc can't change size mid-stream; resize, then have the
-                // browser reconnect so a fresh pipeline picks up the new size.
-                std::thread::spawn(move || match display::resize(&display, w as u32, h as u32) {
-                    Ok(_) => {
-                        let _ = ctl.send(Ctl::EndSession { sid, reason: "resize".into() });
+                let (pipeline, resizing) = (pipeline.clone(), resizing.clone());
+                std::thread::spawn(move || {
+                    let _one_at_a_time = resizing.lock().unwrap();
+                    let before = display::current_size(&display).ok();
+                    match display::resize(&display, w as u32, h as u32) {
+                        Ok(size) if Some(size) == before => {}
+                        Ok(_) => {
+                            // Restart capture in place; the session stays up.
+                            // If that fails, fall back to having the browser reconnect.
+                            let restarted = pipeline.upgrade().map(|p| restart_capture(&p));
+                            if let Some(Err(e)) = restarted {
+                                tracing::warn!("[{sid}] capture restart failed ({e:#}); reconnecting");
+                                let _ = ctl.send(Ctl::EndSession { sid, reason: "resize".into() });
+                            }
+                        }
+                        Err(e) => tracing::warn!("resize failed: {e:#}"),
                     }
-                    Err(e) => tracing::warn!("resize failed: {e:#}"),
                 });
             }
             _ => match serde_json::from_value::<InputEvent>(v) {

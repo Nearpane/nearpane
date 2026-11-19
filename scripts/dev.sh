@@ -15,6 +15,10 @@ PORT="${PORT:-8080}"
 DISPLAY_NUM="${DISPLAY_NUM:-20}"
 SIZE="${SIZE:-1600x900}"
 PROFILE="${PROFILE:-dev}"
+# RESIZE=1 lets the browser resize the X screen. Only useful with an X server
+# that supports RandR mode changes (e.g. Xorg + dummy driver, see README);
+# the Xvfb this script starts can't change size.
+RESIZE="${RESIZE:-0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 AGENT="$ROOT/agent/target/debug/rdesk-agent"
 DPY=":$DISPLAY_NUM"
@@ -66,6 +70,7 @@ echo
 echo "  $("$AGENT" link)"
 echo
 echo "Ctrl+C to stop."
-"$AGENT" run --display "$DPY" --no-resize &
+resize_flag=(--no-resize); [[ "$RESIZE" == 1 ]] && resize_flag=()
+"$AGENT" run --display "$DPY" "${resize_flag[@]}" &
 pids+=($!)
 wait "${pids[-1]}"

@@ -155,9 +155,16 @@ async fn run(cfg: Config, opts: MediaOpts) -> Result<()> {
     let active_dc: Arc<Mutex<Option<gst_webrtc::WebRTCDataChannel>>> = Arc::default();
     let clip = {
         let active_dc = active_dc.clone();
-        clipboard::spawn(move |text| {
-            if let Some(dc) = active_dc.lock().unwrap().as_ref() {
-                dc.send_string(Some(&json!({ "t": "clip", "text": text }).to_string()));
+        clipboard::spawn(opts.display.clone(), move |data| {
+            let Some(dc) = active_dc.lock().unwrap().clone() else { return };
+            match data {
+                clipboard::ClipData::Text(text) => {
+                    dc.send_string(Some(&json!({ "t": "clip", "text": text }).to_string()));
+                }
+                // Images take a while to send; don't hold up the clipboard thread.
+                clipboard::ClipData::Png(png) => {
+                    std::thread::spawn(move || media::send_image(&dc, &png));
+                }
             }
         })
     };
