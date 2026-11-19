@@ -2,7 +2,7 @@
 // the agent. Mouse motion goes on the unreliable "mouse" channel (a stale move
 // is worthless); everything else on the reliable "input" channel.
 
-export function attachInput(video, channels) {
+export function attachInput(video, channels, remoteCursor) {
   const send = (ch, msg) => {
     const dc = channels[ch];
     if (dc && dc.readyState === 'open') dc.send(JSON.stringify(msg));
@@ -42,6 +42,7 @@ export function attachInput(video, channels) {
 
   const onPointerMove = (e) => {
     if (e.pointerType === 'touch') return; // touch handled as trackpad below
+    remoteCursor?.mouseMove();
     queueMove(e);
   };
   const onPointerDown = (e) => {
@@ -145,6 +146,7 @@ export function attachInput(video, channels) {
       y: Math.min(Math.max(cursor.y + dy * speed, 0), (video.videoHeight || 1) - 1),
     };
     send('mouse', { t: 'mm', x: Math.round(cursor.x), y: Math.round(cursor.y) });
+    remoteCursor?.touchMove(cursor.x, cursor.y);
   };
   const onTouchEnd = (e) => {
     e.preventDefault();

@@ -29,8 +29,15 @@ html, body {
   background: #000;
   outline: none;
   touch-action: none;
-  /* Remote cursor is drawn into the video for now. */
-  cursor: none;
+  /* Replaced by the remote cursor's shape (cursor.js) once the agent sends it. */
+  cursor: default;
+}
+
+#rcursor {
+  position: fixed;
+  pointer-events: none;
+  z-index: 5;
+  image-rendering: pixelated;
 }
 
 #overlay {
@@ -52,6 +59,18 @@ html, body {
 }
 .card p { margin: 8px 0 0; }
 .muted { color: var(--muted); font-size: 13px; }
+#btn-resume {
+  margin-top: 16px;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+#btn-resume[hidden] { display: none; }
+.idle .spinner { display: none; }
 .error #status { color: var(--danger); }
 .error .spinner { display: none; }
 

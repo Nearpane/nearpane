@@ -56,6 +56,8 @@ pub struct Links {
     pub clip: Sender<ClipCmd>,
     /// The active session's "input" channel, used to push clipboard changes.
     pub active_dc: Arc<Mutex<Option<WebRTCDataChannel>>>,
+    /// Current remote cursor shape message, sent when a channel opens.
+    pub cursor: crate::cursor::Latest,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -83,7 +85,7 @@ impl Peer {
         let gop = opts.fps * 10; // long GOP; browsers request keyframes via PLI when needed
         let desc = format!(
             "webrtcbin name=webrtc bundle-policy=max-bundle latency=0 \
-             ximagesrc display-name=\"{display}\" use-damage=false show-pointer=true \
+             ximagesrc display-name=\"{display}\" use-damage=false show-pointer=false \
              ! video/x-raw,framerate={fps}/1 \
              ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream \
              ! videoconvert n-threads=2 ! video/x-raw,format={fmt} \
@@ -115,6 +117,14 @@ impl Peer {
         let mouse_dc = create_dc(&webrtc, "mouse", Some(mouse_opts))?;
         wire_data_channel(&input_dc, sid, links, opts);
         wire_data_channel(&mouse_dc, sid, links, opts);
+        {
+            let latest = links.cursor.clone();
+            input_dc.connect_on_open(move |dc| {
+                if let Some(msg) = latest.lock().unwrap().as_deref() {
+                    dc.send_string(Some(msg));
+                }
+            });
+        }
         *links.active_dc.lock().unwrap() = Some(input_dc);
 
         // Offer: create, set locally, send it MACed so the relay can't swap fingerprints.

@@ -5,6 +5,7 @@
 mod auth;
 mod clipboard;
 mod config;
+mod cursor;
 mod display;
 mod input;
 mod media;
@@ -132,6 +133,15 @@ async fn run(cfg: Config, opts: MediaOpts) -> Result<()> {
         })
     };
 
+    let cursor = {
+        let active_dc = active_dc.clone();
+        cursor::spawn(opts.display.clone(), move |msg| {
+            if let Some(dc) = active_dc.lock().unwrap().as_ref() {
+                dc.send_string(Some(msg));
+            }
+        })
+    };
+
     tracing::info!("device {}; signaling {}", cfg.device_id, cfg.signal_url);
     let mut backoff = Duration::from_secs(1);
     let mut lockout = Lockout::default();
@@ -139,7 +149,7 @@ async fn run(cfg: Config, opts: MediaOpts) -> Result<()> {
         let started = Instant::now();
         let (ws_tx, ws_rx) = mpsc::unbounded_channel();
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
-        let links = Links { key: key.clone(), ws: ws_tx, ctl: ctl_tx, input: input.clone(), clip: clip.clone(), active_dc: active_dc.clone() };
+        let links = Links { key: key.clone(), ws: ws_tx, ctl: ctl_tx, input: input.clone(), clip: clip.clone(), active_dc: active_dc.clone(), cursor: cursor.clone() };
         let mut agent = Agent { opts: opts.clone(), links, sessions: HashMap::new(), lockout: &mut lockout };
         match connection(&cfg, &mut agent, ws_rx, ctl_rx).await {
             Ok(()) => tracing::warn!("signaling connection closed"),

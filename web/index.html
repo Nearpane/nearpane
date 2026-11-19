@@ -9,12 +9,14 @@
   </head>
   <body>
     <video id="screen" autoplay playsinline muted disablepictureinpicture></video>
+    <img id="rcursor" alt="" hidden />
 
     <div id="overlay" role="status" aria-live="polite">
       <div class="card">
         <div class="spinner" aria-hidden="true"></div>
         <p id="status">Starting…</p>
         <p id="detail" class="muted"></p>
+        <button id="btn-resume" hidden>Reconnect here</button>
       </div>
     </div>
 

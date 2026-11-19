@@ -66,10 +66,12 @@ Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|openh264|
 
 ## Deploy
 
-**Signaling server** (any small VPS, behind TLS, e.g. Caddy → `localhost:8080`):
+**Signaling server** (any small VPS, behind TLS, e.g. Caddy → `localhost:8080`).
+HTTPS is required: browsers disable WebCrypto on plain `http://` except localhost.
+`deploy/Caddyfile` is a ready config (no domain? use `<ip-with-dashes>.sslip.io`).
 
 ```bash
-PORT=8080 TRUST_PROXY=1 TURN_URLS=turn:turn.example.com:3478,turns:turn.example.com:443 \
+HOST=127.0.0.1 PORT=8080 TRUST_PROXY=1 TURN_URLS=turn:turn.example.com:3478,turns:turn.example.com:443 \
 TURN_SECRET=<same as coturn> node signal/server.js
 ```
 
@@ -100,7 +102,8 @@ and jitter-buffer delay.
 
 - **No congestion control**: bitrate is fixed (`--bitrate-kbps`). Next: Google
   congestion control via gst-plugins-rs `rtpgccbwe`, or `webrtcsink`.
-- **Cursor** is drawn into the video; local cursor rendering would hide latency.
+- **Cursor** is drawn locally from the remote shape (XFixes), so pointer motion has
+  no network delay; programmatic pointer warps on the remote aren't mirrored yet.
 - **Resize** restarts the stream (ximagesrc can't renegotiate size mid-stream).
 - **Text sharpness**: no lossless refinement frame when the screen goes idle yet.
 - **Clipboard** polling can time out on some X servers (e.g. xrdp sessions).

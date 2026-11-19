@@ -2,20 +2,47 @@
 
 import { importDeviceKey, mac, parseConnectLocation, randomNonce, verifyMac } from './protocol.js';
 import { attachInput } from './input.js';
+import { createRemoteCursor } from './cursor.js';
 
 const $ = (id) => document.getElementById(id);
 const video = $('screen');
+const remoteCursor = createRemoteCursor(video, $('rcursor'));
 const overlay = $('overlay');
 const statsEl = $('stats');
 
-function setStatus(text, detail = '', error = false) {
+function setStatus(text, detail = '', error = false, idle = false) {
   overlay.hidden = false;
   overlay.classList.toggle('error', error);
+  overlay.classList.toggle('idle', idle);
+  $('btn-resume').hidden = !idle;
   $('status').textContent = text;
   $('detail').textContent = detail;
 }
 
-const link = parseConnectLocation(location);
+// The key is stripped from the address bar after first load, so remember it for
+// this tab only (sessionStorage dies with the tab) to let a refresh reconnect.
+function resolveLink() {
+  const fresh = parseConnectLocation(location);
+  const id = location.pathname.match(/^\/c\/([A-Za-z0-9_-]{8,64})\/?$/)?.[1];
+  const slot = id && `rdesk.key.${id}`;
+  try {
+    if (fresh) sessionStorage.setItem(`rdesk.key.${fresh.deviceId}`, fresh.key);
+    else if (slot && sessionStorage.getItem(slot)) return { deviceId: id, key: sessionStorage.getItem(slot) };
+  } catch {}
+  return fresh;
+}
+
+if (!window.isSecureContext || !crypto.subtle) {
+  setStatus(
+    'HTTPS required',
+    `Browsers disable the crypto this page needs on plain http:// (except localhost). ` +
+      `Serve rdesk over HTTPS, or tunnel it: ssh -L 8080:127.0.0.1:8080 <server> and open http://127.0.0.1:8080/c/…`,
+    true,
+  );
+  throw new Error('insecure context');
+}
+
+const link = resolveLink();
 if (!link) {
   setStatus('Invalid link', 'Open the full link printed by `rdesk-agent link`, including the part after #.', true);
   throw new Error('invalid link');
@@ -40,7 +67,18 @@ async function connect() {
     console.warn('session ended:', e);
   }
   if (session !== s) return; // superseded
-  if (s.fatal) return setStatus(s.fatal, '', true);
+  if (s.fatal) {
+    // Don't keep retrying a remembered key the agent has rejected.
+    try {
+      sessionStorage.removeItem(`rdesk.key.${link.deviceId}`);
+    } catch {}
+    return setStatus(s.fatal, '', true);
+  }
+  if (s.reason === 'another browser connected') {
+    // Don't reconnect on our own: two open tabs would keep kicking each other off.
+    $('toolbar').hidden = true;
+    return setStatus('Opened somewhere else', 'This desktop is now being viewed in another tab or on another device.', false, true);
+  }
   const delay = s.reason === 'resize' ? 200 : Math.min(30_000, 1000 * 2 ** Math.min(attempt++, 5));
   setStatus(s.reason === 'resize' ? 'Resizing…' : 'Reconnecting…', s.reason && s.reason !== 'resize' ? s.reason : '');
   setTimeout(connect, delay);
@@ -162,7 +200,7 @@ class Session {
     };
     video.onloadedmetadata = () => this.maybeFit(false);
 
-    this.detachInput = attachInput(video, channels);
+    this.detachInput = attachInput(video, channels, remoteCursor);
     this.statsTimer = setInterval(() => this.updateStats(), 1000);
 
     await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
@@ -174,7 +212,9 @@ class Session {
   }
 
   onAgentMessage(msg) {
-    if (msg.t === 'clip' && typeof msg.text === 'string') {
+    if (msg.t === 'cursor') {
+      remoteCursor.set(msg);
+    } else if (msg.t === 'clip' && typeof msg.text === 'string') {
       navigator.clipboard?.writeText(msg.text).catch(() => {});
     }
   }
@@ -223,6 +263,10 @@ $('btn-fullscreen').onclick = async () => {
   // In fullscreen, Chromium lets us capture Esc, Alt-Tab, Meta, etc.
   await navigator.keyboard?.lock?.().catch(() => {});
   video.focus();
+};
+$('btn-resume').onclick = () => {
+  attempt = 0;
+  connect();
 };
 $('btn-fit').onclick = () => {
   resizedThisSession = false;
