@@ -99,7 +99,19 @@ html, body {
   opacity: 0.15;
   transition: opacity 0.15s;
 }
-#toolbar:hover, #toolbar:focus-within { opacity: 1; }
+#toolbar:hover, #toolbar:focus-within, #toolbar.dragging { opacity: 1; }
+#toolbar.moved { transform: none; }
+#toolbar-grip {
+  display: flex;
+  align-items: center;
+  padding: 0 2px;
+  color: #8a929c;
+  font-size: 14px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+#toolbar.dragging #toolbar-grip { cursor: grabbing; }
 #toolbar[hidden] { display: none; }
 #toolbar button {
   width: 32px;

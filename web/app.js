@@ -3,12 +3,14 @@
 import { importDeviceKey, mac, parseConnectLocation, randomNonce, verifyMac } from './protocol.js';
 import { attachInput } from './input.js';
 import { createRemoteCursor } from './cursor.js';
+import { makeDraggable } from './toolbar.js';
 
 const $ = (id) => document.getElementById(id);
 const video = $('screen');
 const remoteCursor = createRemoteCursor(video, $('rcursor'));
 const overlay = $('overlay');
 const statsEl = $('stats');
+makeDraggable($('toolbar'), $('toolbar-grip'));
 
 function setStatus(text, detail = '', error = false, idle = false) {
   overlay.hidden = false;
@@ -253,6 +255,7 @@ class Session {
     let lost = '-';
     let codec = '-';
     let jitter = '-';
+    let repair = '';
     report.forEach((r) => {
       if (r.type === 'candidate-pair' && r.nominated && r.currentRoundTripTime != null) rtt = `${Math.round(r.currentRoundTripTime * 1000)} ms`;
       if (r.type === 'inbound-rtp' && r.kind === 'video') {
@@ -262,11 +265,14 @@ class Session {
         if (this.lastBytes != null) kbps = Math.round(((r.bytesReceived - this.lastBytes) * 8) / 1000);
         this.lastBytes = r.bytesReceived;
         codec = report.get(r.codecId)?.mimeType ?? '-';
+        // Loss repair: FEC packets received / used, retransmission (NACK) and
+        // keyframe (PLI) requests, and picture freezes.
+        repair = `\nfec ${r.fecPacketsReceived ?? '-'} (${r.fecPacketsDiscarded ?? 0} unused)  nack ${r.nackCount ?? '-'}  pli ${r.pliCount ?? '-'}  freezes ${r.freezeCount ?? '-'}`;
       }
     });
     const r = this.rate;
     const target = r ? `\ntarget ${r.kbps} kbps  queue ${r.queueMs ?? '-'} ms\nagent rtt ${r.rttMs ?? '-'} ms  loss ${r.loss}%` : '';
-    statsEl.textContent = `${video.videoWidth}x${video.videoHeight}  ${codec}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${target}`;
+    statsEl.textContent = `${video.videoWidth}x${video.videoHeight}  ${codec}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${repair}${target}`;
   }
 }
 

@@ -9,6 +9,13 @@
 //!
 //! On congestion the target drops multiplicatively and increases pause for a
 //! few seconds; on a clean interval it climbs additively back to the cap.
+//!
+//! Loss alone is a weak signal on some paths: VPN tunnels such as Cloudflare
+//! WARP drop ~5-20% of UDP packets at any rate. Cutting on that would sink to
+//! the floor and stay there (seen in the field: 300 kbps with 10% loss and a
+//! flat RTT). So moderate loss only counts as congestion together with a
+//! growing queue; on its own it just stops increases. Heavy loss always cuts.
+//! FEC on the video stream absorbs the random loss.
 
 use std::collections::VecDeque;
 
@@ -43,9 +50,12 @@ pub struct Controller {
     slow_start: bool,
 }
 
-/// Loss above this is congestion (back off).
+/// Loss above this is congestion whatever the queue says.
+const LOSS_SEVERE: f64 = 0.30;
+/// Loss above this is congestion if the queue is also high; otherwise it's
+/// treated as random path loss and only stops increases.
 const LOSS_HIGH: f64 = 0.08;
-/// Loss above this stops increases (random loss on long paths is ~1%).
+/// Loss above this stops increases.
 const LOSS_MILD: f64 = 0.02;
 /// Queueing delay (s) that counts as congestion / that stops increases.
 const QUEUE_HIGH: f64 = 0.15;
@@ -97,7 +107,7 @@ impl Controller {
     /// cut is taking effect, so it doesn't call for another one; cutting again
     /// while an old backlog drains would overshoot far below the path rate.
     fn classify(&self, loss: f64, queue: Option<f64>) -> Verdict {
-        if loss > LOSS_HIGH {
+        if loss > LOSS_SEVERE {
             return Verdict::Congested;
         }
         let Some(q) = queue else {
@@ -106,7 +116,8 @@ impl Controller {
             return Verdict::Mild;
         };
         let falling = self.prev_queue.is_some_and(|p| q < p - QUEUE_FALLING);
-        if q > QUEUE_HIGH && !falling {
+        let queue_building = q > QUEUE_MILD && !falling;
+        if (q > QUEUE_HIGH && !falling) || (loss > LOSS_HIGH && queue_building) {
             Verdict::Congested
         } else if loss > LOSS_MILD || q > QUEUE_MILD {
             Verdict::Mild
@@ -182,7 +193,7 @@ mod tests {
         c.update(clean(0.25));
         let before = c.target_kbps();
         let (after, _) = c.update(Sample {
-            loss: 0.2,
+            loss: 0.4,
             rtt: Some(0.25),
         });
         assert!(after < before * 3 / 4 + 1, "{before} -> {after}");
@@ -276,13 +287,40 @@ mod tests {
         }
         assert!(secs <= 6, "took {secs} s to reach the cap");
         // After a congestion event, increases drop back to +5%.
-        c.update(Sample { loss: 0.2, rtt: Some(0.3) });
+        c.update(Sample { loss: 0.4, rtt: Some(0.3) });
         for _ in 0..3 {
             c.update(clean(0.3)); // hold period
         }
         let before = c.target_kbps();
         let (after, _) = c.update(clean(0.3));
         assert_eq!(after, before + 150, "{before} -> {after}");
+    }
+
+    #[test]
+    fn random_loss_without_queueing_does_not_cut() {
+        // A VPN path dropping ~10-20% of packets with a flat RTT (field data).
+        let mut c = Controller::new(300, 4000);
+        for _ in 0..10 {
+            c.update(clean(0.4));
+        }
+        let before = c.target_kbps();
+        for loss in [0.12, 0.2, 0.09, 0.15, 0.23, 0.1] {
+            let (t, v) = c.update(Sample { loss, rtt: Some(0.41) });
+            assert_eq!(v, Verdict::Mild, "loss {loss}");
+            assert_eq!(t, before);
+        }
+    }
+
+    #[test]
+    fn moderate_loss_with_growing_queue_cuts() {
+        let mut c = Controller::new(300, 4000);
+        for _ in 0..10 {
+            c.update(clean(0.4));
+        }
+        let before = c.target_kbps();
+        let (t, v) = c.update(Sample { loss: 0.12, rtt: Some(0.4 + 0.1) }); // +100 ms queue
+        assert_eq!(v, Verdict::Congested);
+        assert!(t < before);
     }
 
     #[test]

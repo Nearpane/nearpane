@@ -112,6 +112,12 @@ impl Peer {
         if let Some(t) = webrtc.emit_by_name::<Option<gst_webrtc::WebRTCRTPTransceiver>>("get-transceiver", &[&0i32]) {
             t.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);
             t.set_property("do-nack", true);
+            // Forward error correction: on a long path a retransmission (NACK)
+            // takes a full RTT (~400 ms cross-border) and the picture freezes
+            // until it arrives; FEC lets the browser rebuild a lost packet
+            // right away. Matters most behind VPNs that drop UDP at random.
+            t.set_property("fec-type", gst_webrtc::WebRTCFECType::UlpRed);
+            t.set_property("fec-percentage", FEC_PERCENT);
         }
 
         // Data channels must be created once webrtcbin is at least READY.
@@ -225,6 +231,9 @@ impl Peer {
     }
 
     pub fn set_answer(&self, sdp: &str) -> Result<()> {
+        // Which codecs / repair schemes (red, ulpfec, rtx) the browser accepted.
+        let accepted: Vec<&str> = sdp.lines().filter_map(|l| l.strip_prefix("a=rtpmap:")).collect();
+        tracing::debug!("answer codecs: {}", accepted.join(", "));
         let msg = gst_sdp::SDPMessage::parse_buffer(sdp.as_bytes()).map_err(|e| anyhow!("bad answer SDP: {e}"))?;
         let answer = WebRTCSessionDescription::new(WebRTCSDPType::Answer, msg);
         self.webrtc.emit_by_name::<()>("set-remote-description", &[&answer, &None::<gst::Promise>]);
@@ -246,6 +255,9 @@ impl Drop for Peer {
         let _ = self.pipeline.set_state(gst::State::Null);
     }
 }
+
+/// Redundancy added for FEC, percent of the media packets.
+const FEC_PERCENT: u32 = 20;
 
 /// Lowest bitrate the controller will go to.
 const MIN_KBPS: u32 = 300;
@@ -314,6 +326,7 @@ fn spawn_rate_control(
     let spawned = std::thread::Builder::new().name("rate".into()).spawn(move || {
         let mut ctl = rate::Controller::new(MIN_KBPS, enc.max_kbps);
         let mut prev: Option<(u64, i64)> = None; // (packets sent, packets lost)
+        let mut prev_sent: u64 = 0;
         let mut applied = ctl.target_kbps();
         let open = |dc: &WebRTCDataChannel| dc.ready_state() == gst_webrtc::WebRTCDataChannelState::Open;
         for n in 1u64.. {
@@ -340,6 +353,15 @@ fn spawn_rate_control(
             let rtt = pinger.take().or(fb.rtt.filter(|r| *r > 0.0));
             let sample = rate::Sample { loss, rtt };
             let (target, verdict) = ctl.update(sample);
+            tracing::debug!(
+                "[{sid}] {} pkts/s, loss {:.1}%, rtt {:?} ms, pli {}, nack {}, target {target} kbps ({verdict:?})",
+                fb.sent.saturating_sub(prev_sent),
+                loss * 100.0,
+                rtt.map(|r| (r * 1000.0).round()),
+                fb.pli,
+                fb.nack
+            );
+            prev_sent = fb.sent;
             if target != applied {
                 encoder.set_property("bitrate", target * 1000 / enc.unit);
                 tracing::debug!(
@@ -370,6 +392,10 @@ struct Feedback {
     sent: u64,
     lost: i64,
     rtt: Option<f64>,
+    /// Keyframe requests (PLI) and retransmission requests (NACK) from the
+    /// browser, cumulative. Many PLIs mean the picture keeps breaking.
+    pli: u64,
+    nack: u64,
 }
 
 /// Pull the video stream's send counters and the receiver's report out of `get-stats`.
@@ -381,12 +407,18 @@ fn read_feedback(webrtc: &gst::Element) -> Option<Feedback> {
     }
     let reply = promise.get_reply()?;
     let (mut sent, mut lost, mut rtt, mut have_rr) = (None, None, None, false);
+    let (mut pli, mut nack) = (None, None);
     for (_, value) in reply.iter() {
         let Ok(st) = value.get::<gst::Structure>() else {
             continue;
         };
         match st.name().as_str() {
-            "outbound-rtp" => sent = sent.or_else(|| num(&st, "packets-sent").map(|v| v as u64)),
+            "outbound-rtp" => {
+                tracing::trace!("outbound: {st}");
+                sent = sent.or_else(|| num(&st, "packets-sent").map(|v| v as u64));
+                pli = pli.or_else(|| num(&st, "pli-count").map(|v| v as u64));
+                nack = nack.or_else(|| num(&st, "nack-count").map(|v| v as u64));
+            }
             "remote-inbound-rtp" => {
                 tracing::trace!("receiver report: {st}");
                 have_rr = true;
@@ -403,6 +435,8 @@ fn read_feedback(webrtc: &gst::Element) -> Option<Feedback> {
         sent: sent?,
         lost: lost.unwrap_or(0),
         rtt,
+        pli: pli.unwrap_or(0),
+        nack: nack.unwrap_or(0),
     })
 }
 
