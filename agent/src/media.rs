@@ -1,6 +1,6 @@
 //! One WebRTC peer = one GStreamer pipeline:
 //!
-//!   ximagesrc -> videoconvert -> H.264 encoder -> rtph264pay -> webrtcbin
+//!   screen capture (platform backend) -> videoconvert -> H.264 encoder -> rtph264pay -> webrtcbin
 //!
 //! plus two data channels the agent creates:
 //!   "input" (reliable, ordered): keys, clicks, wheel, clipboard, resize
@@ -18,6 +18,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::auth;
 use crate::clipboard::{self, ClipCmd};
 use crate::display;
+use crate::platform::Desktop;
 use crate::input::InputEvent;
 use crate::rate;
 use crate::Ctl;
@@ -39,13 +40,14 @@ pub enum Encoder {
     Nvenc,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MediaOpts {
-    pub display: String,
+    /// The desktop to capture and control.
+    pub desktop: Arc<dyn Desktop>,
     pub encoder: Encoder,
     pub fps: u32,
     pub bitrate_kbps: u32,
-    /// Let the browser resize the X screen. Turn off when sharing a real
+    /// Let the browser resize the screen. Turn off when sharing a real
     /// desktop whose resolution someone else depends on.
     pub allow_resize: bool,
 }
@@ -91,7 +93,7 @@ impl Peer {
         let gop = opts.fps * 10; // long GOP; browsers request keyframes via PLI when needed
         let desc = format!(
             "webrtcbin name=webrtc bundle-policy=max-bundle latency=0 \
-             ximagesrc name=src display-name=\"{display}\" use-damage=false show-pointer=false \
+             {src} \
              ! video/x-raw,framerate={fps}/1 \
              ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream \
              ! videoconvert n-threads=2 ! video/x-raw,format={fmt} \
@@ -99,7 +101,7 @@ impl Peer {
              ! h264parse ! rtph264pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
              ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 \
              ! webrtc.",
-            display = opts.display,
+            src = opts.desktop.capture_source(),
             fps = opts.fps,
             enc = enc.replace("{gop}", &gop.to_string()),
         );
@@ -517,18 +519,6 @@ impl ImageAssembly {
     }
 }
 
-/// Pick up a new X screen size without ending the session: ximagesrc reads
-/// the screen geometry when it starts, so cycle it through NULL and back. It
-/// then negotiates the new size downstream; the encoder reinitializes and
-/// starts with a keyframe carrying the new SPS, which browsers decode as an
-/// in-stream resolution change.
-fn restart_capture(pipeline: &gst::Pipeline) -> Result<()> {
-    let src = pipeline.by_name("src").context("capture element missing")?;
-    src.set_state(gst::State::Null)?;
-    src.sync_state_with_parent()?;
-    Ok(())
-}
-
 fn create_dc(webrtc: &gst::Element, label: &str, opts: Option<gst::Structure>) -> Result<WebRTCDataChannel> {
     webrtc
         .emit_by_name::<Option<WebRTCDataChannel>>("create-data-channel", &[&label, &opts])
@@ -562,11 +552,11 @@ fn wire_data_channel(
     let pipeline = pipeline.downgrade();
     let incoming_image = Mutex::new(ImageAssembly::default());
     // Serializes resizes: a burst of window-resize events must not run
-    // xrandr and capture restarts concurrently.
+    // screen changes and capture restarts concurrently.
     let resizing = Arc::new(Mutex::new(()));
     let pinger = pinger.clone();
     let links = links.clone();
-    let display = opts.display.clone();
+    let desktop = opts.desktop.clone();
     let allow_resize = opts.allow_resize;
     dc.connect_on_message_string(move |_dc, text| {
         let Some(text) = text else { return };
@@ -609,17 +599,21 @@ fn wire_data_channel(
                     return;
                 }
                 let (Some(w), Some(h)) = (v.get("w").and_then(Value::as_u64), v.get("h").and_then(Value::as_u64)) else { return };
-                let (display, ctl, sid) = (display.clone(), links.ctl.clone(), sid.clone());
+                let (desktop, ctl, sid) = (desktop.clone(), links.ctl.clone(), sid.clone());
                 let (pipeline, resizing) = (pipeline.clone(), resizing.clone());
                 std::thread::spawn(move || {
                     let _one_at_a_time = resizing.lock().unwrap();
-                    let before = display::current_size(&display).ok();
-                    match display::resize(&display, w as u32, h as u32) {
+                    let before = desktop.screen_size().ok();
+                    let (w, h) = display::normalize(w as u32, h as u32);
+                    match desktop.resize(w, h) {
                         Ok(size) if Some(size) == before => {}
                         Ok(_) => {
                             // Restart capture in place; the session stays up.
                             // If that fails, fall back to having the browser reconnect.
-                            let restarted = pipeline.upgrade().map(|p| restart_capture(&p));
+                            // Capture picks up the new size; the encoder restarts with a
+                            // keyframe carrying it, which browsers decode as an
+                            // in-stream resolution change.
+                            let restarted = pipeline.upgrade().map(|p| desktop.restart_capture(&p));
                             if let Some(Err(e)) = restarted {
                                 tracing::warn!("[{sid}] capture restart failed ({e:#}); reconnecting");
                                 let _ = ctl.send(Ctl::EndSession { sid, reason: "resize".into() });

@@ -1,6 +1,10 @@
-//! rdesk-agent: runs on the user's Linux server and serves its X11 desktop to
-//! browsers over WebRTC. It only makes outbound connections (to the signaling
-//! server, and WebRTC/TURN), so the server needs no open ports.
+//! rdesk-agent: runs on the user's machine and serves its desktop to browsers
+//! over WebRTC. It only makes outbound connections (to the signaling server,
+//! and WebRTC/TURN), so the machine needs no open ports. OS-specific parts
+//! live behind `platform::Desktop` (Linux/X11 today).
+
+// Until Windows/macOS backends exist, the input events etc. go unread there.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 mod auth;
 mod clipboard;
@@ -10,6 +14,7 @@ mod display;
 mod files;
 mod input;
 mod media;
+mod platform;
 mod rate;
 
 use anyhow::{Context, Result};
@@ -61,16 +66,16 @@ enum Cmd {
     ResetKey,
     /// Run the agent.
     Run {
-        /// X display to capture and control.
-        #[arg(long, env = "DISPLAY", default_value = ":0")]
-        display: String,
+        /// Display to share. Linux/X11: the X display name (default $DISPLAY, else :0).
+        #[arg(long, env = "DISPLAY")]
+        display: Option<String>,
         #[arg(long, value_enum, default_value_t = Encoder::Auto)]
         encoder: Encoder,
         #[arg(long, default_value_t = 30)]
         fps: u32,
         #[arg(long, default_value_t = 4000)]
         bitrate_kbps: u32,
-        /// Ignore browser requests to resize the X screen.
+        /// Ignore browser requests to resize the screen.
         #[arg(long)]
         no_resize: bool,
     },
@@ -131,7 +136,7 @@ fn main() -> Result<()> {
         Cmd::Run { display, encoder, fps, bitrate_kbps, no_resize } => {
             let cfg = Config::load(&path)?;
             let opts = MediaOpts {
-                display,
+                desktop: platform::open(display)?,
                 encoder,
                 fps: fps.clamp(5, 60),
                 bitrate_kbps: bitrate_kbps.clamp(300, 50_000),
@@ -145,20 +150,19 @@ fn main() -> Result<()> {
 
 async fn run(cfg: Config, opts: MediaOpts) -> Result<()> {
     gst::init()?;
-    // arboard and xrandr find the X server through $DISPLAY.
-    std::env::set_var("DISPLAY", &opts.display);
-    if let Ok((w, h)) = display::current_size(&opts.display) {
-        tracing::info!("capturing {} at {w}x{h}", opts.display);
+    match opts.desktop.screen_size() {
+        Ok((w, h)) => tracing::info!("sharing {} at {w}x{h}", opts.desktop.describe()),
+        Err(_) => tracing::info!("sharing {}", opts.desktop.describe()),
     }
 
     let key = Arc::new(cfg.key_bytes()?);
-    let input = input::spawn(opts.display.clone())?;
+    let input = opts.desktop.spawn_input()?;
     let active_dc: Arc<Mutex<Option<gst_webrtc::WebRTCDataChannel>>> = Arc::default();
     let active_file_dc: Arc<Mutex<Option<gst_webrtc::WebRTCDataChannel>>> = Arc::default();
     let clip = {
         let active_dc = active_dc.clone();
         let active_file_dc = active_file_dc.clone();
-        clipboard::spawn(opts.display.clone(), move |data| {
+        clipboard::spawn(opts.desktop.clone(), move |data| {
             if let clipboard::ClipData::Files(paths) = data {
                 if let Some(dc) = active_file_dc.lock().unwrap().as_ref() {
                     files::offer(dc, paths);
@@ -181,7 +185,7 @@ async fn run(cfg: Config, opts: MediaOpts) -> Result<()> {
 
     let cursor = {
         let active_dc = active_dc.clone();
-        cursor::spawn(opts.display.clone(), move |msg| {
+        cursor::spawn(opts.desktop.clone(), move |msg| {
             if let Some(dc) = active_dc.lock().unwrap().as_ref() {
                 dc.send_string(Some(msg));
             }

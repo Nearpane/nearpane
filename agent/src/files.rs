@@ -2,7 +2,7 @@
 //!
 //! Browser -> remote: uploads (drag and drop, upload button) land in
 //! ~/Downloads. Pasted files go to a folder of their own under
-//! ~/.cache/rdesk/paste, and the remote clipboard then holds them as files, so
+//! <cache dir>/rdesk/paste, and the remote clipboard then holds them as files, so
 //! pasting in a file manager copies them to where you paste.
 //!
 //! Remote -> browser: copying files on the remote (the clipboard then holds a
@@ -307,12 +307,10 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
         .expect("some free name")
 }
 
-fn home() -> Result<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from).context("HOME not set")
-}
+use crate::platform::dirs::{self, home};
 
 fn downloads_dir() -> Result<PathBuf> {
-    Ok(home()?.join("Downloads"))
+    dirs::downloads()
 }
 
 /// A fresh folder for one paste; old ones are cleaned up on the way.
@@ -320,10 +318,7 @@ fn paste_dir(batch: &str) -> Result<PathBuf> {
     if batch.is_empty() || batch.len() > 64 || !batch.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         bail!("bad paste id");
     }
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .map_or_else(|| home().map(|h| h.join(".cache")), Ok)?
-        .join("rdesk/paste");
+    let base = dirs::cache()?.join("rdesk").join("paste");
     if let Ok(entries) = fs::read_dir(&base) {
         for e in entries.flatten() {
             let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > PASTE_KEEP);

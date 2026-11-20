@@ -17,7 +17,7 @@ browser ──WebRTC (UDP, DTLS-SRTP)── direct or via TURN ──► agent o
 
 | Path | What |
 |---|---|
-| `agent/` | Rust agent: GStreamer pipeline, WebRTC, XTEST input, clipboard, file transfer, resize |
+| `agent/` | Rust agent: GStreamer pipeline, WebRTC, clipboard, file transfer; OS-specific parts in `agent/src/platform/` |
 | `signal/` | Node signaling relay + static file server + TURN credential minting |
 | `web/` | Browser client (plain ES modules, no build step) |
 | `deploy/agent/` | End-user side: agent installer, systemd units, headless Xorg config |
@@ -177,7 +177,18 @@ and jitter-buffer delay.
   Super key). Browser-reserved shortcuts like Cmd+W/Q/T only reach the remote in
   fullscreen (keyboard lock, Chromium only). Clipboard polling can time out on
   some X servers (e.g. xrdp sessions).
-- **Wayland** desktops aren't supported (needs PipeWire capture + libei input).
+- **Platforms**: the OS-specific parts (capture, input, cursor, resize,
+  clipboard change events, files on the clipboard, config/cache folders) sit
+  behind `platform::Desktop` in `agent/src/platform/`; everything else is
+  shared. Only the Linux/X11 backend exists. Windows (d3d11screencapturesrc,
+  SendInput) and macOS (ScreenCaptureKit via appsrc, CGEvent) are planned; the
+  agent already type-checks for both (`PKG_CONFIG_ALLOW_CROSS=1 cargo check
+  --target x86_64-pc-windows-gnu` / `aarch64-apple-darwin`) and says
+  "not supported yet" at startup there. Wayland (PipeWire + libei) would be a
+  second Linux backend.
+- X errors inside GStreamer's Xlib-based capture are logged instead of
+  exiting the agent (Xlib's default), so a hiccup while capture restarts on a
+  resize can't end every session.
 - The production deploy (nginx 443 sharing, TURN over TLS) is written but not yet
   run on a real server; TURN over TCP is tested locally.
 - Crate versions are pinned to known APIs (gstreamer 0.23, hmac 0.12, …); bump later.

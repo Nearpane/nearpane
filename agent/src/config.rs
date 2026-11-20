@@ -1,5 +1,5 @@
 //! Agent identity and settings, stored per profile at
-//! $XDG_CONFIG_HOME/rdesk/<profile>.json (mode 0600).
+//! <config dir>/rdesk/<profile>.json (see `platform::dirs`; mode 0600 on Unix).
 //!
 //! Profiles keep environments apart: a developer's local agent ("dev") and a
 //! production install ("prod") never share a device id, key or service URL.
@@ -8,7 +8,6 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::auth;
@@ -61,18 +60,21 @@ impl Config {
         if profile.is_empty() || !profile.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
             bail!("profile must be lowercase letters, digits and '-': {profile:?}");
         }
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .unwrap_or_else(|| PathBuf::from("/etc"));
-        Ok(base.join("rdesk").join(format!("{profile}.json")))
+        Ok(crate::platform::dirs::config()?.join("rdesk").join(format!("{profile}.json")))
     }
 
     pub fn load(path: &Path) -> Result<Self> {
         let meta = fs::metadata(path).with_context(|| format!("no config at {} (run `rdesk-agent init`)", path.display()))?;
-        if meta.permissions().mode() & 0o077 != 0 {
-            tracing::warn!("{} is readable by other users; run: chmod 600 {}", path.display(), path.display());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o077 != 0 {
+                tracing::warn!("{} is readable by other users; run: chmod 600 {}", path.display(), path.display());
+            }
         }
+        // On Windows the per-user profile folder is already private.
+        #[cfg(not(unix))]
+        let _ = meta;
         let mut cfg: Config = serde_json::from_slice(&fs::read(path)?)?;
         cfg.key_bytes()?;
         if cfg.register_secret.is_empty() {
@@ -88,7 +90,11 @@ impl Config {
             fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
-        let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut f = opts.open(&tmp)?;
         f.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
         f.sync_all()?;
         fs::rename(&tmp, path)?;

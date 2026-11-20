@@ -1,0 +1,100 @@
+//! What the agent needs from the operating system's desktop, behind one
+//! interface, so each OS (and on Linux, each display server) gets its own
+//! backend while everything else is shared: signaling, auth, WebRTC, rate
+//! control, clipboard sync and file transfer.
+//!
+//! | Need            | Linux / X11 (`x11`) | Windows (planned)          | macOS (planned)               |
+//! |-----------------|---------------------|----------------------------|-------------------------------|
+//! | capture         | `ximagesrc`         | `d3d11screencapturesrc`    | ScreenCaptureKit -> `appsrc`  |
+//! | input           | XTEST               | `SendInput`                | `CGEventPost`                 |
+//! | cursor shape    | XFixes              | `GetCursorInfo`            | `NSCursor`                    |
+//! | resize          | xrandr              | `ChangeDisplaySettings`    | `CGDisplay` modes             |
+//! | clipboard watch | XFixes owner events | `AddClipboardFormatListener` | `NSPasteboard` change count |
+//! | files on clipboard | own X selection owner | `CF_HDROP` (arboard)  | `NSPasteboard` (arboard)      |
+//!
+//! Clipboard *contents* (text, images, file lists) go through arboard on every
+//! OS; backends only add what arboard lacks.
+
+use anyhow::Result;
+use gst::prelude::*;
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+
+use crate::input::InputEvent;
+
+pub mod dirs;
+#[cfg(target_os = "linux")]
+mod x11;
+
+/// The desktop the agent shows and controls. One per agent process; shared by
+/// all sessions and threads.
+pub trait Desktop: Send + Sync {
+    /// For logs, e.g. "X11 display :0".
+    fn describe(&self) -> String;
+
+    /// GStreamer launch fragment that produces raw video in system memory.
+    /// Its source element must be named `src`. Backends whose capture isn't a
+    /// GStreamer element (ScreenCaptureKit, PipeWire portals) will feed an
+    /// `appsrc name=src` from their own thread.
+    fn capture_source(&self) -> String;
+
+    /// Make capture pick up a new screen size without ending the session.
+    /// Default: cycle the source element through NULL, which suits elements
+    /// that read the geometry when they start (ximagesrc).
+    fn restart_capture(&self, pipeline: &gst::Pipeline) -> Result<()> {
+        use anyhow::Context;
+        let src = pipeline.by_name("src").context("capture element missing")?;
+        src.set_state(gst::State::Null)?;
+        src.sync_state_with_parent()?;
+        Ok(())
+    }
+
+    /// Current screen size in pixels.
+    fn screen_size(&self) -> Result<(u32, u32)>;
+
+    /// Change the screen size (already normalized; see `display::normalize`).
+    /// Returns the size actually set.
+    fn resize(&self, w: u32, h: u32) -> Result<(u32, u32)>;
+
+    /// Start injecting keyboard and mouse input; events go into the sender.
+    fn spawn_input(&self) -> Result<Sender<InputEvent>>;
+
+    /// Call `on_change` with the cursor image now and whenever it changes.
+    /// Blocks; runs on a thread of its own.
+    fn watch_cursor(&self, on_change: &mut dyn FnMut(CursorImage)) -> Result<()>;
+
+    /// Call `on_change` whenever something new is copied (the clipboard's
+    /// owner or contents changed). Blocks; runs on a thread of its own.
+    fn watch_clipboard(&self, on_change: &mut dyn FnMut()) -> Result<()>;
+
+    /// Put files on the clipboard so file managers paste them. Returns once
+    /// the clipboard holds them.
+    fn set_clipboard_files(&self, paths: &[PathBuf]) -> Result<()>;
+}
+
+/// A cursor image: straight-alpha RGBA, row-major.
+pub struct CursorImage {
+    /// Changes whenever the shape changes.
+    pub serial: u64,
+    pub width: u32,
+    pub height: u32,
+    pub hot_x: u32,
+    pub hot_y: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Open the desktop to share. `display` picks it where the OS has several
+/// (an X display name like ":0" on Linux).
+pub fn open(display: Option<String>) -> Result<Arc<dyn Desktop>> {
+    #[cfg(target_os = "linux")]
+    {
+        // Wayland (PipeWire capture + libei input) would be picked here.
+        Ok(Arc::new(x11::X11Desktop::open(display)?))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = display;
+        anyhow::bail!("{} isn't supported yet (Linux/X11 only for now)", std::env::consts::OS)
+    }
+}
