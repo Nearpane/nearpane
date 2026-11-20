@@ -19,6 +19,11 @@ pub struct Config {
     pub device_id: String,
     /// 32-byte secret, base64url. Never sent to the signaling server.
     pub key: String,
+    /// Proves to the signaling server that this agent owns `device_id`
+    /// (the server keeps only a hash). Separate from `key` so the server never
+    /// learns the key, and so `reset-key` keeps the device id.
+    #[serde(default)]
+    pub register_secret: String,
     /// Agent websocket endpoint, e.g. wss://rdesk.example.com
     pub signal_url: String,
     /// Where the web client is served, e.g. https://rdesk.example.com
@@ -30,6 +35,7 @@ impl Config {
         Self {
             device_id: auth::random_b64(16),
             key: auth::random_b64(32),
+            register_secret: auth::random_b64(32),
             signal_url,
             web_url,
         }
@@ -67,8 +73,13 @@ impl Config {
         if meta.permissions().mode() & 0o077 != 0 {
             tracing::warn!("{} is readable by other users; run: chmod 600 {}", path.display(), path.display());
         }
-        let cfg: Config = serde_json::from_slice(&fs::read(path)?)?;
+        let mut cfg: Config = serde_json::from_slice(&fs::read(path)?)?;
         cfg.key_bytes()?;
+        if cfg.register_secret.is_empty() {
+            // Configs from before registration secrets existed.
+            cfg.register_secret = auth::random_b64(32);
+            cfg.save(path)?;
+        }
         Ok(cfg)
     }
 

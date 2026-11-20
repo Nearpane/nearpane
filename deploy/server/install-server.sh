@@ -4,9 +4,10 @@
 #
 #   sudo deploy/server/install-server.sh --domain rdesk.example.com
 #
-# Needs: Debian 12+/Ubuntu 22.04+, Node.js 20+, a DNS A record for the domain
-# pointing at this server, and open ports 80/443 (TLS) and 3478 tcp+udp plus
-# 49152-65535/udp (TURN). Re-running updates the code and keeps the secrets.
+# Needs: Debian 12+/Ubuntu 22.04+, Node.js 20+, DNS A records for the domain
+# and for turn.<domain> pointing at this server, and open ports 80/443 tcp,
+# 3478 tcp+udp, 5349 tcp and 49152-65535/udp. Re-running updates the code and
+# keeps the secrets.
 #
 # This is the operator's server. It must not be a developer machine: nothing
 # here reads or writes a developer's ~/.config/rdesk.
@@ -16,24 +17,43 @@ DOMAIN=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --domain) DOMAIN="$2"; shift 2 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 [[ $EUID -eq 0 ]] || { echo "run as root (sudo)" >&2; exit 1; }
 [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ && "$DOMAIN" == *.* ]] || { echo "--domain <fqdn> is required" >&2; exit 2; }
 [[ "$DOMAIN" != rdesk.example.com ]] || { echo "use your real domain, not the example" >&2; exit 2; }
+TURN_HOST="turn.$DOMAIN"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 ENV_FILE=/etc/rdesk/signal.env
+fill() { sed -e "s/rdesk\.example\.com/$DOMAIN/g" "$@"; }
 
 echo "==> Packages"
 export DEBIAN_FRONTEND=noninteractive
+# Don't let packages start their services with default configs while
+# installing (nginx's default site and Caddy would both grab port 80).
+printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d; chmod 0755 /usr/sbin/policy-rc.d
+trap 'rm -f /usr/sbin/policy-rc.d' EXIT
 apt-get update -qq
-apt-get install -y -qq caddy coturn rsync >/dev/null
+apt-get install -y -qq coturn nginx libnginx-mod-stream rsync curl gnupg >/dev/null
 command -v node >/dev/null || { echo "install Node.js 20+ first" >&2; exit 1; }
 node -e 'process.exit(+process.versions.node.split(".")[0] >= 20 ? 0 : 1)' || { echo "Node.js 20+ required" >&2; exit 1; }
+
+# Caddy 2.7+ (PROXY protocol support). Distribution packages can be older, so
+# use Caddy's own repository (https://caddyserver.com/docs/install).
+caddy_ok() { command -v caddy >/dev/null && caddy version | awk '{split(substr($1,2),v,"."); exit !(v[1]>2 || (v[1]==2 && v[2]>=7))}'; }
+if ! caddy_ok; then
+  curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/gpg.key | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt >/etc/apt/sources.list.d/caddy-stable.list
+  apt-get update -qq
+  apt-get install -y -qq caddy >/dev/null
+  caddy_ok || { echo "need Caddy 2.7 or newer" >&2; exit 1; }
+fi
+
+rm -f /usr/sbin/policy-rc.d
 
 echo "==> Service user and code (/opt/rdesk)"
 id rdesk >/dev/null 2>&1 || useradd --system --home /opt/rdesk --shell /usr/sbin/nologin rdesk
@@ -47,20 +67,42 @@ echo "==> Settings ($ENV_FILE)"
 install -d -m 0750 -g rdesk /etc/rdesk
 if [[ ! -f "$ENV_FILE" ]]; then
   SECRET="$(openssl rand -hex 32)"
-  sed -e "s/rdesk.example.com/$DOMAIN/g" -e "s/^TURN_SECRET=.*/TURN_SECRET=$SECRET/" \
-    "$HERE/signal.env.example" >"$ENV_FILE"
+  fill -e "s/^TURN_SECRET=.*/TURN_SECRET=$SECRET/" "$HERE/signal.env.example" >"$ENV_FILE"
   echo "WEB_ROOT=/opt/rdesk/web" >>"$ENV_FILE"
   chmod 0640 "$ENV_FILE"; chgrp rdesk "$ENV_FILE"
 fi
+# Settings added after a first install.
+grep -q '^TURN_URLS=.*turns:' "$ENV_FILE" ||
+  sed -i "s|^TURN_URLS=.*|$(fill "$HERE/signal.env.example" | grep '^TURN_URLS=')|" "$ENV_FILE"
+grep -q '^STATE_FILE=' "$ENV_FILE" || echo "STATE_FILE=/var/lib/rdesk/devices.json" >>"$ENV_FILE"
 SECRET="$(sed -n 's/^TURN_SECRET=//p' "$ENV_FILE")"
 
-echo "==> TLS proxy (Caddy)"
-sed "s/rdesk.example.com/$DOMAIN/g" "$HERE/Caddyfile" >/etc/caddy/Caddyfile
-systemctl reload-or-restart caddy
+echo "==> TLS (Caddy on 8443, behind nginx on 443)"
+fill "$HERE/Caddyfile" >/etc/caddy/Caddyfile
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+systemctl reload-or-restart caddy # frees 443 if an older setup had Caddy there
+
+echo "==> Port 443 sharing (nginx stream)"
+rm -f /etc/nginx/sites-enabled/default # Caddy owns port 80
+fill "$HERE/nginx-stream.conf" >/etc/nginx/rdesk-stream.conf
+grep -q 'include /etc/nginx/rdesk-stream.conf;' /etc/nginx/nginx.conf ||
+  echo 'include /etc/nginx/rdesk-stream.conf;' >>/etc/nginx/nginx.conf
+nginx -t -q
+systemctl enable --now nginx >/dev/null
+systemctl reload-or-restart nginx
+
+echo "==> TURN certificate ($TURN_HOST)"
+install -m 0755 "$HERE/rdesk-turn-cert" /usr/local/sbin/rdesk-turn-cert
+install -m 0644 "$HERE/rdesk-turn-cert@.service" "$HERE/rdesk-turn-cert@.timer" /etc/systemd/system/
+systemctl daemon-reload
+# Caddy fetches the certificate in the background; wait for it.
+for _ in $(seq 60); do rdesk-turn-cert "$TURN_HOST" 2>/dev/null && break; sleep 2; done
+[[ -f /etc/rdesk-turn/fullchain.pem ]] ||
+  echo "warning: no certificate for $TURN_HOST yet (DNS record missing?); TURN over TLS stays off until the daily timer gets one" >&2
+systemctl enable --now "rdesk-turn-cert@$TURN_HOST.timer" >/dev/null
 
 echo "==> TURN relay (coturn)"
-sed -e "s/rdesk.example.com/$DOMAIN/g" -e "s/^static-auth-secret=.*/static-auth-secret=$SECRET/" \
-  "$HERE/turnserver.conf" >/etc/turnserver.conf
+fill -e "s/^static-auth-secret=.*/static-auth-secret=$SECRET/" "$HERE/turnserver.conf" >/etc/turnserver.conf
 chmod 0640 /etc/turnserver.conf; chgrp turnserver /etc/turnserver.conf 2>/dev/null || true
 sed -i 's/^#\?TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn 2>/dev/null || true
 systemctl enable --now coturn >/dev/null
@@ -74,6 +116,7 @@ systemctl restart rdesk-signal
 
 sleep 1
 curl -fsS "http://127.0.0.1:$(sed -n 's/^PORT=//p' "$ENV_FILE")/healthz" >/dev/null && echo "signal: ok"
+curl -fsS -o /dev/null "https://$DOMAIN/healthz" && echo "https via 443: ok" || echo "warning: https://$DOMAIN/healthz failed" >&2
 echo
 echo "Done: https://$DOMAIN"
 echo "Build agents for this service with:"

@@ -1,0 +1,8 @@
+# Copies Caddy's certificate for TURN hostname %i to coturn.
+[Unit]
+Description=rdesk: certificate for TURN host %i
+After=caddy.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rdesk-turn-cert %i

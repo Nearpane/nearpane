@@ -3,7 +3,10 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocket } from 'ws';
-import { createSignalServer, iceServersFor } from '../server.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRegistry, createSignalServer, iceServersFor } from '../server.js';
 import {
   b64urlEncode,
   importDeviceKey,
@@ -15,6 +18,7 @@ import {
 
 const DEVICE = 'testdevice0001';
 const KEY = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
+const SECRET = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
 let srv;
 let base;
 
@@ -65,6 +69,13 @@ function connect(path) {
   return { ws, next, opened, closed, send: (m) => ws.send(JSON.stringify(m)) };
 }
 
+/** An agent connection that registers with `secret`. */
+function connectAgent(id, secret = SECRET) {
+  const a = connect(`/ws/agent?id=${id}`);
+  a.opened.then(() => a.send({ type: 'register', secret }));
+  return a;
+}
+
 test('TURN credentials follow the coturn REST scheme', () => {
   const s = iceServersFor('sid1', { stunUrls: [], turnUrls: ['turn:x'], turnSecret: 'k', turnTtl: 60 }, 1_000_000);
   assert.equal(s[0].username, '1060:sid1');
@@ -91,7 +102,7 @@ test('bad ids are refused at upgrade', async () => {
 
 test('full handshake: mutual auth, MACed offer/answer, ICE relay', async () => {
   const key = await importDeviceKey(KEY);
-  const agent = connect(`/ws/agent?id=${DEVICE}`);
+  const agent = connectAgent(DEVICE);
   await agent.next('registered');
 
   const client = connect(`/ws/client?id=${DEVICE}`);
@@ -145,7 +156,7 @@ test('wrong key fails verification', async () => {
 });
 
 test('client types not on the allowlist are dropped', async () => {
-  const agent = connect(`/ws/agent?id=${DEVICE}x`);
+  const agent = connectAgent(`${DEVICE}x`);
   await agent.next('registered');
   const client = connect(`/ws/client?id=${DEVICE}x`);
   await client.next('config');
@@ -156,4 +167,62 @@ test('client types not on the allowlist are dropped', async () => {
   assert.equal(first.cnonce, 'x');
   client.ws.close();
   agent.ws.close();
+});
+
+test('a device id belongs to the agent that registered it first', async () => {
+  const id = 'claimeddevice01';
+  const owner = connectAgent(id);
+  await owner.next('registered');
+
+  const thief = connectAgent(id, b64urlEncode(new Uint8Array(32)));
+  const err = await thief.next('error');
+  assert.equal(err.code, 'taken');
+  assert.equal(await thief.closed, 4003);
+
+  // The owner wasn't displaced, so browsers still reach it.
+  const client = connect(`/ws/client?id=${id}`);
+  await client.next('config');
+  await owner.next('client-joined');
+
+  // The owner itself may re-register (e.g. after a restart).
+  const again = connectAgent(id);
+  await again.next('registered');
+  assert.equal(await owner.closed, 4000);
+  client.ws.close();
+  again.ws.close();
+});
+
+test('agents that do not register are dropped', async () => {
+  const a = connect(`/ws/agent?id=noregister0001`);
+  await a.opened;
+  a.send({ type: 'keepalive' });
+  assert.equal(await a.closed, 4003);
+  const weak = connectAgent('weaksecret0001', 'short');
+  assert.equal(await weak.closed, 4003);
+});
+
+test('claims survive a restart via the state file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rdesk-'));
+  try {
+    const file = join(dir, 'devices.json');
+    const r1 = createRegistry(file);
+    assert.ok(r1.claim('dev1', SECRET));
+    await r1.flushed();
+    const r2 = createRegistry(file);
+    assert.equal(r2.size, 1);
+    assert.ok(r2.claim('dev1', SECRET));
+    assert.equal(r2.claim('dev1', 'x'.repeat(43)), false);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('unused claims expire', () => {
+  let t = 0;
+  const r = createRegistry('', () => t);
+  assert.ok(r.claim('dev1', SECRET));
+  t += 179 * 24 * 3600 * 1000;
+  assert.equal(r.claim('dev1', 'y'.repeat(43)), false);
+  t += 2 * 24 * 3600 * 1000; // 181 days since the owner last registered
+  assert.ok(r.claim('dev1', 'y'.repeat(43)));
 });

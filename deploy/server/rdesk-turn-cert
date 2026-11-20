@@ -1,0 +1,22 @@
+#!/bin/sh
+# Give coturn the certificate Caddy keeps for the TURN hostname, and make
+# coturn reload it when it changed. Run by rdesk-turn-cert@<host>.timer daily
+# (Let's Encrypt renews ~30 days before expiry, so daily is plenty).
+#
+#   rdesk-turn-cert turn.rdesk.example.com
+set -eu
+HOST="${1:?usage: rdesk-turn-cert <turn hostname>}"
+STORE=/var/lib/caddy/.local/share/caddy/certificates
+DIR=/etc/rdesk-turn
+
+SRC="$(find "$STORE" -path "*/$HOST/$HOST.crt" 2>/dev/null | head -n 1)"
+[ -n "$SRC" ] || { echo "Caddy has no certificate for $HOST yet" >&2; exit 1; }
+
+install -d -m 0750 -o root -g turnserver "$DIR"
+if ! cmp -s "$SRC" "$DIR/fullchain.pem"; then
+	install -m 0640 -o root -g turnserver "${SRC%.crt}.key" "$DIR/privkey.pem"
+	install -m 0640 -o root -g turnserver "$SRC" "$DIR/fullchain.pem"
+	# SIGUSR2 makes coturn reload its TLS certificates without dropping relays.
+	systemctl kill -s SIGUSR2 coturn 2>/dev/null || true
+	echo "installed certificate for $HOST"
+fi

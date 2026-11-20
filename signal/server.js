@@ -8,12 +8,17 @@
 //     so a compromised relay can drop traffic but cannot impersonate either side
 //   - it also serves the static web client and hands out short-lived TURN creds
 //
+// Device ids are claimed by the first agent that registers them; after that
+// only an agent presenting the same registration secret may use the id
+// (the server keeps a SHA-256 of it, in STATE_FILE so it survives restarts).
+//
 // Config (env): PORT, HOST, WEB_ROOT, STUN_URLS, TURN_URLS, TURN_SECRET,
-// TURN_TTL, TRUST_PROXY.
+// TURN_TTL, TRUST_PROXY, STATE_FILE.
 
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
-import { createHmac, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { readFile, rename, writeFile } from 'node:fs/promises';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
@@ -29,6 +34,8 @@ export const config = {
   turnSecret: process.env.TURN_SECRET ?? '',
   turnTtl: Number(process.env.TURN_TTL ?? 6 * 3600),
   trustProxy: process.env.TRUST_PROXY === '1',
+  // Where device claims are kept. Empty = memory only (fine for development).
+  stateFile: process.env.STATE_FILE ?? '',
 };
 
 const MAX_MSG_BYTES = 256 * 1024; // SDP offers are a few KB; leave headroom
@@ -37,6 +44,68 @@ const FROM_CLIENT = new Set(['hello', 'auth', 'answer', 'ice', 'bye']);
 const FROM_AGENT = new Set(['challenge', 'offer', 'ice', 'bye', 'error']);
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX = 60; // websocket upgrades per IP per window
+const SECRET_RE = /^[A-Za-z0-9_-]{32,128}$/;
+const REGISTER_TIMEOUT_MS = 10_000;
+// A claim nobody has used for this long is released (the agent is gone).
+const CLAIM_TTL_MS = 180 * 24 * 3600 * 1000;
+const SEEN_WRITE_MS = 24 * 3600 * 1000; // refresh last-seen on disk at most daily
+
+/**
+ * Which agent owns which device id: id -> {h: sha256(secret) hex, seen: ms}.
+ * Trust on first use: device ids are random and only shared after the agent
+ * has registered, so the rightful agent is the first to claim its id.
+ */
+export function createRegistry(file = '', now = () => Date.now()) {
+  const claims = new Map();
+  if (file) {
+    try {
+      for (const [id, c] of Object.entries(JSON.parse(readFileSync(file, 'utf8')))) claims.set(id, c);
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw new Error(`cannot read STATE_FILE ${file}: ${e.message}`);
+    }
+  }
+
+  let writing = Promise.resolve();
+  let dirty = false;
+  const persist = () => {
+    if (!file || dirty) return;
+    dirty = true;
+    // Coalesce bursts into one write; write to a temp file then rename, so a
+    // crash never leaves a truncated file.
+    writing = writing.then(async () => {
+      dirty = false;
+      const tmp = `${file}.tmp`;
+      await writeFile(tmp, JSON.stringify(Object.fromEntries(claims)), { mode: 0o600 });
+      await rename(tmp, file);
+    }).catch((e) => console.error(`saving ${file}: ${e.message}`));
+  };
+
+  const hash = (secret) => createHash('sha256').update(secret).digest('hex');
+
+  return {
+    /** True if `secret` may register `id` (claiming it if it's free). */
+    claim(id, secret) {
+      const t = now();
+      const h = hash(secret);
+      const c = claims.get(id);
+      if (!c || t - c.seen > CLAIM_TTL_MS) {
+        claims.set(id, { h, seen: t });
+        persist();
+        return true;
+      }
+      if (!timingSafeEqual(Buffer.from(c.h, 'hex'), Buffer.from(h, 'hex'))) return false;
+      if (t - c.seen > SEEN_WRITE_MS) {
+        c.seen = t;
+        persist();
+      }
+      return true;
+    },
+    get size() {
+      return claims.size;
+    },
+    flushed: () => writing,
+  };
+}
 
 /** TURN REST-API style credentials (coturn `use-auth-secret`). */
 export function iceServersFor(sid, cfg = config, now = Date.now()) {
@@ -64,6 +133,7 @@ const MIME = {
 export function createSignalServer(cfg = config) {
   /** @type {Map<string, {ws: import('ws').WebSocket, clients: Map<string, import('ws').WebSocket>}>} */
   const agents = new Map();
+  const registry = createRegistry(cfg.stateFile ?? '');
   const rate = new Map(); // ip -> {start, count}
 
   const send = (ws, msg) => {
@@ -95,11 +165,30 @@ export function createSignalServer(cfg = config) {
     }
   };
 
+  // The agent's first message must be {type: 'register', secret}.
   function onAgent(ws, id) {
+    const timer = setTimeout(() => ws.close(4003, 'register first'), REGISTER_TIMEOUT_MS);
+    ws.once('message', (data) => {
+      clearTimeout(timer);
+      const msg = parse(data);
+      if (msg?.type !== 'register' || typeof msg.secret !== 'string' || !SECRET_RE.test(msg.secret)) {
+        ws.close(4003, 'register first');
+        return;
+      }
+      if (!registry.claim(id, msg.secret)) {
+        send(ws, { type: 'error', code: 'taken', message: 'This device id belongs to another agent' });
+        ws.close(4003, 'device id taken');
+        return;
+      }
+      registered(ws, id);
+    });
+  }
+
+  function registered(ws, id) {
     const prev = agents.get(id);
     if (prev) {
-      // Latest registration wins (agent restarts leave half-dead sockets).
-      // Hijacking is harmless beyond DoS: browsers verify the agent's MAC.
+      // Latest registration wins (agent restarts leave half-dead sockets);
+      // only the owner of the id can get here.
       for (const c of prev.clients.values()) c.close(4001, 'agent replaced');
       prev.ws.close(4000, 'replaced');
     }
@@ -215,7 +304,7 @@ export function createSignalServer(cfg = config) {
   }, 30_000);
   http.on('close', () => clearInterval(heartbeat));
 
-  return { http, wss, agents };
+  return { http, wss, agents, registry };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

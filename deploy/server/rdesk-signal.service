@@ -13,6 +13,9 @@ EnvironmentFile=/etc/rdesk/signal.env
 Environment=NODE_ENV=production
 ExecStart=/usr/bin/node server.js
 Restart=always
+# /var/lib/rdesk: device ownership claims (STATE_FILE).
+StateDirectory=rdesk
+StateDirectoryMode=0700
 RestartSec=2
 NoNewPrivileges=true
 ProtectSystem=strict

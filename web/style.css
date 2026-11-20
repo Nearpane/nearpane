@@ -138,3 +138,71 @@ html, body {
   pointer-events: none;
 }
 #stats[hidden] { display: none; }
+
+/* File transfers (bottom left) */
+.transfers {
+  position: fixed;
+  left: 8px;
+  bottom: 8px;
+  width: min(340px, calc(100vw - 16px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 6;
+  pointer-events: none; /* only the cards themselves take clicks */
+}
+.xfer {
+  pointer-events: auto;
+  padding: 8px 10px;
+  background: rgb(22 25 29 / 0.94);
+  border: 1px solid #2a2f36;
+  border-radius: 8px;
+  font-size: 13px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.4);
+}
+.xfer-top { display: flex; align-items: center; gap: 8px; }
+.xfer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xfer-status { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.xfer-x {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.xfer-x:hover { color: var(--fg); }
+.xfer-bar { height: 3px; margin-top: 6px; background: #2a2f36; border-radius: 2px; overflow: hidden; }
+.xfer-bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.1s; }
+.xfer.ok .xfer-bar > div { background: #3fb950; }
+.xfer.err .xfer-status { color: var(--danger); }
+.xfer.err .xfer-bar { display: none; }
+.offer-actions { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.offer-actions .primary {
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 12px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+#dropzone {
+  position: fixed;
+  inset: 0;
+  z-index: 7;
+  display: grid;
+  place-items: center;
+  background: rgb(11 13 16 / 0.6);
+  border: 3px dashed var(--accent);
+  pointer-events: none;
+}
+#dropzone > div {
+  padding: 14px 20px;
+  background: var(--card);
+  border-radius: 8px;
+  font-size: 16px;
+}
+#dropzone[hidden] { display: none; }

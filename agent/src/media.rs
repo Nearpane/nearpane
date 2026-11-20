@@ -60,6 +60,8 @@ pub struct Links {
     pub clip: Sender<ClipCmd>,
     /// The active session's "input" channel, used to push clipboard changes.
     pub active_dc: Arc<Mutex<Option<WebRTCDataChannel>>>,
+    /// The active session's "file" channel, used to offer copied files.
+    pub active_file_dc: Arc<Mutex<Option<WebRTCDataChannel>>>,
     /// Current remote cursor shape message, sent when a channel opens.
     pub cursor: crate::cursor::Latest,
 }
@@ -125,6 +127,9 @@ impl Peer {
         let input_dc = create_dc(&webrtc, "input", None)?;
         let mouse_opts = gst::Structure::builder("config").field("ordered", false).field("max-retransmits", 0i32).build();
         let mouse_dc = create_dc(&webrtc, "mouse", Some(mouse_opts))?;
+        // File transfers get a channel of their own so they never hold up input.
+        let file_dc = create_dc(&webrtc, "file", None)?;
+        wire_file_channel(&file_dc, sid, links);
         let pinger = Arc::new(Pinger::new());
         wire_data_channel(&input_dc, sid, links, opts, &pinger, &pipeline);
         wire_data_channel(&mouse_dc, sid, links, opts, &pinger, &pipeline);
@@ -137,6 +142,7 @@ impl Peer {
             });
         }
         *links.active_dc.lock().unwrap() = Some(input_dc);
+        *links.active_file_dc.lock().unwrap() = Some(file_dc);
 
         // Offer: create, set locally, send it MACed so the relay can't swap fingerprints.
         // Only once: the browser answers a single offer per session, so later
@@ -527,6 +533,21 @@ fn create_dc(webrtc: &gst::Element, label: &str, opts: Option<gst::Structure>) -
     webrtc
         .emit_by_name::<Option<WebRTCDataChannel>>("create-data-channel", &[&label, &opts])
         .with_context(|| format!("create data channel {label}"))
+}
+
+fn wire_file_channel(dc: &WebRTCDataChannel, sid: &str, links: &Links) {
+    let transfers = Arc::new(Mutex::new(crate::files::Transfers::new(sid, links.clip.clone())));
+    let t = transfers.clone();
+    dc.connect_on_message_string(move |dc, text| {
+        if let Some(v) = text.and_then(|t| serde_json::from_str::<Value>(t).ok()) {
+            t.lock().unwrap().on_text(dc, &v);
+        }
+    });
+    dc.connect_on_message_data(move |dc, data| {
+        if let Some(data) = data {
+            transfers.lock().unwrap().on_data(dc, data);
+        }
+    });
 }
 
 fn wire_data_channel(

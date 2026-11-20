@@ -17,7 +17,7 @@ browser ──WebRTC (UDP, DTLS-SRTP)── direct or via TURN ──► agent o
 
 | Path | What |
 |---|---|
-| `agent/` | Rust agent: GStreamer pipeline, WebRTC, XTEST input, clipboard, resize |
+| `agent/` | Rust agent: GStreamer pipeline, WebRTC, XTEST input, clipboard, file transfer, resize |
 | `signal/` | Node signaling relay + static file server + TURN credential minting |
 | `web/` | Browser client (plain ES modules, no build step) |
 | `deploy/agent/` | End-user side: agent installer, systemd units, headless Xorg config |
@@ -37,7 +37,12 @@ browser ──WebRTC (UDP, DTLS-SRTP)── direct or via TURN ──► agent o
   side or intercept media. Spec: [`web/protocol.js`](web/protocol.js), mirrored
   in [`agent/src/auth.rs`](agent/src/auth.rs).
 - After 5 failed auths in 10 minutes the agent refuses new attempts for 5 minutes.
-- `rdesk-agent reset-key` invalidates every old link.
+- `rdesk-agent reset-key` invalidates every old link (the device id stays).
+- A device id belongs to the first agent that registers it: agents also hold a
+  separate **registration secret**, and the signaling server keeps its SHA-256
+  (in `STATE_FILE`, across restarts), so nobody who learns a device id can
+  register in its place and knock the real agent offline. Claims unused for
+  180 days are released.
 
 ## Environments
 
@@ -91,7 +96,8 @@ Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|openh264|
 
 ## Deploy the hosted service
 
-On a dedicated server (not a developer machine), with DNS for the domain pointing at it:
+On a dedicated server (not a developer machine), with DNS records for the
+domain **and** `turn.<domain>` pointing at it:
 
 ```bash
 sudo deploy/server/install-server.sh --domain rdesk.example.com
@@ -100,7 +106,16 @@ sudo deploy/server/install-server.sh --domain rdesk.example.com
 This installs the signal server and web client to `/opt/rdesk` (systemd
 `rdesk-signal`, user `rdesk`), Caddy for TLS, and coturn for TURN, and generates
 the TURN secret into `/etc/rdesk/signal.env`. Re-run it to update; secrets are kept.
-Open ports 80, 443, 3478 tcp/udp and 49152–65535/udp.
+Open ports 80, 443, 3478 tcp/udp, 5349 tcp and 49152–65535/udp.
+
+Viewers get TURN over UDP and TCP on 3478, and over TLS on 443 for networks
+that let nothing else through (VPNs such as Cloudflare WARP mangle UDP; strict
+firewalls only pass TLS on 443). nginx owns port 443 and routes by hostname
+without decrypting: `turn.<domain>` goes to coturn, everything else to Caddy
+(on 8443, with the PROXY protocol so the client address survives). Caddy also
+keeps the TURN hostname's certificate, which `rdesk-turn-cert` copies to coturn daily.
+Add `?relay=1` to a connect link (before the `#`) to force the relay; the stats
+overlay shows whether media goes direct or via the relay, and over which protocol.
 
 Then build the agent that end users install:
 
@@ -143,7 +158,16 @@ and jitter-buffer delay.
   Xvfb can't resize, so run it with `--no-resize`.
 - **Text sharpness**: x264 (the default) converges to pixel-exact still text within
   ~0.4 s. openh264 (fallback) stays slightly soft on still text at any bitrate.
-- **Clipboard** syncs text and images both ways (files later). Images travel as
+- **Files**: drop files on the page or use the ⇪ button to upload to
+  `~/Downloads` on the remote. Cmd/Ctrl+V of files copied in Finder/Explorer
+  pastes them as files on the remote (they're uploaded to
+  `~/.cache/rdesk/paste/`, kept a day, and put on the remote clipboard as
+  `text/uri-list` + `x-special/gnome-copied-files`, so file managers paste
+  them). Copying files on the remote offers them for download in the browser;
+  only files the remote clipboard offers can be fetched. Transfers use their own
+  data channel, so they don't hold up input. Folders aren't supported yet;
+  downloads are assembled in browser memory, so very large ones (GBs) may fail.
+- **Clipboard** syncs text and images both ways. Images travel as
   PNG in chunks over the data channel (up to 10 MB); the agent reads remote
   images only when the clipboard owner changes (XFixes), and text wins when a
   copy offers both. Pasting uses the browser's
@@ -154,6 +178,6 @@ and jitter-buffer delay.
   fullscreen (keyboard lock, Chromium only). Clipboard polling can time out on
   some X servers (e.g. xrdp sessions).
 - **Wayland** desktops aren't supported (needs PipeWire capture + libei input).
-- Agent takeover on the signaling server is first-come; harmless (browsers verify
-  the agent) but allows DoS by anyone who knows a device id.
+- The production deploy (nginx 443 sharing, TURN over TLS) is written but not yet
+  run on a real server; TURN over TCP is tested locally.
 - Crate versions are pinned to known APIs (gstreamer 0.23, hmac 0.12, …); bump later.

@@ -2,7 +2,7 @@
 // the agent. Mouse motion goes on the unreliable "mouse" channel (a stale move
 // is worthless); everything else on the reliable "input" channel.
 
-export function attachInput(video, channels, remoteCursor, { remoteClipPending = () => false } = {}) {
+export function attachInput(video, channels, remoteCursor, { remoteClipPending = () => false, pasteFiles = null } = {}) {
   const send = (ch, msg) => {
     const dc = channels[ch];
     if (dc && dc.readyState === 'open') dc.send(JSON.stringify(msg));
@@ -149,14 +149,16 @@ export function attachInput(video, channels, remoteCursor, { remoteClipPending =
     send('input', { t: 'reset' });
   };
 
-  // Text wins over an image when the clipboard has both (as on the agent).
-  let pasteBusy = false; // uploading a pasted image; V waits for it
+  // Copied files (e.g. in Finder) win; then text over an image when the
+  // clipboard has both (as on the agent).
+  let pasteBusy = false; // uploading a pasted image or files; V waits for it
   let heldKeyUp = false;
   const onPaste = async (e) => {
     e.preventDefault();
-    const text = e.clipboardData?.getData('text/plain');
-    const file = text ? null : [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
-    if (!file) {
+    const files = copiedFiles(e.clipboardData);
+    const text = files.length ? '' : e.clipboardData?.getData('text/plain');
+    const image = files.length || text ? null : [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
+    if (!image && !(files.length && pasteFiles)) {
       if (text) send('input', { t: 'clip', text });
       releasePaste();
       return;
@@ -166,9 +168,9 @@ export function attachInput(video, channels, remoteCursor, { remoteClipPending =
     pasteTimer = null;
     pasteBusy = keyPending;
     try {
-      await sendImage(file);
+      await (image ? sendImage(image) : pasteFiles(files));
     } catch (err) {
-      console.warn('image paste failed:', err); // V still goes: the remote pastes its own clipboard
+      console.warn('paste failed:', err); // V still goes: the remote pastes its own clipboard
     }
     pasteBusy = false;
     if (keyPending) {
@@ -285,6 +287,16 @@ export function attachInput(video, channels, remoteCursor, { remoteClipPending =
 }
 
 /** Re-encode any browser-decodable image (JPEG, TIFF on Safari, ...) as PNG. */
+/** Files copied in a file manager, as opposed to image data (a screenshot or
+ *  "Copy Image"), which browsers hand over as a lone file named image.png.
+ *  Folders can't be sent and are left out. */
+function copiedFiles(data) {
+  const items = [...(data?.items ?? [])].filter((i) => i.kind === 'file');
+  const files = items.filter((i) => !i.webkitGetAsEntry?.()?.isDirectory).map((i) => i.getAsFile()).filter(Boolean);
+  if (files.length === 1 && files[0].type.startsWith('image/') && /^image\.\w+$/.test(files[0].name)) return [];
+  return files;
+}
+
 async function toPng(blob) {
   const bmp = await createImageBitmap(blob);
   const canvas = document.createElement('canvas');

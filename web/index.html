@@ -24,10 +24,13 @@
       <span id="toolbar-grip" title="Drag to move (double-click to reset)" aria-hidden="true">⠿</span>
       <button id="btn-fullscreen" title="Fullscreen (captures Alt-Tab, Win key)">⛶</button>
       <button id="btn-fit" title="Resize remote screen to this window">⤢</button>
+      <button id="btn-upload" title="Upload files to ~/Downloads on the remote (or drop them anywhere)">⇪</button>
       <button id="btn-stats" title="Show stats (Ctrl+Alt+Shift+S)">ⓘ</button>
     </div>
 
     <pre id="stats" hidden></pre>
+    <input id="file-pick" type="file" multiple hidden />
+    <div id="dropzone" hidden><div>Drop to upload to ~/Downloads on the remote</div></div>
 
     <script type="module" src="/app.js"></script>
   </body>

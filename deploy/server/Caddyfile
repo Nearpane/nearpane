@@ -1,8 +1,35 @@
 # TLS front for the hosted rdesk service. install-server.sh replaces the
 # example domain and installs this as /etc/caddy/Caddyfile. Caddy fetches and
-# renews a Let's Encrypt certificate automatically (ports 80 and 443).
+# renews the Let's Encrypt certificates automatically.
+#
+# nginx owns port 443 and passes web connections through to Caddy on 8443,
+# prefixed with a PROXY protocol header carrying the client's address (see
+# nginx-stream.conf). Needs Caddy 2.7+ (proxy_protocol is built in from 2.7).
+{
+	https_port 8443
+	servers :8443 {
+		listener_wrappers {
+			proxy_protocol {
+				allow 127.0.0.1/32 ::1/128
+			}
+			tls
+		}
+	}
+}
+
+# Caddy's automatic redirect would point at :8443; redirect explicitly instead.
+# (Certificate challenges on port 80 are still answered.)
+http://rdesk.example.com, http://turn.rdesk.example.com {
+	redir https://rdesk.example.com{uri} permanent
+}
 
 rdesk.example.com {
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:8080
+}
+
+# Only here so Caddy keeps a certificate for the TURN hostname; coturn uses it
+# (copied by rdesk-turn-cert). Real TLS traffic for this name goes to coturn.
+turn.rdesk.example.com {
+	respond 404
 }

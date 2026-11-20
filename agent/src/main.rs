@@ -7,6 +7,7 @@ mod clipboard;
 mod config;
 mod cursor;
 mod display;
+mod files;
 mod input;
 mod media;
 mod rate;
@@ -153,9 +154,17 @@ async fn run(cfg: Config, opts: MediaOpts) -> Result<()> {
     let key = Arc::new(cfg.key_bytes()?);
     let input = input::spawn(opts.display.clone())?;
     let active_dc: Arc<Mutex<Option<gst_webrtc::WebRTCDataChannel>>> = Arc::default();
+    let active_file_dc: Arc<Mutex<Option<gst_webrtc::WebRTCDataChannel>>> = Arc::default();
     let clip = {
         let active_dc = active_dc.clone();
+        let active_file_dc = active_file_dc.clone();
         clipboard::spawn(opts.display.clone(), move |data| {
+            if let clipboard::ClipData::Files(paths) = data {
+                if let Some(dc) = active_file_dc.lock().unwrap().as_ref() {
+                    files::offer(dc, paths);
+                }
+                return;
+            }
             let Some(dc) = active_dc.lock().unwrap().clone() else { return };
             match data {
                 clipboard::ClipData::Text(text) => {
@@ -165,6 +174,7 @@ async fn run(cfg: Config, opts: MediaOpts) -> Result<()> {
                 clipboard::ClipData::Png(png) => {
                     std::thread::spawn(move || media::send_image(&dc, &png));
                 }
+                clipboard::ClipData::Files(_) => unreachable!("handled above"),
             }
         })
     };
@@ -185,7 +195,7 @@ async fn run(cfg: Config, opts: MediaOpts) -> Result<()> {
         let started = Instant::now();
         let (ws_tx, ws_rx) = mpsc::unbounded_channel();
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
-        let links = Links { key: key.clone(), ws: ws_tx, ctl: ctl_tx, input: input.clone(), clip: clip.clone(), active_dc: active_dc.clone(), cursor: cursor.clone() };
+        let links = Links { key: key.clone(), ws: ws_tx, ctl: ctl_tx, input: input.clone(), clip: clip.clone(), active_dc: active_dc.clone(), active_file_dc: active_file_dc.clone(), cursor: cursor.clone() };
         let mut agent = Agent { opts: opts.clone(), links, sessions: HashMap::new(), lockout: &mut lockout };
         match connection(&cfg, &mut agent, ws_rx, ctl_rx).await {
             Ok(()) => tracing::warn!("signaling connection closed"),
@@ -208,6 +218,7 @@ async fn connection(
 ) -> Result<()> {
     let (ws, _) = tokio_tungstenite::connect_async(cfg.agent_ws_url()).await.context("connect to signaling server")?;
     let (mut sink, mut stream) = ws.split();
+    sink.send(Message::Text(json!({ "type": "register", "secret": cfg.register_secret }).to_string())).await?;
     let mut keepalive = tokio::time::interval(Duration::from_secs(25));
     loop {
         tokio::select! {
@@ -282,6 +293,7 @@ impl Agent<'_> {
         if let Some(s) = self.sessions.remove(sid) {
             if matches!(s.state, State::Active(_)) {
                 *self.links.active_dc.lock().unwrap() = None;
+                *self.links.active_file_dc.lock().unwrap() = None;
                 let _ = self.links.input.send(input::InputEvent::Reset);
                 tracing::info!("[{sid}] session ended");
             }
@@ -313,6 +325,10 @@ impl Agent<'_> {
 
         match ty {
             "registered" => tracing::info!("registered with signaling server; waiting for browsers"),
+            "error" if s("code") == "taken" => tracing::error!(
+                "the signaling server says another agent owns this device id; \
+                 if this config was copied from another machine, run `rdesk-agent init --force` for a new id"
+            ),
             "client-joined" => {
                 let ice = serde_json::from_value(v.get("iceServers").cloned().unwrap_or_default()).unwrap_or_default();
                 self.sessions.insert(sid, Session { ice, state: State::Joined });

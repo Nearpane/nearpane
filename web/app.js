@@ -4,12 +4,14 @@ import { importDeviceKey, mac, parseConnectLocation, randomNonce, verifyMac } fr
 import { attachInput } from './input.js';
 import { createRemoteCursor } from './cursor.js';
 import { makeDraggable } from './toolbar.js';
+import { attachFiles, createTransferUi, plainFiles } from './files.js';
 
 const $ = (id) => document.getElementById(id);
 const video = $('screen');
 const remoteCursor = createRemoteCursor(video, $('rcursor'));
 const overlay = $('overlay');
 const statsEl = $('stats');
+const transferUi = createTransferUi(document.body);
 makeDraggable($('toolbar'), $('toolbar-grip'));
 
 function setStatus(text, detail = '', error = false, idle = false) {
@@ -50,7 +52,7 @@ if (!link) {
   throw new Error('invalid link');
 }
 // Keep the key out of history/screenshots of the address bar once read.
-history.replaceState(null, '', `/c/${link.deviceId}`);
+history.replaceState(null, '', `/c/${link.deviceId}${location.search}`);
 const keyPromise = importDeviceKey(link.key).catch(() => null);
 
 let attempt = 0;
@@ -167,7 +169,14 @@ class Session {
   }
 
   async answer(offerSdp) {
-    const pc = (this.pc = new RTCPeerConnection({ iceServers: this.iceServers, bundlePolicy: 'max-bundle' }));
+    // ?relay=1 forces the TURN relay, to test the path that firewalled and
+    // VPN users get.
+    const relayOnly = new URLSearchParams(location.search).get('relay') === '1';
+    const pc = (this.pc = new RTCPeerConnection({
+      iceServers: this.iceServers,
+      bundlePolicy: 'max-bundle',
+      iceTransportPolicy: relayOnly ? 'relay' : 'all',
+    }));
     const channels = {};
 
     pc.ontrack = (e) => {
@@ -185,6 +194,8 @@ class Session {
       channels[e.channel.label] = e.channel;
       if (e.channel.label === 'input') {
         e.channel.onmessage = (m) => this.onAgentMessage(JSON.parse(m.data));
+      } else if (e.channel.label === 'file') {
+        this.files = attachFiles(e.channel, transferUi);
       } else if (e.channel.label === 'mouse') {
         // RTT probe for the agent's bitrate control: echo immediately.
         e.channel.onmessage = (m) => {
@@ -208,7 +219,10 @@ class Session {
     };
     video.onloadedmetadata = () => this.maybeFit(false);
 
-    this.detachInput = attachInput(video, channels, remoteCursor, { remoteClipPending: () => pendingClip !== null });
+    this.detachInput = attachInput(video, channels, remoteCursor, {
+      remoteClipPending: () => pendingClip !== null,
+      pasteFiles: (files) => (this.files ? this.files.pasteFiles(files) : Promise.reject(new Error('not connected'))),
+    });
     this.statsTimer = setInterval(() => this.updateStats(), 1000);
 
     await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
@@ -256,8 +270,15 @@ class Session {
     let codec = '-';
     let jitter = '-';
     let repair = '';
+    let path = '';
     report.forEach((r) => {
-      if (r.type === 'candidate-pair' && r.nominated && r.currentRoundTripTime != null) rtt = `${Math.round(r.currentRoundTripTime * 1000)} ms`;
+      if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') {
+        if (r.currentRoundTripTime != null) rtt = `${Math.round(r.currentRoundTripTime * 1000)} ms`;
+        // How media travels: direct UDP, or via the TURN relay (and how we
+        // reach the relay: udp, tcp or tls).
+        const local = report.get(r.localCandidateId);
+        if (local) path = local.candidateType === 'relay' ? `  via relay (${local.relayProtocol ?? '?'})` : `  direct (${local.protocol})`;
+      }
       if (r.type === 'inbound-rtp' && r.kind === 'video') {
         fps = r.framesPerSecond ?? '-';
         lost = r.packetsLost;
@@ -272,7 +293,7 @@ class Session {
     });
     const r = this.rate;
     const target = r ? `\ntarget ${r.kbps} kbps  queue ${r.queueMs ?? '-'} ms\nagent rtt ${r.rttMs ?? '-'} ms  loss ${r.loss}%` : '';
-    statsEl.textContent = `${video.videoWidth}x${video.videoHeight}  ${codec}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${repair}${target}`;
+    statsEl.textContent = `${video.videoWidth}x${video.videoHeight}  ${codec}${path}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${repair}${target}`;
   }
 }
 
@@ -330,6 +351,50 @@ $('btn-fit').onclick = () => {
   resizedThisSession = false;
   session?.maybeFit(true);
 };
+// Files: the upload button, and dropping files anywhere on the page.
+const pickFile = $('file-pick');
+$('btn-upload').onclick = () => pickFile.click();
+pickFile.onchange = () => {
+  if (pickFile.files.length) uploadFiles([...pickFile.files], 0);
+  pickFile.value = '';
+  video.focus();
+};
+function uploadFiles(files, folders) {
+  if (folders) transferUi.notice('Folders can’t be uploaded yet; drop the files inside them');
+  if (!files.length) return;
+  if (!session?.files) return transferUi.notice('Not connected');
+  session.files.upload(files);
+}
+const dropzone = $('dropzone');
+let dragDepth = 0;
+const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes('Files');
+window.addEventListener('dragenter', (e) => {
+  if (!hasFiles(e) || !session?.files) return;
+  e.preventDefault();
+  dragDepth++;
+  dropzone.hidden = false;
+});
+window.addEventListener('dragover', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); // allow dropping (otherwise the browser opens the file)
+  e.dataTransfer.dropEffect = session?.files ? 'copy' : 'none';
+});
+window.addEventListener('dragleave', () => {
+  if (--dragDepth <= 0) {
+    dragDepth = 0;
+    dropzone.hidden = true;
+  }
+});
+window.addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  dropzone.hidden = true;
+  const { files, folders } = plainFiles(e.dataTransfer);
+  uploadFiles(files, folders);
+  video.focus();
+});
+
 const toggleStats = () => (statsEl.hidden = !statsEl.hidden);
 $('btn-stats').onclick = toggleStats;
 window.addEventListener('keydown', (e) => {
