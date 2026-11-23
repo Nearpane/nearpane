@@ -16,6 +16,7 @@ mod input;
 mod media;
 mod platform;
 mod rate;
+mod tls;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -62,6 +63,17 @@ enum Cmd {
         /// Overwrite an existing config.
         #[arg(long)]
         force: bool,
+        /// Also trust this CA root certificate (PEM) for the service, when it
+        /// uses its own CA (a server on a private network).
+        #[arg(long)]
+        ca_file: Option<PathBuf>,
+    },
+    /// Trust the service's own CA root certificate (PEM), or stop with --none.
+    TrustCa {
+        #[arg(required_unless_present = "none")]
+        file: Option<PathBuf>,
+        #[arg(long, conflicts_with = "file")]
+        none: bool,
     },
     /// Print the connect link.
     Link,
@@ -104,6 +116,13 @@ fn default_signal_url(profile: &str) -> Result<String> {
     }
 }
 
+/// A CA root certificate file, checked.
+fn read_ca(path: &std::path::Path) -> Result<String> {
+    let pem = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    tls::parse_pem(&pem).with_context(|| format!("{} isn't a PEM certificate", path.display()))?;
+    Ok(pem)
+}
+
 /// Internal control messages from GStreamer/data-channel threads to the main loop.
 pub enum Ctl {
     EndSession { sid: String, reason: String },
@@ -128,7 +147,7 @@ fn main() -> Result<()> {
     };
 
     match cli.cmd {
-        Cmd::Init { signal_url, web_url, force } => {
+        Cmd::Init { signal_url, web_url, force, ca_file } => {
             if path.exists() && !force {
                 anyhow::bail!("{} already exists (use --force to replace it, or `link` to show it)", path.display());
             }
@@ -137,9 +156,19 @@ fn main() -> Result<()> {
                 None => default_signal_url(&cli.profile)?,
             };
             let web_url = web_url.unwrap_or_else(|| signal_url.replacen("wss://", "https://", 1).replacen("ws://", "http://", 1));
-            let cfg = Config::new(signal_url, web_url);
+            let mut cfg = Config::new(signal_url, web_url);
+            cfg.ca_cert = ca_file.as_deref().map(read_ca).transpose()?;
             cfg.save(&path)?;
             println!("Saved {}\n\nConnect link (keep it secret, it grants full access):\n\n  {}\n", path.display(), cfg.connect_link());
+        }
+        Cmd::TrustCa { file, none: _ } => {
+            let mut cfg = Config::load(&path)?;
+            cfg.ca_cert = file.as_deref().map(read_ca).transpose()?;
+            cfg.save(&path)?;
+            match cfg.ca_cert {
+                Some(_) => println!("Saved; the agent now also trusts that CA. Restart the agent."),
+                None => println!("Saved; the agent trusts only public CAs. Restart the agent."),
+            }
         }
         Cmd::Link => println!("{}", Config::load(&path)?.connect_link()),
         Cmd::ResetKey => {
@@ -243,7 +272,10 @@ async fn connection(
     mut ws_rx: mpsc::UnboundedReceiver<Value>,
     mut ctl_rx: mpsc::UnboundedReceiver<Ctl>,
 ) -> Result<()> {
-    let (ws, _) = tokio_tungstenite::connect_async(cfg.agent_ws_url()).await.context("connect to signaling server")?;
+    let tls = tls::connector(cfg.ca_cert.as_deref()).context("CA certificate in the config")?;
+    let (ws, _) = tokio_tungstenite::connect_async_tls_with_config(cfg.agent_ws_url(), None, false, tls)
+        .await
+        .context("connect to signaling server")?;
     let (mut sink, mut stream) = ws.split();
     sink.send(Message::Text(json!({ "type": "register", "secret": cfg.register_secret }).to_string())).await?;
     let mut keepalive = tokio::time::interval(Duration::from_secs(25));

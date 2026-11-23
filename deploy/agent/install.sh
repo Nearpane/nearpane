@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # rdesk agent installer (Debian 12+/Ubuntu 22.04+).
 #
-#   sudo ./install.sh --user alice [--signal wss://rdesk.example.com] [--binary ./rdesk-agent] [--desktop]
+#   sudo ./install.sh --user alice [--signal wss://rdesk.example.com] [--binary ./rdesk-agent] [--desktop] [--ca-file rdesk-ca.crt]
 #
 # --signal   service URL; only needed if the binary wasn't built with
 #            RDESK_PROD_SIGNAL_URL (release builds for the hosted service are).
 # --desktop  also installs a headless X server (dummy driver) + XFCE, for
 #            servers without a desktop. Omit it to share an existing X session.
+# --ca-file  the service's own CA root certificate, for a service on a private
+#            network (install-server.sh --lan); trusted next to the public CAs.
 #
 # --binary: the single-file agent (packaging/linux/build-bundle.sh, which
 # carries its own GStreamer) or a plain `cargo build --release` binary (then
@@ -17,6 +19,7 @@ USER_NAME=""
 SIGNAL=""
 BINARY="./rdesk-agent"
 DESKTOP=0
+CA_FILE=""
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 while [[ $# -gt 0 ]]; do
@@ -25,7 +28,8 @@ while [[ $# -gt 0 ]]; do
     --signal) SIGNAL="$2"; shift 2 ;;
     --binary) BINARY="$2"; shift 2 ;;
     --desktop) DESKTOP=1; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    --ca-file) CA_FILE="$2"; shift 2 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -34,6 +38,8 @@ done
 [[ -n "$USER_NAME" ]] || { echo "--user is required" >&2; exit 2; }
 id "$USER_NAME" >/dev/null 2>&1 || { echo "no such user: $USER_NAME" >&2; exit 1; }
 [[ -x "$BINARY" ]] || { echo "agent binary not found: $BINARY" >&2; exit 1; }
+[[ -z "$CA_FILE" ]] || grep -q -- '-----BEGIN CERTIFICATE-----' "$CA_FILE" ||
+  { echo "--ca-file: not a PEM certificate: $CA_FILE" >&2; exit 1; }
 
 echo "==> Installing runtime packages"
 export DEBIAN_FRONTEND=noninteractive
@@ -66,15 +72,24 @@ for d in .config/rdesk .cache/rdesk Downloads; do
 done
 # Installs always use the "prod" profile, never a developer's "dev" config.
 AGENT=(sudo -u "$USER_NAME" HOME="$HOME_DIR" /usr/local/bin/rdesk-agent --profile prod)
+CA_ARG=()
+if [[ -n "$CA_FILE" ]]; then
+  # A copy the user can read; the agent keeps the certificate in its config.
+  install -m 0644 -o "$USER_NAME" "$CA_FILE" "$HOME_DIR/.config/rdesk/service-ca.crt"
+  CA_ARG=(--ca-file "$HOME_DIR/.config/rdesk/service-ca.crt")
+fi
 if [[ ! -f "$HOME_DIR/.config/rdesk/prod.json" ]]; then
-  "${AGENT[@]}" init ${SIGNAL:+--signal-url "$SIGNAL"} >/dev/null
+  "${AGENT[@]}" init ${SIGNAL:+--signal-url "$SIGNAL"} "${CA_ARG[@]}" >/dev/null
+elif [[ -n "$CA_FILE" ]]; then
+  "${AGENT[@]}" trust-ca "${CA_ARG[1]}" >/dev/null
 fi
 
 systemctl daemon-reload
 if [[ $DESKTOP -eq 1 ]]; then
   systemctl enable --now rdesk-xorg.service "rdesk-desktop@$USER_NAME.service"
 fi
-systemctl enable --now "rdesk-agent@$USER_NAME.service"
+systemctl enable "rdesk-agent@$USER_NAME.service" >/dev/null
+systemctl restart "rdesk-agent@$USER_NAME.service" # picks up a new binary or CA
 
 echo
 echo "Done. Open this link in your browser (keep it secret; it grants full access):"

@@ -1,9 +1,10 @@
 [Unit]
-Description=rdesk: refresh certificate for TURN host %i daily
+Description=rdesk: refresh certificate for TURN host %i hourly
 
 [Timer]
-OnCalendar=daily
-RandomizedDelaySec=1h
+# Hourly: certificates from Caddy's own CA (--lan) last only 12 hours.
+OnCalendar=hourly
+RandomizedDelaySec=5min
 Persistent=true
 
 [Install]

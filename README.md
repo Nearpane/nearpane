@@ -117,6 +117,24 @@ keeps the TURN hostname's certificate, which `rdesk-turn-cert` copies to coturn 
 Add `?relay=1` to a connect link (before the `#`) to force the relay; the stats
 overlay shows whether media goes direct or via the relay, and over which protocol.
 
+**Server on a private network** (DNS pointing at a LAN address): Let's Encrypt
+can't reach it, so install with `--lan`. Caddy then issues the certificates from
+its own CA (12-hour certificates, renewed automatically; coturn's copy is
+refreshed hourly), and TURN may relay to private addresses. Everything that
+connects must trust that CA, whose root certificate is served over plain HTTP:
+
+```bash
+sudo deploy/server/install-server.sh --domain rdesk.example.com --lan
+curl -o rdesk-ca.crt http://rdesk.example.com/rdesk-ca.crt   # compare the SHA-256 the installer printed
+```
+
+- Browser machine: add it to the system trust store (macOS: `sudo security
+  add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain
+  rdesk-ca.crt`; Chrome uses the system store), then restart the browser.
+- Agents: `install.sh --ca-file rdesk-ca.crt`, or `rdesk-agent --profile prod
+  trust-ca rdesk-ca.crt` and restart. The agent keeps it in its config and trusts
+  it next to the public CAs.
+
 Then build the agent that end users install:
 
 ```bash

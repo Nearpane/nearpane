@@ -7,17 +7,25 @@
 # Needs: Debian 12+/Ubuntu 22.04+, Node.js 20+, DNS A records for the domain
 # and for turn.<domain> pointing at this server, and open ports 80/443 tcp,
 # 3478 tcp+udp, 5349 tcp and 49152-65535/udp. Re-running updates the code and
-# keeps the secrets.
+# keeps the secrets (and --lan).
+#
+# --lan: a server on a private network (DNS pointing at a LAN address), which
+# Let's Encrypt can't reach. Caddy issues the certificates from its own CA
+# instead, and TURN may relay to private addresses. Browsers and agents must
+# trust that CA: its root certificate is at http://<domain>/rdesk-ca.crt
+# (see README, "Server on a private network").
 #
 # This is the operator's server. It must not be a developer machine: nothing
 # here reads or writes a developer's ~/.config/rdesk.
 set -euo pipefail
 
 DOMAIN=""
+LAN=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --domain) DOMAIN="$2"; shift 2 ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    --lan) LAN=1; shift ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -25,6 +33,11 @@ done
 [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ && "$DOMAIN" == *.* ]] || { echo "--domain <fqdn> is required" >&2; exit 2; }
 [[ "$DOMAIN" != rdesk.example.com ]] || { echo "use your real domain, not the example" >&2; exit 2; }
 TURN_HOST="turn.$DOMAIN"
+OPTIONS_FILE=/etc/rdesk/install-options
+CADDY_ROOT=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
+CA_DIR=/opt/rdesk/ca # served over plain HTTP as /rdesk-ca.crt
+# --lan, once given, stays on for later runs.
+[[ -n "$LAN" || ! -f "$OPTIONS_FILE" ]] || LAN="$(sed -n 's/^LAN=//p' "$OPTIONS_FILE")"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -75,12 +88,28 @@ fi
 grep -q '^TURN_URLS=.*turns:' "$ENV_FILE" ||
   sed -i "s|^TURN_URLS=.*|$(fill "$HERE/signal.env.example" | grep '^TURN_URLS=')|" "$ENV_FILE"
 grep -q '^STATE_FILE=' "$ENV_FILE" || echo "STATE_FILE=/var/lib/rdesk/devices.json" >>"$ENV_FILE"
+echo "LAN=$LAN" >"$OPTIONS_FILE"
 SECRET="$(sed -n 's/^TURN_SECRET=//p' "$ENV_FILE")"
 
 echo "==> TLS (Caddy on 8443, behind nginx on 443)"
 fill "$HERE/Caddyfile" >/etc/caddy/Caddyfile
+if [[ "$LAN" == 1 ]]; then
+  # Every site gets its certificate from Caddy's own CA. (Caddy can't add that
+  # CA to this machine's trust store as the caddy user; don't let it try.)
+  sed -i 's/^\thttps_port 8443$/&\n\tlocal_certs\n\tskip_install_trust/' /etc/caddy/Caddyfile
+fi
 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
 systemctl reload-or-restart caddy # frees 443 if an older setup had Caddy there
+CURL_CA=()
+if [[ "$LAN" == 1 ]]; then
+  for _ in $(seq 30); do [[ -f "$CADDY_ROOT" ]] && break; sleep 1; done
+  [[ -f "$CADDY_ROOT" ]] || { echo "Caddy didn't create its CA ($CADDY_ROOT)" >&2; exit 1; }
+  install -d -m 0755 "$CA_DIR"
+  install -m 0644 "$CADDY_ROOT" "$CA_DIR/rdesk-ca.crt"
+  CURL_CA=(--cacert "$CA_DIR/rdesk-ca.crt")
+else
+  rm -rf "$CA_DIR"
+fi
 
 echo "==> Port 443 sharing (nginx stream)"
 rm -f /etc/nginx/sites-enabled/default # Caddy owns port 80
@@ -103,6 +132,10 @@ systemctl enable --now "rdesk-turn-cert@$TURN_HOST.timer" >/dev/null
 
 echo "==> TURN relay (coturn)"
 fill -e "s/^static-auth-secret=.*/static-auth-secret=$SECRET/" "$HERE/turnserver.conf" >/etc/turnserver.conf
+if [[ "$LAN" == 1 ]]; then
+  # Agents live on the private network; let the relay reach them.
+  sed -i -E '/^denied-peer-ip=(10\.|172\.16\.|192\.168\.|fc00::)/d' /etc/turnserver.conf
+fi
 chmod 0640 /etc/turnserver.conf; chgrp turnserver /etc/turnserver.conf 2>/dev/null || true
 sed -i 's/^#\?TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn 2>/dev/null || true
 systemctl enable --now coturn >/dev/null
@@ -116,8 +149,16 @@ systemctl restart rdesk-signal
 
 sleep 1
 curl -fsS "http://127.0.0.1:$(sed -n 's/^PORT=//p' "$ENV_FILE")/healthz" >/dev/null && echo "signal: ok"
-curl -fsS -o /dev/null "https://$DOMAIN/healthz" && echo "https via 443: ok" || echo "warning: https://$DOMAIN/healthz failed" >&2
+curl -fsS "${CURL_CA[@]}" -o /dev/null "https://$DOMAIN/healthz" && echo "https via 443: ok" || echo "warning: https://$DOMAIN/healthz failed" >&2
 echo
 echo "Done: https://$DOMAIN"
 echo "Build agents for this service with:"
 echo "  RDESK_PROD_SIGNAL_URL=wss://$DOMAIN cargo build --release"
+if [[ "$LAN" == 1 ]]; then
+  echo
+  echo "Certificates come from this server's own CA. Browsers and agents must trust it:"
+  echo "  curl -o rdesk-ca.crt http://$DOMAIN/rdesk-ca.crt"
+  echo "and check it matches:"
+  echo "  $(openssl x509 -in "$CA_DIR/rdesk-ca.crt" -noout -fingerprint -sha256)"
+  echo "Agents: install.sh --ca-file rdesk-ca.crt (or rdesk-agent --profile prod trust-ca rdesk-ca.crt)."
+fi

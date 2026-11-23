@@ -1,7 +1,7 @@
 #!/bin/sh
 # Give coturn the certificate Caddy keeps for the TURN hostname, and make
-# coturn reload it when it changed. Run by rdesk-turn-cert@<host>.timer daily
-# (Let's Encrypt renews ~30 days before expiry, so daily is plenty).
+# coturn reload it when it changed. Run by rdesk-turn-cert@<host>.timer hourly
+# (Caddy's own CA, used with --lan, issues 12-hour certificates).
 #
 #   rdesk-turn-cert turn.rdesk.example.com
 set -eu

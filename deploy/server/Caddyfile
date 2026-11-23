@@ -20,7 +20,15 @@
 # Caddy's automatic redirect would point at :8443; redirect explicitly instead.
 # (Certificate challenges on port 80 are still answered.)
 http://rdesk.example.com, http://turn.rdesk.example.com {
-	redir https://rdesk.example.com{uri} permanent
+	# Root certificate of Caddy's own CA, on servers installed with --lan
+	# (plain HTTP: clients need it before they can trust HTTPS here).
+	handle /rdesk-ca.crt {
+		root * /opt/rdesk/ca
+		file_server
+	}
+	handle {
+		redir https://rdesk.example.com{uri} permanent
+	}
 }
 
 rdesk.example.com {

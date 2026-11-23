@@ -27,6 +27,11 @@ pub struct Config {
     pub signal_url: String,
     /// Where the web client is served, e.g. https://rdesk.example.com
     pub web_url: String,
+    /// Root certificate (PEM) of the service's own CA, for services on a
+    /// private network that can't get a public certificate. Trusted in
+    /// addition to the public CAs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_cert: Option<String>,
 }
 
 impl Config {
@@ -37,6 +42,7 @@ impl Config {
             register_secret: auth::random_b64(32),
             signal_url,
             web_url,
+            ca_cert: None,
         }
     }
 
