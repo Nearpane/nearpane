@@ -38,8 +38,10 @@ done
 [[ -n "$USER_NAME" ]] || { echo "--user is required" >&2; exit 2; }
 id "$USER_NAME" >/dev/null 2>&1 || { echo "no such user: $USER_NAME" >&2; exit 1; }
 [[ -x "$BINARY" ]] || { echo "agent binary not found: $BINARY" >&2; exit 1; }
-[[ -z "$CA_FILE" ]] || grep -q -- '-----BEGIN CERTIFICATE-----' "$CA_FILE" ||
-  { echo "--ca-file: not a PEM certificate: $CA_FILE" >&2; exit 1; }
+if [[ -n "$CA_FILE" ]]; then
+  [[ -f "$CA_FILE" ]] || { echo "--ca-file: no such file: $CA_FILE (download it: curl -o rdesk-ca.crt http://<domain>/rdesk-ca.crt)" >&2; exit 1; }
+  grep -q -- '-----BEGIN CERTIFICATE-----' "$CA_FILE" || { echo "--ca-file: not a PEM certificate: $CA_FILE" >&2; exit 1; }
+fi
 
 echo "==> Installing runtime packages"
 export DEBIAN_FRONTEND=noninteractive
@@ -47,7 +49,7 @@ apt-get update -qq
 # xrandr/cvt (resizing) always; GStreamer only for a plain binary, since the
 # single-file build ends with the RDESKPK1 marker and brings its own.
 PKGS=(x11-xserver-utils x11-utils)
-if [[ "$(tail -c 8 "$BINARY")" != RDESKPK1 ]]; then
+if [[ "$(tail -c 8 "$BINARY" | tr -d '\0')" != RDESKPK1 ]]; then
   PKGS+=(gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly
     gstreamer1.0-x gstreamer1.0-nice)
 fi
@@ -67,9 +69,14 @@ install -m 0644 "$HERE/systemd/rdesk-agent@.service" /etc/systemd/system/
 
 HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
 # The service may write only these (see rdesk-agent@.service).
+WRITABLE=()
 for d in .config/rdesk .cache/rdesk Downloads; do
   sudo -u "$USER_NAME" mkdir -p "$HOME_DIR/$d"
+  WRITABLE+=("$HOME_DIR/$d")
 done
+DROPIN="/etc/systemd/system/rdesk-agent@$USER_NAME.service.d"
+install -d "$DROPIN"
+printf '[Service]\nReadWritePaths=%s\n' "${WRITABLE[*]}" >"$DROPIN/paths.conf"
 # Installs always use the "prod" profile, never a developer's "dev" config.
 AGENT=(sudo -u "$USER_NAME" HOME="$HOME_DIR" /usr/local/bin/rdesk-agent --profile prod)
 CA_ARG=()

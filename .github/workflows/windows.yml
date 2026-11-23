@@ -15,7 +15,8 @@ jobs:
   agent:
     runs-on: windows-latest
     env:
-      GST_VERSION: '1.24.12'
+      # Older releases move off the download server; keep this current.
+      GST_VERSION: '1.26.11'
     steps:
       - uses: actions/checkout@v4
 
@@ -25,11 +26,22 @@ jobs:
           $base = "https://gstreamer.freedesktop.org/data/pkg/windows/$env:GST_VERSION/msvc"
           foreach ($m in "gstreamer-1.0-msvc-x86_64-$env:GST_VERSION.msi", "gstreamer-1.0-devel-msvc-x86_64-$env:GST_VERSION.msi") {
             Invoke-WebRequest "$base/$m" -OutFile $m
+            $want = ((Invoke-WebRequest "$base/$m.sha256sum").Content -split '\s+')[0]
+            $got = (Get-FileHash $m -Algorithm SHA256).Hash
+            if ($got -ne $want) { throw "$m checksum mismatch" }
             $p = Start-Process msiexec -ArgumentList "/i", $m, "/qn", "ADDLOCAL=ALL" -Wait -PassThru
             if ($p.ExitCode) { throw "$m failed: $($p.ExitCode)" }
           }
-          $root = 'C:\gstreamer\1.0\msvc_x86_64'
-          if (-not (Test-Path "$root\bin\gstreamer-1.0-0.dll")) { throw "GStreamer not where expected" }
+          # The installer records its folder in a machine environment variable
+          # (this shell started before it existed, so read it from there).
+          $root = [Environment]::GetEnvironmentVariable('GSTREAMER_1_0_ROOT_MSVC_X86_64', 'Machine')
+          if (-not $root) {
+            $root = @('C:\Program Files\gstreamer\1.0\msvc_x86_64', 'C:\gstreamer\1.0\msvc_x86_64') |
+              Where-Object { Test-Path "$_\bin\gstreamer-1.0-0.dll" } | Select-Object -First 1
+          }
+          $root = "$root".TrimEnd('\')
+          if (-not $root -or -not (Test-Path "$root\bin\gstreamer-1.0-0.dll")) { throw "GStreamer not found after install" }
+          Write-Host "GStreamer at $root"
           "GSTREAMER_1_0_ROOT_MSVC_X86_64=$root\" >> $env:GITHUB_ENV
           "PKG_CONFIG_PATH=$root\lib\pkgconfig" >> $env:GITHUB_ENV
           "$root\bin" >> $env:GITHUB_PATH

@@ -15,10 +15,11 @@ RestartSec=3
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
-# Settings; the single-file build's unpacked runtime and pasted files
-# (~/.cache/rdesk); uploads from the browser (~/Downloads). install.sh
-# creates them, since nothing else in the home folder is writable.
-ReadWritePaths=%h/.config/rdesk %h/.cache/rdesk %h/Downloads
+# The agent writes only to ~/.config/rdesk (settings), ~/.cache/rdesk (the
+# single-file build's unpacked runtime, pasted files) and ~/Downloads
+# (uploads). install.sh allows exactly those in a per-user drop-in
+# (rdesk-agent@<user>.service.d/paths.conf): %h here would be root's home,
+# since it means the service manager's user, not User=.
 
 [Install]
 WantedBy=multi-user.target

@@ -4,6 +4,8 @@ package folder, in PowerShell (as Administrator for full control, see below):
 
   powershell -ExecutionPolicy Bypass -File .\install.ps1
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
+  # a service on a private network with its own CA (install-server.sh --lan):
+  powershell -ExecutionPolicy Bypass -File .\install.ps1 -CaFile .\rdesk-ca.crt
 
 What it does:
   - copies the agent to %LOCALAPPDATA%\Programs\rdesk
@@ -21,7 +23,11 @@ Logs: %LOCALAPPDATA%\rdesk\agent.log
 #>
 param(
     [switch]$Uninstall,
-    [string]$AgentProfile = 'prod'
+    [string]$AgentProfile = 'prod',
+    # Service URL, if the package was built without one (wss://rdesk.example.com).
+    [string]$SignalUrl = '',
+    # The service's own CA root certificate (PEM), trusted next to the public CAs.
+    [string]$CaFile = ''
 )
 $ErrorActionPreference = 'Stop'
 $Dest = Join-Path $env:LOCALAPPDATA 'Programs\rdesk'
@@ -55,10 +61,17 @@ if ((Resolve-Path $PSScriptRoot).Path -ne (Resolve-Path $Dest).Path) {
     Copy-Item -Recurse -Force (Join-Path $PSScriptRoot '*') $Dest
 }
 
+if ($CaFile) { $CaFile = (Resolve-Path $CaFile).Path }
 $Config = Join-Path $env:APPDATA "rdesk\$AgentProfile.json"
 if (-not (Test-Path $Config)) {
-    & $Exe --profile $AgentProfile init | Out-Null
+    $initArgs = @('--profile', $AgentProfile, 'init')
+    if ($SignalUrl) { $initArgs += @('--signal-url', $SignalUrl) }
+    if ($CaFile) { $initArgs += @('--ca-file', $CaFile) }
+    & $Exe @initArgs | Out-Null
     if ($LASTEXITCODE) { throw "rdesk-agent init failed" }
+} elseif ($CaFile) {
+    & $Exe --profile $AgentProfile trust-ca $CaFile | Out-Null
+    if ($LASTEXITCODE) { throw "rdesk-agent trust-ca failed" }
 }
 
 if ($IsAdmin) {
