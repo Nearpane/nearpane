@@ -15,7 +15,10 @@ RestartSec=3
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=%h/.config/rdesk
+# Settings; the single-file build's unpacked runtime and pasted files
+# (~/.cache/rdesk); uploads from the browser (~/Downloads). install.sh
+# creates them, since nothing else in the home folder is writable.
+ReadWritePaths=%h/.config/rdesk %h/.cache/rdesk %h/Downloads
 
 [Install]
 WantedBy=multi-user.target

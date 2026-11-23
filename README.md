@@ -123,6 +123,27 @@ Then build the agent that end users install:
 cd agent && RDESK_PROD_SIGNAL_URL=wss://rdesk.example.com cargo build --release
 ```
 
+## Single-file agent (Linux)
+
+```bash
+RDESK_PROD_SIGNAL_URL=wss://rdesk.example.com packaging/linux/build-bundle.sh
+# -> dist/rdesk-agent-linux-x86_64 (~20 MB)
+```
+
+One file that runs without GStreamer installed: a small launcher
+(`packaging/linux/launcher`, libc only) with the release agent, the 13
+GStreamer plugins it uses and their ~70 libraries appended as a .tar.gz. On
+first run it unpacks to `~/.cache/rdesk/runtime/<build id>/` (~47 MB, ~0.3 s),
+then runs the agent with library and plugin paths pointing only there; later
+starts reuse it, and runtimes of other builds unused for a week are removed.
+System tools the agent starts (xrandr, cvt) get the normal environment back.
+The build fails if any element the pipeline or webrtcbin creates is missing.
+
+glibc isn't bundled, so the file runs on systems with the build machine's glibc
+or newer: build on the oldest distribution you want to support (with GStreamer
+1.22+, e.g. built from source on AlmaLinux 8 / glibc 2.28 for broad coverage).
+Resizing still needs `xrandr` and `cvt` on the machine.
+
 ## Install the agent (end user's server)
 
 ```bash

@@ -73,6 +73,24 @@ pub trait Desktop: Send + Sync {
     fn set_clipboard_files(&self, paths: &[PathBuf]) -> Result<()>;
 }
 
+/// A system program to run (xrandr, …). When the agent runs from the
+/// single-file bundle, the launcher pointed the library and plugin paths at
+/// the bundled runtime; system programs get the environment they'd normally
+/// have, so they load their own libraries.
+pub fn system_command(program: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    if std::env::var_os("RDESK_RUNTIME_DIR").is_some() {
+        match std::env::var_os("RDESK_SYSTEM_LD_LIBRARY_PATH").filter(|v| !v.is_empty()) {
+            Some(path) => cmd.env("LD_LIBRARY_PATH", path),
+            None => cmd.env_remove("LD_LIBRARY_PATH"),
+        };
+        for var in ["GST_PLUGIN_SYSTEM_PATH_1_0", "GST_REGISTRY_1_0", "GST_REGISTRY_FORK", "GIO_MODULE_DIR"] {
+            cmd.env_remove(var);
+        }
+    }
+    cmd
+}
+
 /// A cursor image: straight-alpha RGBA, row-major.
 pub struct CursorImage {
     /// Changes whenever the shape changes.

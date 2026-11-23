@@ -1,0 +1,20 @@
+[package]
+name = "rdesk-launcher"
+version = "0.1.0"
+edition = "2021"
+description = "Single-file rdesk-agent for Linux: unpacks the bundled agent + GStreamer runtime and runs it"
+license = "AGPL-3.0-or-later"
+publish = false
+
+# Kept apart from the agent crate on purpose: this program must not link
+# GStreamer (or anything beyond libc), since it runs before the bundled
+# libraries are unpacked.
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"

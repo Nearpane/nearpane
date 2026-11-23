@@ -3,10 +3,11 @@
 //! size. Shelling out keeps this simple.
 
 use anyhow::{bail, Context, Result};
-use std::process::Command;
+
+use crate::platform::system_command;
 
 fn run(display: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new(args[0]).args(&args[1..]).env("DISPLAY", display).output().with_context(|| format!("run {}", args[0]))?;
+    let out = system_command(args[0]).args(&args[1..]).env("DISPLAY", display).output().with_context(|| format!("run {}", args[0]))?;
     if !out.status.success() {
         bail!("{} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
     }

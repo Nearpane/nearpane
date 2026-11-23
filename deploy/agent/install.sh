@@ -8,8 +8,9 @@
 # --desktop  also installs a headless X server (dummy driver) + XFCE, for
 #            servers without a desktop. Omit it to share an existing X session.
 #
-# MVP note: there's no release hosting yet, so --binary points at a locally
-# built `rdesk-agent` (cargo build --release in agent/).
+# --binary: the single-file agent (packaging/linux/build-bundle.sh, which
+# carries its own GStreamer) or a plain `cargo build --release` binary (then
+# GStreamer comes from apt). There's no release hosting yet.
 set -euo pipefail
 
 USER_NAME=""
@@ -37,9 +38,14 @@ id "$USER_NAME" >/dev/null 2>&1 || { echo "no such user: $USER_NAME" >&2; exit 1
 echo "==> Installing runtime packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq \
-  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
-  gstreamer1.0-x gstreamer1.0-nice x11-xserver-utils x11-utils >/dev/null
+# xrandr/cvt (resizing) always; GStreamer only for a plain binary, since the
+# single-file build ends with the RDESKPK1 marker and brings its own.
+PKGS=(x11-xserver-utils x11-utils)
+if [[ "$(tail -c 8 "$BINARY")" != RDESKPK1 ]]; then
+  PKGS+=(gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly
+    gstreamer1.0-x gstreamer1.0-nice)
+fi
+apt-get install -y -qq "${PKGS[@]}" >/dev/null
 
 if [[ $DESKTOP -eq 1 ]]; then
   echo "==> Installing headless desktop (Xorg dummy + XFCE)"
@@ -54,6 +60,10 @@ install -m 0755 "$BINARY" /usr/local/bin/rdesk-agent
 install -m 0644 "$HERE/systemd/rdesk-agent@.service" /etc/systemd/system/
 
 HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
+# The service may write only these (see rdesk-agent@.service).
+for d in .config/rdesk .cache/rdesk Downloads; do
+  sudo -u "$USER_NAME" mkdir -p "$HOME_DIR/$d"
+done
 # Installs always use the "prod" profile, never a developer's "dev" config.
 AGENT=(sudo -u "$USER_NAME" HOME="$HOME_DIR" /usr/local/bin/rdesk-agent --profile prod)
 if [[ ! -f "$HOME_DIR/.config/rdesk/prod.json" ]]; then

@@ -1,4 +1,6 @@
 agent/target/
+packaging/linux/launcher/target/
+dist/
 signal/node_modules/
 *.log
 agent.json
