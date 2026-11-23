@@ -292,7 +292,7 @@ class Session {
       }
     });
     const r = this.rate;
-    const target = r ? `\ntarget ${r.kbps} kbps  queue ${r.queueMs ?? '-'} ms\nagent rtt ${r.rttMs ?? '-'} ms  loss ${r.loss}%` : '';
+    const target = r ? `\ntarget ${r.kbps} kbps${r.fast ? ' (LAN)' : ''}  queue ${r.queueMs ?? '-'} ms\nagent rtt ${r.rttMs ?? '-'} ms  loss ${r.loss}%` : '';
     statsEl.textContent = `${video.videoWidth}x${video.videoHeight}  ${codec}${path}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${repair}${target}`;
   }
 }

@@ -28,7 +28,7 @@ $GstPlugins = Join-Path $GstRoot 'lib\gstreamer-1.0'
 # GStreamer plugins (gst<name>.dll) the agent's pipeline uses.
 $Plugins = @(
     'coreelements'      # queue, capsfilter
-    'd3d11'             # d3d11screencapturesrc, d3d11download
+    'd3d11'             # d3d11screencapturesrc, d3d11convert, d3d11download
     'videoconvertscale' # videoconvert
     'x264'              # x264enc (default encoder)
     'openh264'          # openh264enc (fallback)
@@ -42,7 +42,7 @@ $Plugins = @(
 )
 # Every element the pipeline and webrtcbin create.
 $Elements = @(
-    'queue', 'capsfilter', 'd3d11screencapturesrc', 'd3d11download', 'videoconvert', 'x264enc',
+    'queue', 'capsfilter', 'd3d11screencapturesrc', 'd3d11convert', 'd3d11download', 'videoconvert', 'x264enc',
     'h264parse', 'rtph264pay', 'webrtcbin', 'appsrc', 'appsink', 'nicesrc', 'nicesink',
     'dtlssrtpenc', 'dtlssrtpdec', 'srtpenc', 'srtpdec', 'sctpenc', 'sctpdec', 'rtpbin',
     'rtpfunnel', 'rtprtxsend', 'rtpstorage', 'rtpulpfecenc', 'rtpredenc'

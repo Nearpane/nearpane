@@ -87,10 +87,19 @@ enum Cmd {
         display: Option<String>,
         #[arg(long, value_enum, default_value_t = Encoder::Auto)]
         encoder: Encoder,
+        /// Frame rate over the internet.
         #[arg(long, default_value_t = 30)]
         fps: u32,
+        /// Bitrate cap over the internet; the rate controller adapts below it.
         #[arg(long, default_value_t = 4000)]
         bitrate_kbps: u32,
+        /// Frame rate once the link proves to be a fast local network
+        /// (RTT under 20 ms, no loss); set it to --fps to stay put.
+        #[arg(long, default_value_t = 60)]
+        fast_fps: u32,
+        /// Bitrate cap on a fast local network.
+        #[arg(long, default_value_t = 20000)]
+        fast_bitrate_kbps: u32,
         /// Ignore browser requests to resize the screen.
         #[arg(long)]
         no_resize: bool,
@@ -177,7 +186,7 @@ fn main() -> Result<()> {
             cfg.save(&path)?;
             println!("New key saved; old links no longer work. Restart the agent, then use:\n\n  {}\n", cfg.connect_link());
         }
-        Cmd::Run { display, encoder, fps, bitrate_kbps, no_resize, no_console } => {
+        Cmd::Run { display, encoder, fps, bitrate_kbps, fast_fps, fast_bitrate_kbps, no_resize, no_console } => {
             #[cfg(windows)]
             if no_console {
                 // SAFETY: detaching from our console has no preconditions; the
@@ -192,6 +201,8 @@ fn main() -> Result<()> {
                 encoder,
                 fps: fps.clamp(5, 60),
                 bitrate_kbps: bitrate_kbps.clamp(300, 50_000),
+                fast_fps: fast_fps.clamp(5, 60),
+                fast_bitrate_kbps: fast_bitrate_kbps.clamp(300, 100_000),
                 allow_resize: !no_resize,
             };
             tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run(cfg, opts))?;

@@ -47,6 +47,10 @@ pub struct MediaOpts {
     pub encoder: Encoder,
     pub fps: u32,
     pub bitrate_kbps: u32,
+    /// Frame rate and bitrate cap once the link proves to be a fast local
+    /// network (see `rate::FastLink`); never below `fps` / `bitrate_kbps`.
+    pub fast_fps: u32,
+    pub fast_bitrate_kbps: u32,
     /// Let the browser resize the screen. Turn off when sharing a real
     /// desktop whose resolution someone else depends on.
     pub allow_resize: bool,
@@ -94,9 +98,9 @@ impl Peer {
         let desc = format!(
             "webrtcbin name=webrtc bundle-policy=max-bundle latency=0 \
              {src} \
-             ! video/x-raw,framerate={fps}/1 \
+             ! capsfilter name=fps caps=video/x-raw,framerate={fps}/1 \
              ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream \
-             ! videoconvert n-threads=2 ! video/x-raw,format={fmt} \
+             ! videoconvert name=convert n-threads=0 ! video/x-raw,format={fmt} \
              ! {enc} \
              ! h264parse ! rtph264pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
              ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 \
@@ -110,6 +114,7 @@ impl Peer {
             .downcast::<gst::Pipeline>()
             .map_err(|_| anyhow!("launch line did not produce a pipeline"))?;
         let webrtc = pipeline.by_name("webrtc").context("webrtcbin missing")?;
+        skip_still_frames(&pipeline)?;
 
         configure_ice(&webrtc, ice);
 
@@ -233,7 +238,16 @@ impl Peer {
 
         pipeline.set_state(gst::State::Playing)?;
         let enc = pipeline.by_name("enc").context("encoder missing")?;
-        let enc = EncCtl { enc: enc.downgrade(), unit: bitrate_unit, max_kbps: opts.bitrate_kbps };
+        let fps_caps = pipeline.by_name("fps").context("fps capsfilter missing")?;
+        let enc = EncCtl {
+            enc: enc.downgrade(),
+            unit: bitrate_unit,
+            max_kbps: opts.bitrate_kbps,
+            fps_caps: fps_caps.downgrade(),
+            fps: opts.fps,
+            fast_fps: opts.fast_fps.max(opts.fps),
+            fast_max_kbps: opts.fast_bitrate_kbps.max(opts.bitrate_kbps),
+        };
         spawn_rate_control(sid, &webrtc, enc, links.active_dc.clone(), mouse_dc, pinger);
         Ok(Self { pipeline, webrtc })
     }
@@ -312,6 +326,21 @@ struct EncCtl {
     /// Bits per second per unit of the encoder's `bitrate` property.
     unit: u32,
     max_kbps: u32,
+    /// The capsfilter that sets the capture frame rate.
+    fps_caps: gst::glib::WeakRef<gst::Element>,
+    fps: u32,
+    /// Frame rate and bitrate cap on a fast local network.
+    fast_fps: u32,
+    fast_max_kbps: u32,
+}
+
+impl EncCtl {
+    fn set_fps(&self, fps: u32) {
+        if let Some(f) = self.fps_caps.upgrade() {
+            // Capture and encoder renegotiate; the encoder restarts with a keyframe.
+            f.set_property("caps", gst::Caps::builder("video/x-raw").field("framerate", gst::Fraction::new(fps as i32, 1)).build());
+        }
+    }
 }
 
 /// RTT probes per controller interval. The controller sees the minimum, so a
@@ -336,6 +365,8 @@ fn spawn_rate_control(
         let mut prev: Option<(u64, i64)> = None; // (packets sent, packets lost)
         let mut prev_sent: u64 = 0;
         let mut applied = ctl.target_kbps();
+        let mut fast = rate::FastLink::default();
+        let can_go_faster = enc.fast_fps > enc.fps || enc.fast_max_kbps > enc.max_kbps;
         let open = |dc: &WebRTCDataChannel| dc.ready_state() == gst_webrtc::WebRTCDataChannelState::Open;
         for n in 1u64.. {
             std::thread::sleep(std::time::Duration::from_millis(1000 / PROBES_PER_TICK as u64));
@@ -360,7 +391,27 @@ fn spawn_rate_control(
             prev = Some((fb.sent, fb.lost));
             let rtt = pinger.take().or(fb.rtt.filter(|r| *r > 0.0));
             let sample = rate::Sample { loss, rtt };
-            let (target, verdict) = ctl.update(sample);
+            let (mut target, verdict) = ctl.update(sample);
+            if can_go_faster {
+                match fast.update(sample, verdict) {
+                    Some(true) => {
+                        tracing::info!(
+                            "[{sid}] fast local network: up to {} fps, {} kbps",
+                            enc.fast_fps,
+                            enc.fast_max_kbps
+                        );
+                        ctl.set_max(enc.fast_max_kbps);
+                        enc.set_fps(enc.fast_fps);
+                    }
+                    Some(false) => {
+                        tracing::info!("[{sid}] network slowed down: back to {} fps, {} kbps", enc.fps, enc.max_kbps);
+                        ctl.set_max(enc.max_kbps);
+                        enc.set_fps(enc.fps);
+                        target = ctl.target_kbps();
+                    }
+                    None => {}
+                }
+            }
             tracing::debug!(
                 "[{sid}] {} pkts/s, loss {:.1}%, rtt {:?} ms, pli {}, nack {}, target {target} kbps ({verdict:?})",
                 fb.sent.saturating_sub(prev_sent),
@@ -386,6 +437,7 @@ fn spawn_rate_control(
                     "loss": (loss * 1000.0).round() / 10.0,
                     "rttMs": rtt.map(|r| (r * 1000.0).round()),
                     "queueMs": ctl.queue_delay().map(|q| (q * 1000.0).round()),
+                    "fast": fast.is_on(),
                 });
                 dc.send_string(Some(&msg.to_string()));
             }
@@ -655,13 +707,61 @@ fn encoder_desc(opts: &MediaOpts) -> Result<(String, &'static str, u32)> {
                 "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} vbv-buf-capacity=150 key-int-max={{gop}} bframes=0 \
                  ! video/x-h264,profile=constrained-baseline"
             ),
-            "I420",
+            // NV12 too: GPU capture paths deliver it, and videoconvert then passes it through.
+            "(string){I420,NV12}", // no spaces: parse::launch splits on them
             1000,
         ),
         Encoder::Va => (format!("vah264enc name=enc rate-control=cbr bitrate={kbps} key-int-max={{gop}} b-frames=0"), "NV12", 1000),
         Encoder::Nvenc => (format!("nvh264enc name=enc bitrate={kbps} gop-size={{gop}} zerolatency=true bframes=0"), "NV12", 1000),
         Encoder::Auto => unreachable!(),
     })
+}
+
+/// How long frames keep flowing after the picture last changed. x264 keeps
+/// sharpening a still picture over the following frames (text gets
+/// pixel-exact within ~0.4 s), so stopping right away would leave it soft.
+const STILL_REFINE: std::time::Duration = std::time::Duration::from_millis(1000);
+/// On a still screen, one frame per this interval keeps the stream alive.
+const STILL_KEEPALIVE: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// Drop frames identical to the previous one once the picture has been still
+/// for `STILL_REFINE`: converting and encoding an unchanged screen 30-60
+/// times a second is most of the agent's CPU while someone reads or types.
+/// Comparing two raw frames costs a fraction of converting one. (Desktop
+/// Duplication and XDamage know what changed, but the GStreamer capture
+/// elements don't pass that on.)
+fn skip_still_frames(pipeline: &gst::Pipeline) -> Result<()> {
+    use std::time::Instant;
+    let convert = pipeline.by_name("convert").context("videoconvert missing")?;
+    let pad = convert.static_pad("sink").context("videoconvert sink pad")?;
+    let state = Mutex::new((None::<gst::Buffer>, Instant::now(), Instant::now())); // (previous, last change, last sent)
+    pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+        let Some(buf) = info.buffer() else { return gst::PadProbeReturn::Ok };
+        let mut st = state.lock().unwrap();
+        let now = Instant::now();
+        let same = st.0.as_ref().is_some_and(|prev| same_pixels(prev, buf));
+        if !same {
+            st.0 = Some(buf.clone());
+            st.1 = now;
+        }
+        if now.duration_since(st.1) < STILL_REFINE || now.duration_since(st.2) >= STILL_KEEPALIVE {
+            st.2 = now;
+            gst::PadProbeReturn::Ok
+        } else {
+            gst::PadProbeReturn::Drop
+        }
+    });
+    Ok(())
+}
+
+fn same_pixels(a: &gst::BufferRef, b: &gst::BufferRef) -> bool {
+    if a.size() != b.size() {
+        return false;
+    }
+    match (a.map_readable(), b.map_readable()) {
+        (Ok(a), Ok(b)) => a.as_slice() == b.as_slice(),
+        _ => false,
+    }
 }
 
 /// Map browser-style ICE servers onto webrtcbin's stun-server / add-turn-server.

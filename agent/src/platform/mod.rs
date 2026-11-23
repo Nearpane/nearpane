@@ -100,6 +100,42 @@ pub fn system_command(program: &str) -> std::process::Command {
     cmd
 }
 
+/// Capture a few frames through `source` (a `capture_source`-style fragment
+/// whose source is named `src`) and throw them away: whether this capture
+/// path works on this machine right now. Needs `gst::init`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn try_capture(source: &str) -> Result<()> {
+    use anyhow::Context;
+    let pipeline = gst::parse::launch(&format!("{source} ! fakesink"))?
+        .downcast::<gst::Pipeline>()
+        .map_err(|_| anyhow::anyhow!("not a pipeline"))?;
+    pipeline.by_name("src").context("no element named src")?.set_property("num-buffers", 3i32);
+    let result = (|| -> Result<()> {
+        pipeline.set_state(gst::State::Playing)?;
+        let bus = pipeline.bus().context("bus")?;
+        let msg = bus.timed_pop_filtered(gst::ClockTime::from_seconds(5), &[gst::MessageType::Eos, gst::MessageType::Error]);
+        match msg.as_ref().map(|m| m.view()) {
+            Some(gst::MessageView::Eos(_)) => Ok(()),
+            Some(gst::MessageView::Error(e)) => anyhow::bail!("{}", e.error()),
+            _ => anyhow::bail!("no frames within 5 s"),
+        }
+    })();
+    let _ = pipeline.set_state(gst::State::Null);
+    result
+}
+
+#[cfg(test)]
+mod capture_tests {
+    #[test]
+    fn try_capture_tells_working_from_broken() {
+        gst::init().unwrap();
+        super::try_capture("videotestsrc name=src ! videoconvert").unwrap();
+        // Caps nothing can produce: negotiation fails, as a GPU conversion would.
+        assert!(super::try_capture("videotestsrc name=src ! video/x-raw,format=NOPE").is_err());
+        assert!(super::try_capture("nosuchelement name=src").is_err());
+    }
+}
+
 /// A cursor image: straight-alpha RGBA, row-major.
 pub struct CursorImage {
     /// Changes whenever the shape changes.

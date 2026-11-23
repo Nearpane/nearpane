@@ -70,15 +70,47 @@ fn use_bundled_gstreamer() {
     std::env::set_var("PATH", path);
 }
 
+/// Frames stay on the GPU until converted to NV12 (what the encoder takes):
+/// the copy to system memory is then 12 instead of 32 bits per pixel, and
+/// the CPU doesn't convert colours at all.
+const CAPTURE_GPU_CONVERT: &str =
+    "d3d11screencapturesrc name=src show-cursor=false ! d3d11convert ! video/x-raw(memory:D3D11Memory),format=NV12 ! d3d11download";
+/// Fallback: copy BGRA frames as they are; videoconvert converts on the CPU.
+const CAPTURE_CPU_CONVERT: &str = "d3d11screencapturesrc name=src show-cursor=false ! d3d11download";
+
+/// Whether this machine's GPU (or virtual GPU) can do the conversion. Found
+/// out once by capturing a few frames. A failure only counts if plain capture
+/// works, since right after an RDP disconnect nothing can be captured at all.
+fn gpu_convert_works() -> bool {
+    static KNOWN: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap();
+    if let Some(ok) = *known {
+        return ok;
+    }
+    match super::try_capture(CAPTURE_GPU_CONVERT) {
+        Ok(()) => {
+            tracing::info!("capture: colour conversion on the GPU");
+            *known = Some(true);
+            true
+        }
+        Err(e) => {
+            if super::try_capture(CAPTURE_CPU_CONVERT).is_ok() {
+                tracing::info!("capture: colour conversion on the CPU (GPU conversion failed: {e:#})");
+                *known = Some(false);
+            }
+            false
+        }
+    }
+}
+
 impl Desktop for WindowsDesktop {
     fn describe(&self) -> String {
         "Windows primary monitor".into()
     }
 
     fn capture_source(&self) -> String {
-        // Frames stay on the GPU until d3d11download; the pointer is drawn by
-        // the browser (see cursor.rs), not into the video.
-        "d3d11screencapturesrc name=src show-cursor=false ! d3d11download".into()
+        // The pointer is drawn by the browser (see cursor.rs), not into the video.
+        if gpu_convert_works() { CAPTURE_GPU_CONVERT } else { CAPTURE_CPU_CONVERT }.into()
     }
 
     fn screen_size(&self) -> Result<(u32, u32)> {

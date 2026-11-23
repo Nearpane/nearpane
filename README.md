@@ -220,6 +220,17 @@ and jitter-buffer delay.
   the stream (~0.1 s on the agent; the client waits 0.6 s for window drags to
   settle). Needs an X server with RandR mode changes, e.g. Xorg + dummy driver;
   Xvfb can't resize, so run it with `--no-resize`.
+- **Frame rate and CPU**: frames identical to the previous one are dropped
+  once the picture has been still for a second (x264 keeps sharpening a still
+  picture until then), with one frame a second to keep the stream alive, so a
+  still screen costs almost no CPU or bandwidth. The browser's `freezes`
+  counter in the stats overlay counts those pauses too. Over the internet the
+  agent streams at `--fps` (30) under `--bitrate-kbps` (4000); once the link
+  proves to be a fast local network (RTT under 20 ms, no loss, for 5 s) it
+  switches to `--fast-fps` (60) and `--fast-bitrate-kbps` (20000), and back
+  if that stops being true; the overlay then shows "(LAN)". On Windows,
+  colours are converted on the GPU (`d3d11convert` to NV12) when the GPU
+  can, so only 12 bits per pixel are copied to system memory.
 - **Text sharpness**: x264 (the default) converges to pixel-exact still text within
   ~0.4 s. openh264 (fallback) stays slightly soft on still text at any bitrate.
 - **Files**: drop files on the page or use the ⇪ button to upload to

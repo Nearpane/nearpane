@@ -91,6 +91,13 @@ impl Controller {
         }
     }
 
+    /// Change the cap (e.g. when the link turns out to be fast); the target
+    /// climbs to a higher cap at the normal pace, and drops to a lower one now.
+    pub fn set_max(&mut self, max_kbps: u32) {
+        self.max_kbps = max_kbps.max(self.min_kbps);
+        self.target = self.target.min(self.max_kbps as f64);
+    }
+
     pub fn target_kbps(&self) -> u32 {
         self.target.round() as u32
     }
@@ -166,6 +173,46 @@ impl Controller {
     }
 }
 
+/// Tells whether the path is a fast local network (LAN-like RTT, no loss), so
+/// the session can afford a higher frame rate and bitrate than the defaults
+/// meant for the internet. Switches after a run of agreeing intervals, so one
+/// odd sample doesn't flip it.
+#[derive(Debug, Default)]
+pub struct FastLink {
+    on: bool,
+    streak: u32,
+}
+
+/// RTT under this, with no loss, looks like a LAN.
+const FAST_RTT: f64 = 0.020;
+/// RTT over this (or congestion) ends fast mode.
+const SLOW_RTT: f64 = 0.060;
+/// Consecutive intervals needed to switch either way.
+const FAST_STREAK: u32 = 5;
+
+impl FastLink {
+    pub fn is_on(&self) -> bool {
+        self.on
+    }
+
+    /// Feed one interval; returns the new state when it changes.
+    pub fn update(&mut self, s: Sample, verdict: Verdict) -> Option<bool> {
+        let agrees = if self.on {
+            // Evidence for leaving fast mode.
+            verdict == Verdict::Congested || s.rtt.is_some_and(|r| r > SLOW_RTT)
+        } else {
+            verdict != Verdict::Congested && s.loss < 0.005 && s.rtt.is_some_and(|r| r < FAST_RTT)
+        };
+        self.streak = if agrees { self.streak + 1 } else { 0 };
+        if self.streak >= FAST_STREAK {
+            self.on = !self.on;
+            self.streak = 0;
+            return Some(self.on);
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,6 +222,52 @@ mod tests {
             loss: 0.0,
             rtt: Some(rtt),
         }
+    }
+
+    #[test]
+    fn fast_link_needs_a_streak_both_ways() {
+        let mut f = FastLink::default();
+        for _ in 0..4 {
+            assert_eq!(f.update(clean(0.004), Verdict::Clear), None);
+        }
+        // One slow sample resets the streak.
+        assert_eq!(f.update(clean(0.030), Verdict::Clear), None);
+        for _ in 0..4 {
+            assert_eq!(f.update(clean(0.004), Verdict::Clear), None);
+        }
+        assert_eq!(f.update(clean(0.004), Verdict::Clear), Some(true));
+        // Loss or a missing RTT never turns it on; once on, only sustained
+        // trouble turns it off.
+        let mut g = FastLink::default();
+        for _ in 0..10 {
+            assert_eq!(g.update(Sample { loss: 0.02, rtt: Some(0.004) }, Verdict::Clear), None);
+            assert_eq!(g.update(Sample { loss: 0.0, rtt: None }, Verdict::Clear), None);
+        }
+        for _ in 0..4 {
+            assert_eq!(f.update(clean(0.100), Verdict::Mild), None);
+        }
+        assert_eq!(f.update(clean(0.004), Verdict::Clear), None);
+        for _ in 0..4 {
+            assert_eq!(f.update(clean(0.004), Verdict::Congested), None);
+        }
+        assert_eq!(f.update(clean(0.004), Verdict::Congested), Some(false));
+        assert!(!f.is_on());
+    }
+
+    #[test]
+    fn raising_the_cap_lets_target_climb_lowering_clamps() {
+        let mut c = Controller::new(300, 4000);
+        for _ in 0..60 {
+            c.update(clean(0.004));
+        }
+        assert_eq!(c.target_kbps(), 4000);
+        c.set_max(20000);
+        for _ in 0..60 {
+            c.update(clean(0.004));
+        }
+        assert!(c.target_kbps() > 10000, "{}", c.target_kbps());
+        c.set_max(4000);
+        assert_eq!(c.target_kbps(), 4000);
     }
 
     #[test]
