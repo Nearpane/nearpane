@@ -10,7 +10,7 @@ use crate::input::InputEvent;
 
 mod clipboard;
 mod cursor;
-mod input;
+pub(super) mod input;
 mod xrandr;
 
 pub struct X11Desktop {

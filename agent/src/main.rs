@@ -1,10 +1,10 @@
 //! rdesk-agent: runs on the user's machine and serves its desktop to browsers
 //! over WebRTC. It only makes outbound connections (to the signaling server,
 //! and WebRTC/TURN), so the machine needs no open ports. OS-specific parts
-//! live behind `platform::Desktop` (Linux/X11 today).
+//! live behind `platform::Desktop` (Linux/X11 and Windows today).
 
-// Until Windows/macOS backends exist, the input events etc. go unread there.
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+// Until a macOS backend exists, the input events etc. go unread there.
+#![cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 
 mod auth;
 mod clipboard;
@@ -32,7 +32,7 @@ use config::Config;
 use media::{Encoder, IceServer, Links, MediaOpts, Peer};
 
 #[derive(Parser)]
-#[command(name = "rdesk-agent", version, about = "Stream this machine's X11 desktop to your browser")]
+#[command(name = "rdesk-agent", version, about = "Stream this machine's desktop to your browser")]
 struct Cli {
     /// Environment profile; each has its own config ($XDG_CONFIG_HOME/rdesk/<profile>.json)
     /// and default service. Debug builds default to "dev", release builds to "prod".
@@ -41,6 +41,9 @@ struct Cli {
     /// Config file path, overriding the profile's.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
+    /// Append logs to this file instead of writing them to the terminal.
+    #[arg(long, global = true, env = "RDESK_LOG_FILE")]
+    log_file: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -67,6 +70,7 @@ enum Cmd {
     /// Run the agent.
     Run {
         /// Display to share. Linux/X11: the X display name (default $DISPLAY, else :0).
+        /// Windows: always the primary monitor.
         #[arg(long, env = "DISPLAY")]
         display: Option<String>,
         #[arg(long, value_enum, default_value_t = Encoder::Auto)]
@@ -78,6 +82,9 @@ enum Cmd {
         /// Ignore browser requests to resize the screen.
         #[arg(long)]
         no_resize: bool,
+        /// Windows: close the console window (for the logon task; use with --log-file).
+        #[arg(long)]
+        no_console: bool,
     },
 }
 
@@ -103,10 +110,18 @@ pub enum Ctl {
 }
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,arboard=warn".into()))
-        .init();
     let cli = Cli::parse();
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,arboard=warn".into());
+    match &cli.log_file {
+        Some(path) => {
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir)?;
+            }
+            let file = std::fs::OpenOptions::new().create(true).append(true).open(path).with_context(|| format!("open log file {}", path.display()))?;
+            tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(Mutex::new(file)).init();
+        }
+        None => tracing_subscriber::fmt().with_env_filter(filter).init(),
+    }
     let path = match cli.config {
         Some(p) => p,
         None => Config::path_for(&cli.profile)?,
@@ -133,7 +148,15 @@ fn main() -> Result<()> {
             cfg.save(&path)?;
             println!("New key saved; old links no longer work. Restart the agent, then use:\n\n  {}\n", cfg.connect_link());
         }
-        Cmd::Run { display, encoder, fps, bitrate_kbps, no_resize } => {
+        Cmd::Run { display, encoder, fps, bitrate_kbps, no_resize, no_console } => {
+            #[cfg(windows)]
+            if no_console {
+                // SAFETY: detaching from our console has no preconditions; the
+                // window closes if no other process uses it.
+                unsafe { windows_sys::Win32::System::Console::FreeConsole() };
+            }
+            #[cfg(not(windows))]
+            let _ = no_console;
             let cfg = Config::load(&path)?;
             let opts = MediaOpts {
                 desktop: platform::open(display)?,

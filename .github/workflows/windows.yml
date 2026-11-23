@@ -1,0 +1,57 @@
+# Builds and tests the agent on Windows and packages it
+# (dist/rdesk-agent-windows-x86_64.zip, uploaded as a workflow artifact).
+# The production service URL comes from the repository variable
+# RDESK_PROD_SIGNAL_URL (Settings > Secrets and variables > Actions > Variables),
+# so it never sits in the repository.
+name: windows
+
+on:
+  push:
+    branches: [main]
+    paths: ['agent/**', 'packaging/windows/**', 'deploy/windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+
+jobs:
+  agent:
+    runs-on: windows-latest
+    env:
+      GST_VERSION: '1.24.12'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GStreamer (MSVC runtime + development)
+        shell: pwsh
+        run: |
+          $base = "https://gstreamer.freedesktop.org/data/pkg/windows/$env:GST_VERSION/msvc"
+          foreach ($m in "gstreamer-1.0-msvc-x86_64-$env:GST_VERSION.msi", "gstreamer-1.0-devel-msvc-x86_64-$env:GST_VERSION.msi") {
+            Invoke-WebRequest "$base/$m" -OutFile $m
+            $p = Start-Process msiexec -ArgumentList "/i", $m, "/qn", "ADDLOCAL=ALL" -Wait -PassThru
+            if ($p.ExitCode) { throw "$m failed: $($p.ExitCode)" }
+          }
+          $root = 'C:\gstreamer\1.0\msvc_x86_64'
+          if (-not (Test-Path "$root\bin\gstreamer-1.0-0.dll")) { throw "GStreamer not where expected" }
+          "GSTREAMER_1_0_ROOT_MSVC_X86_64=$root\" >> $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$root\lib\pkgconfig" >> $env:GITHUB_ENV
+          "$root\bin" >> $env:GITHUB_PATH
+
+      - name: Install pkg-config
+        run: choco install pkgconfiglite -y --no-progress
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agent
+
+      - name: Test
+        working-directory: agent
+        run: cargo test
+
+      - name: Package
+        shell: pwsh
+        env:
+          RDESK_PROD_SIGNAL_URL: ${{ vars.RDESK_PROD_SIGNAL_URL }}
+        run: packaging/windows/build-package.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rdesk-agent-windows-x86_64
+          path: dist/rdesk-agent-windows-x86_64.zip

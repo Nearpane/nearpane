@@ -276,11 +276,31 @@ fn file_name(p: &Path) -> String {
 }
 
 /// A browser-supplied name reduced to a plain file name: no directories, no
-/// "." / "..", no control characters, at most 200 bytes.
+/// "." / "..", no control characters, at most 200 bytes; on Windows also none
+/// of the characters it forbids (a ':' would write an NTFS alternate data
+/// stream) and no device names like `CON` or `nul.txt`.
 fn safe_name(name: &str) -> String {
+    safe_name_for(name, cfg!(windows))
+}
+
+fn safe_name_for(name: &str, windows: bool) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let mut s: String = base.chars().filter(|c| !c.is_control()).collect();
+    let mut s: String = base
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if windows && matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') { '_' } else { c })
+        .collect();
     s = s.trim().to_string();
+    if windows {
+        // Windows drops trailing dots and spaces, so "a.txt." would become "a.txt".
+        s = s.trim_end_matches(['.', ' ']).to_string();
+        let stem = s.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+        let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+        if device {
+            s.insert(0, '_');
+        }
+    }
     while s.len() > 200 {
         s.pop();
     }
@@ -352,6 +372,20 @@ mod tests {
         assert_eq!(safe_name("a\nb\0c"), "abc");
         assert_eq!(safe_name(".bashrc"), ".bashrc");
         assert!(safe_name(&"é".repeat(300)).len() <= 200);
+    }
+
+    #[test]
+    fn names_are_made_safe_for_windows() {
+        let w = |n| safe_name_for(n, true);
+        assert_eq!(w("a:b.txt"), "a_b.txt");
+        assert_eq!(w("what?<>|*\"x\".md"), "what______x_.md");
+        assert_eq!(w("CON"), "_CON");
+        assert_eq!(w("nul.txt"), "_nul.txt");
+        assert_eq!(w("com1.log"), "_com1.log");
+        assert_eq!(w("console.txt"), "console.txt");
+        assert_eq!(w("a.txt. "), "a.txt");
+        assert_eq!(w("..."), "file");
+        assert_eq!(safe_name_for("a:b", false), "a:b");
     }
 
     #[test]

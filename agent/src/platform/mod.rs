@@ -3,13 +3,13 @@
 //! backend while everything else is shared: signaling, auth, WebRTC, rate
 //! control, clipboard sync and file transfer.
 //!
-//! | Need            | Linux / X11 (`x11`) | Windows (planned)          | macOS (planned)               |
+//! | Need            | Linux / X11 (`x11`) | Windows (`windows`)        | macOS (planned)               |
 //! |-----------------|---------------------|----------------------------|-------------------------------|
 //! | capture         | `ximagesrc`         | `d3d11screencapturesrc`    | ScreenCaptureKit -> `appsrc`  |
 //! | input           | XTEST               | `SendInput`                | `CGEventPost`                 |
-//! | cursor shape    | XFixes              | `GetCursorInfo`            | `NSCursor`                    |
-//! | resize          | xrandr              | `ChangeDisplaySettings`    | `CGDisplay` modes             |
-//! | clipboard watch | XFixes owner events | `AddClipboardFormatListener` | `NSPasteboard` change count |
+//! | cursor shape    | XFixes              | `GetCursorInfo` (polled)   | `NSCursor`                    |
+//! | resize          | xrandr              | `ChangeDisplaySettingsEx` (driver's modes) | `CGDisplay` modes |
+//! | clipboard watch | XFixes owner events | clipboard sequence number  | `NSPasteboard` change count   |
 //! | files on clipboard | own X selection owner | `CF_HDROP` (arboard)  | `NSPasteboard` (arboard)      |
 //!
 //! Clipboard *contents* (text, images, file lists) go through arboard on every
@@ -24,6 +24,14 @@ use std::sync::Arc;
 use crate::input::InputEvent;
 
 pub mod dirs;
+#[cfg(windows)]
+mod windows;
+// The Windows backend's platform-independent parts, built everywhere so
+// their tests run on any OS.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "windows/pure.rs"]
+mod windows_pure;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -77,6 +85,7 @@ pub trait Desktop: Send + Sync {
 /// single-file bundle, the launcher pointed the library and plugin paths at
 /// the bundled runtime; system programs get the environment they'd normally
 /// have, so they load their own libraries.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn system_command(program: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
     if std::env::var_os("RDESK_RUNTIME_DIR").is_some() {
@@ -110,9 +119,13 @@ pub fn open(display: Option<String>) -> Result<Arc<dyn Desktop>> {
         // Wayland (PipeWire capture + libei input) would be picked here.
         Ok(Arc::new(x11::X11Desktop::open(display)?))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        Ok(Arc::new(windows::WindowsDesktop::open(display)?))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = display;
-        anyhow::bail!("{} isn't supported yet (Linux/X11 only for now)", std::env::consts::OS)
+        anyhow::bail!("{} isn't supported yet (Linux/X11 and Windows for now)", std::env::consts::OS)
     }
 }

@@ -1,0 +1,120 @@
+//! Windows desktops: Desktop Duplication capture (`d3d11screencapturesrc`),
+//! `SendInput`, cursor shapes from `GetCursorInfo`, display modes via
+//! `ChangeDisplaySettingsEx`, clipboard change counter.
+//!
+//! The agent must run inside the signed-in user's session (a logon task, see
+//! deploy/windows), not as a service: services live in session 0, which has no
+//! desktop to capture. The primary monitor is shared. Not covered yet: the
+//! secure desktop (UAC prompts, lock screen, Ctrl+Alt+Del), which needs a
+//! SYSTEM service that starts the agent in the active session.
+
+use anyhow::{Context, Result};
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use super::{CursorImage, Desktop};
+use crate::input::InputEvent;
+
+mod cursor;
+mod display;
+mod input;
+pub(super) use super::windows_pure as pure;
+
+pub struct WindowsDesktop;
+
+impl WindowsDesktop {
+    pub fn open(display: Option<String>) -> Result<Self> {
+        if let Some(d) = display.filter(|d| !d.is_empty()) {
+            tracing::warn!("--display {d:?} is ignored on Windows; sharing the primary monitor");
+        }
+        // Physical pixels everywhere (screen size, cursor bitmaps), matching
+        // what Desktop Duplication captures, whatever the scaling setting.
+        // SAFETY: plain call; failing (older Windows, already set) is harmless.
+        unsafe {
+            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            )
+        };
+        use_bundled_gstreamer();
+        Ok(Self)
+    }
+}
+
+/// The Windows package ships GStreamer next to the agent: its DLLs beside
+/// rdesk-agent.exe and the plugins in `lib\gstreamer-1.0`. Point GStreamer
+/// there (and only there), so an installed GStreamer is never mixed in.
+/// Must run before `gst::init`.
+fn use_bundled_gstreamer() {
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) else { return };
+    let plugins = dir.join("lib").join("gstreamer-1.0");
+    if !plugins.is_dir() {
+        return; // development build using an installed GStreamer
+    }
+    std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", &plugins);
+    std::env::remove_var("GST_PLUGIN_PATH_1_0");
+    std::env::remove_var("GST_PLUGIN_PATH");
+    // Scan plugins in-process: no gst-plugin-scanner.exe to ship.
+    std::env::set_var("GST_REGISTRY_FORK", "no");
+    if let Ok(cache) = super::dirs::cache() {
+        let cache = cache.join("rdesk");
+        let _ = std::fs::create_dir_all(&cache);
+        std::env::set_var("GST_REGISTRY_1_0", cache.join("gst-registry.bin"));
+    }
+    // Plugins load their own dependencies (in our folder) through PATH.
+    let mut path = std::ffi::OsString::from(&dir);
+    if let Some(old) = std::env::var_os("PATH") {
+        path.push(";");
+        path.push(old);
+    }
+    std::env::set_var("PATH", path);
+}
+
+impl Desktop for WindowsDesktop {
+    fn describe(&self) -> String {
+        "Windows primary monitor".into()
+    }
+
+    fn capture_source(&self) -> String {
+        // Frames stay on the GPU until d3d11download; the pointer is drawn by
+        // the browser (see cursor.rs), not into the video.
+        "d3d11screencapturesrc name=src show-cursor=false ! d3d11download".into()
+    }
+
+    fn screen_size(&self) -> Result<(u32, u32)> {
+        display::current_size()
+    }
+
+    fn resize(&self, w: u32, h: u32) -> Result<(u32, u32)> {
+        display::resize(w, h)
+    }
+
+    fn spawn_input(&self) -> Result<Sender<InputEvent>> {
+        input::spawn()
+    }
+
+    fn watch_cursor(&self, on_change: &mut dyn FnMut(CursorImage)) -> Result<()> {
+        cursor::watch(on_change)
+    }
+
+    fn watch_clipboard(&self, on_change: &mut dyn FnMut()) -> Result<()> {
+        // The sequence number goes up on every clipboard change. Polling it is
+        // cheaper and simpler than a hidden window for WM_CLIPBOARDUPDATE.
+        use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+        // SAFETY: no arguments, no preconditions.
+        let mut last = unsafe { GetClipboardSequenceNumber() };
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            let now = unsafe { GetClipboardSequenceNumber() };
+            if now != last {
+                last = now;
+                on_change();
+            }
+        }
+    }
+
+    fn set_clipboard_files(&self, paths: &[PathBuf]) -> Result<()> {
+        // CF_HDROP, which Explorer pastes as a copy.
+        arboard::Clipboard::new()?.set().file_list(paths).context("put files on the clipboard")
+    }
+}

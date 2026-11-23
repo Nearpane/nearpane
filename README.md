@@ -153,6 +153,31 @@ sudo deploy/agent/install.sh --user alice --binary agent/target/release/rdesk-ag
 `--desktop` installs a headless Xorg (dummy driver, resizable) + XFCE. Leave it
 off to share an existing X session. The agent runs with the `prod` profile.
 
+## Windows agent
+
+Built on Windows (or by `.github/workflows/windows.yml`, which uploads the zip
+as a workflow artifact and takes the service URL from the repository variable
+`RDESK_PROD_SIGNAL_URL`):
+
+```powershell
+$env:RDESK_PROD_SIGNAL_URL = "wss://rdesk.example.com"
+packaging\windows\build-package.ps1
+# -> dist\rdesk-agent-windows-x86_64.zip: rdesk-agent.exe, GStreamer DLLs + plugins, install.ps1
+```
+
+Needs Rust (MSVC), the GStreamer 1.22+ MSVC x86_64 runtime and devel installers
+(complete), and pkg-config. On the Windows machine, unzip and run (as
+Administrator, so the agent can also control elevated windows):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1      # -Uninstall to remove
+```
+
+It installs to `%LOCALAPPDATA%\Programs\rdesk`, creates the device id and key,
+registers a logon task that runs the agent in the user's session, and prints the
+link. Logs: `%LOCALAPPDATA%\rdesk\agent.log`. For unattended machines, enable
+automatic sign-in for that user. Windows 10 1703+ / Server 2019+.
+
 ## Measuring latency
 
 1. `sudo bench/netem.sh on eth0 75ms 1%` on both ends (≈150 ms RTT, 2% loss).
@@ -201,12 +226,22 @@ and jitter-buffer delay.
 - **Platforms**: the OS-specific parts (capture, input, cursor, resize,
   clipboard change events, files on the clipboard, config/cache folders) sit
   behind `platform::Desktop` in `agent/src/platform/`; everything else is
-  shared. Only the Linux/X11 backend exists. Windows (d3d11screencapturesrc,
-  SendInput) and macOS (ScreenCaptureKit via appsrc, CGEvent) are planned; the
-  agent already type-checks for both (`PKG_CONFIG_ALLOW_CROSS=1 cargo check
-  --target x86_64-pc-windows-gnu` / `aarch64-apple-darwin`) and says
-  "not supported yet" at startup there. Wayland (PipeWire + libei) would be a
-  second Linux backend.
+  shared. Backends: Linux/X11 and Windows. macOS (ScreenCaptureKit via
+  appsrc, CGEvent) is planned; the agent type-checks for it
+  (`PKG_CONFIG_ALLOW_CROSS=1 cargo check --target aarch64-apple-darwin`) and
+  says "not supported yet" at startup there. Wayland (PipeWire + libei) would
+  be a second Linux backend.
+- **Windows** (`agent/src/platform/windows/`): Desktop Duplication capture of
+  the primary monitor (`d3d11screencapturesrc`), `SendInput` with scan codes,
+  cursor shapes polled from `GetCursorInfo` (monochrome "invert" pixels, e.g. the
+  I-beam, drawn black with a white outline), clipboard changes from the
+  sequence number, files on the clipboard as `CF_HDROP` (arboard). Resizing picks
+  the largest display mode the driver offers that fits the browser window (VMs
+  offer many, physical monitors few); it isn't saved, so signing out restores
+  the configured resolution. Not covered yet: the secure desktop (UAC prompts,
+  lock screen, Ctrl+Alt+Del), which needs a SYSTEM service launching the agent
+  into the active session; multiple monitors. Type-checked and unit-tested on
+  Linux only so far; the Windows build and package come from CI.
 - X errors inside GStreamer's Xlib-based capture are logged instead of
   exiting the agent (Xlib's default), so a hiccup while capture restarts on a
   resize can't end every session.
