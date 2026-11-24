@@ -24,6 +24,18 @@ pub fn config() -> Result<PathBuf> {
     env_dir("XDG_CONFIG_HOME").or_else(|_| Ok(home()?.join(".config")))
 }
 
+/// Base for per-user data that isn't settings (the agent adds `rdesk/`):
+/// staged updates on Linux.
+pub fn data() -> Result<PathBuf> {
+    if cfg!(windows) {
+        return env_dir("LOCALAPPDATA");
+    }
+    if cfg!(target_os = "macos") {
+        return Ok(home()?.join("Library/Application Support"));
+    }
+    env_dir("XDG_DATA_HOME").or_else(|_| Ok(home()?.join(".local/share")))
+}
+
 /// Base for disposable files (the agent adds `rdesk/`). For the Windows
 /// service's SYSTEM agent: the signed-in user's, so files pasted to the remote
 /// clipboard are ones Explorer (running as that user) can read.

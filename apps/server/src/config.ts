@@ -20,6 +20,8 @@ export interface Config {
   signup: 'open' | 'closed';
   /** Device ownership file from before the database, imported once. */
   stateFile: string;
+  /** Agent release files served at /updates/ ("" = none). */
+  updatesDir: string;
 }
 
 export const CONFIG = Symbol('CONFIG');
@@ -39,5 +41,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databaseUrl: env.DATABASE_URL ?? '',
     signup: env.SIGNUP === 'closed' ? 'closed' : 'open',
     stateFile: env.STATE_FILE ?? '',
+    updatesDir: env.UPDATES_DIR ?? '/opt/rdesk/updates',
   };
 }

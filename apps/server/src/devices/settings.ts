@@ -10,6 +10,8 @@ export const SETTINGS: Record<string, (v: unknown) => boolean> = {
   allowResize: (v) => typeof v === 'boolean',
   clipboard: (v) => typeof v === 'boolean',
   fileTransfer: (v) => typeof v === 'boolean',
+  /** Install updates on its own (default on); "Update now" works either way. */
+  autoUpdate: (v) => typeof v === 'boolean',
 };
 
 export type Settings = Record<string, number | boolean>;

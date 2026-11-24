@@ -1,0 +1,6 @@
+# Release signing keys (raw Ed25519 public keys, base64url), one per line.
+# Agents install only updates whose manifest is signed by one of these
+# (src/update.rs). CI signs with the private key in the RDESK_UPDATE_KEY secret;
+# make a pair with `rdesk-agent release-keygen --out <file>`. To rotate, add the
+# new key, ship a build, then switch the secret and drop the old key later.
+nt-AKsO9wuAmEe33GQuRT0xTnrFOJJ_fA0BWRb-Joy4

@@ -13,6 +13,7 @@ import { AgentHub } from './signaling/agent-hub.js';
 import { PassService } from './signaling/passes.js';
 import { DeviceRegistry } from './signaling/registry.js';
 import { SignalingService } from './signaling/signaling.service.js';
+import { UpdatesService } from './updates/updates.service.js';
 import { WorkspacesController } from './workspaces/workspaces.controller.js';
 import { WorkspacesService } from './workspaces/workspaces.service.js';
 
@@ -32,7 +33,7 @@ export class AppModule {
     // The React app (apps/web/dist); unknown paths get index.html so its
     // router handles /login, /c/<device> and the dashboard.
     const web = existsSync(join(cfg.webRoot, 'index.html'))
-      ? [ServeStaticModule.forRoot({ rootPath: cfg.webRoot, exclude: ['/api/{*rest}', '/healthz', '/ws/{*rest}'] })]
+      ? [ServeStaticModule.forRoot({ rootPath: cfg.webRoot, exclude: ['/api/{*rest}', '/healthz', '/ws/{*rest}', '/updates/{*rest}'] })]
       : [];
     return {
       module: AppModule,
@@ -49,6 +50,7 @@ export class AppModule {
         WorkspacesService,
         DevicesService,
         SignalingService,
+        UpdatesService,
       ],
     };
   }

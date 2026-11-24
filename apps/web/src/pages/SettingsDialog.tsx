@@ -1,11 +1,12 @@
 import { type FormEvent, useEffect, useState } from 'react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { api, canManage, type Device, type Settings, type Workspace } from '@/lib/api';
+import { api, canManage, type Device, type Settings, type Workspace, versionText } from '@/lib/api';
 
 const NUMBERS = [
   { key: 'fps', label: 'Frame rate', min: 5, max: 60, step: 1, placeholder: '30' },
@@ -18,6 +19,7 @@ const FLAGS = [
   { key: 'allowResize', label: 'Let the browser resize the remote screen' },
   { key: 'clipboard', label: 'Clipboard sync' },
   { key: 'fileTransfer', label: 'File transfer' },
+  { key: 'autoUpdate', label: 'Install updates automatically' },
 ] as const;
 
 type NumKey = (typeof NUMBERS)[number]['key'];
@@ -37,7 +39,7 @@ export default function SettingsDialog({
 }) {
   const [name, setName] = useState('');
   const [nums, setNums] = useState<Record<NumKey, string>>({ fps: '', bitrateKbps: '', fastFps: '', fastBitrateKbps: '' });
-  const [flags, setFlags] = useState<Record<FlagKey, boolean>>({ allowResize: true, clipboard: true, fileTransfer: true });
+  const [flags, setFlags] = useState<Record<FlagKey, boolean>>({ allowResize: true, clipboard: true, fileTransfer: true, autoUpdate: true });
   const [error, setError] = useState('');
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [target, setTarget] = useState('');
@@ -52,7 +54,12 @@ export default function SettingsDialog({
       fastFps: s.fastFps?.toString() ?? '',
       fastBitrateKbps: s.fastBitrateKbps?.toString() ?? '',
     });
-    setFlags({ allowResize: s.allowResize ?? true, clipboard: s.clipboard ?? true, fileTransfer: s.fileTransfer ?? true });
+    setFlags({
+      allowResize: s.allowResize ?? true,
+      clipboard: s.clipboard ?? true,
+      fileTransfer: s.fileTransfer ?? true,
+      autoUpdate: s.autoUpdate ?? true,
+    });
     setError('');
     setConfirmRemove(false);
     setTarget(device.workspace.id);
@@ -76,6 +83,15 @@ export default function SettingsDialog({
       onSaved();
     } catch (err) {
       setError((err as Error).message);
+    }
+  }
+
+  async function updateNow() {
+    try {
+      await api('POST', `/api/devices/${device!.id}/update`, {});
+      toast.success('Asked the desktop to update', { description: 'It downloads the new version and switches once nobody is connected.' });
+    } catch (err) {
+      toast.error((err as Error).message);
     }
   }
 
@@ -166,6 +182,28 @@ export default function SettingsDialog({
               </div>
             ))}
             <p className="text-xs text-muted-foreground">These apply right away.</p>
+          </fieldset>
+
+          <fieldset className="grid gap-2 rounded-lg border p-3">
+            <legend className="px-1 text-xs text-muted-foreground">Version</legend>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span>
+                {versionText(device.info) ?? 'Unknown'}
+                {device.info.build === 0 && <span className="text-muted-foreground"> (local build, doesn't update)</span>}
+              </span>
+              {manage && device.update.available && (
+                <Button type="button" size="sm" variant="outline" disabled={!device.online} onClick={updateNow}>
+                  Update to {versionText(device.update.latest!)}
+                </Button>
+              )}
+            </div>
+            {device.info.update?.ready && (
+              <p className="text-xs text-muted-foreground">Version {device.info.update.ready} is downloaded; it switches once nobody is connected.</p>
+            )}
+            {device.info.update?.error && <p className="text-xs text-destructive">Last update check: {device.info.update.error}</p>}
+            {!device.update.available && !device.info.update?.ready && device.update.latest && (
+              <p className="text-xs text-muted-foreground">Up to date.</p>
+            )}
           </fieldset>
           </fieldset>
 

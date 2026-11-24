@@ -16,8 +16,9 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
 # The agent writes only to ~/.config/rdesk (settings), ~/.cache/rdesk (the
-# single-file build's unpacked runtime, pasted files) and ~/Downloads
-# (uploads). install.sh allows exactly those in a per-user drop-in
+# single-file build's unpacked runtime, pasted files), ~/.local/share/rdesk
+# (updates it downloaded; it exits with 13 to switch to one, and Restart=
+# brings it back) and ~/Downloads (uploads). install.sh allows exactly those in a per-user drop-in
 # (rdesk-agent@<user>.service.d/paths.conf): %h here would be root's home,
 # since it means the service manager's user, not User=.
 

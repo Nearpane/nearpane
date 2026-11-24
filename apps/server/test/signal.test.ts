@@ -24,6 +24,15 @@ const DEVICE = 'testdevice0001';
 const KEY = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
 const SECRET = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
 
+// Release files as CI publishes them (updates/updates.service.ts).
+const UPDATES = mkdtempSync(join(tmpdir(), 'rdesk-updates-'));
+writeFileSync(
+  join(UPDATES, 'linux-x86_64.json'),
+  JSON.stringify({ platform: 'linux-x86_64', version: '0.2.0', build: 1_800_000_000, commit: 'abc1234', file: 'rdesk-agent-linux-x86_64', size: 3, sha256: '0'.repeat(64) }),
+);
+writeFileSync(join(UPDATES, 'linux-x86_64.json.sig'), 'c2ln');
+writeFileSync(join(UPDATES, 'rdesk-agent-linux-x86_64'), 'new');
+
 const cfg: Config = {
   ...loadConfig({}),
   databaseUrl: TEST_DB,
@@ -32,6 +41,7 @@ const cfg: Config = {
   turnUrls: ['turn:turn.example.org:3478'],
   turnSecret: 'shh',
   turnTtl: 600,
+  updatesDir: UPDATES,
 };
 
 let app: INestApplication;
@@ -52,6 +62,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app.close();
+  rmSync(UPDATES, { recursive: true, force: true });
 });
 
 /** Collects JSON messages and lets a test await the next one of a given type. */
@@ -484,4 +495,52 @@ test('teams: desktops move between workspaces you administer', async () => {
   assert.equal(moved.body.device.workspace.name, 'Movers');
   assert.equal((await api('GET', `/api/devices?workspace=${team.id}`, null, alice)).body.devices.length, 1);
   agent.ws.close();
+});
+
+test('updates: release files are served, behind desktops are flagged, admins can ask for an update', async () => {
+  const manifest = await fetch(`${http}/updates/linux-x86_64.json`);
+  assert.equal(manifest.status, 200);
+  assert.equal(manifest.headers.get('cache-control'), 'no-cache');
+  assert.equal(((await manifest.json()) as { build: number }).build, 1_800_000_000);
+  assert.equal(await (await fetch(`${http}/updates/rdesk-agent-linux-x86_64`)).text(), 'new');
+  assert.equal((await fetch(`${http}/updates/missing.json`)).status, 404, 'no index.html fallback');
+  assert.equal((await fetch(`${http}/updates/../package.json`)).status, 404);
+
+  const alice = await signup('updates@example.com');
+  const bob = await signup('updatesmember@example.com');
+  const team = (await api('POST', '/api/workspaces', { name: 'Updaters' }, alice)).body.workspace;
+  const { token } = (await api('POST', '/api/enroll-tokens', { workspaceId: team.id }, alice)).body;
+  const agent = await onlineAgent('updatedevice01', 'account');
+  agent.send({ type: 'enroll', token });
+  await agent.next('enrolled');
+  agent.send({
+    type: 'status',
+    info: { hostname: 'u', os: 'linux', access: 'account', version: '0.1.0', build: 1_700_000_000, commit: 'old1234', platform: 'linux-x86_64', update: { error: 'x'.repeat(500), junk: 1 } },
+  });
+  await new Promise((r) => setTimeout(r, 100));
+  const [d] = (await api('GET', `/api/devices?workspace=${team.id}`, null, alice)).body.devices;
+  assert.deepEqual(d.update, { latest: { version: '0.2.0', build: 1_800_000_000, commit: 'abc1234' }, available: true });
+  assert.equal(d.info.build, 1_700_000_000);
+  assert.equal(d.info.update.error.length, 200);
+  assert.equal(d.info.update.junk, undefined);
+
+  // Members can't; admins can; the agent gets the request.
+  const invite = (await api('POST', `/api/workspaces/${team.id}/invites`, { email: 'updatesmember@example.com', role: 'member' }, alice)).body;
+  assert.equal((await api('POST', `/api/invites/${invite.token}/accept`, {}, bob)).status, 200);
+  assert.equal((await api('POST', '/api/devices/updatedevice01/update', {}, bob)).status, 403);
+  assert.equal((await api('POST', '/api/devices/updatedevice01/update', {}, alice)).status, 202);
+  await agent.next('update');
+
+  // The setting goes through like the others.
+  const p = await api('PATCH', '/api/devices/updatedevice01', { settings: { autoUpdate: false } }, alice);
+  assert.deepEqual(p.body.device.settings, { autoUpdate: false });
+
+  agent.send({ type: 'status', info: { platform: 'linux-x86_64', build: 1_800_000_000, access: 'account' } });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal((await api('GET', `/api/devices?workspace=${team.id}`, null, alice)).body.devices[0].update.available, false);
+
+  agent.ws.close();
+  await agent.closed;
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await api('POST', '/api/devices/updatedevice01/update', {}, alice)).status, 409, 'offline');
 });

@@ -100,13 +100,16 @@ install -m 0644 "$HERE/systemd/rdesk-agent@.service" /etc/systemd/system/
 HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
 # The service may write only these (see rdesk-agent@.service).
 WRITABLE=()
-for d in .config/rdesk .cache/rdesk Downloads; do
+for d in .config/rdesk .cache/rdesk .local/share/rdesk Downloads; do
   sudo -u "$USER_NAME" mkdir -p "$HOME_DIR/$d"
   WRITABLE+=("$HOME_DIR/$d")
 done
 DROPIN="/etc/systemd/system/rdesk-agent@$USER_NAME.service.d"
 install -d "$DROPIN"
 printf '[Service]\nReadWritePaths=%s\n' "${WRITABLE[*]}" >"$DROPIN/paths.conf"
+# Updates the agent staged itself (src/update.rs): the build installed now
+# replaces them, and the agent fetches newer ones again.
+rm -rf "$HOME_DIR/.local/share/rdesk/updates"
 # Installs always use the "prod" profile, never a developer's "dev" config.
 AGENT=(sudo -u "$USER_NAME" HOME="$HOME_DIR" /usr/local/bin/rdesk-agent --profile prod)
 CA_ARG=()

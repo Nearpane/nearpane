@@ -20,19 +20,26 @@ pub fn parse_pem(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
     Ok(certs)
 }
 
-/// Connector trusting the public CAs plus `extra_ca` (PEM); None = the
-/// default connector (public CAs only).
-pub fn connector(extra_ca: Option<&str>) -> Result<Option<tokio_tungstenite::Connector>> {
-    let Some(pem) = extra_ca else { return Ok(None) };
+/// TLS settings trusting the public CAs plus `extra_ca` (PEM).
+pub fn client_config(extra_ca: Option<&str>) -> Result<Arc<rustls::ClientConfig>> {
     let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    for cert in parse_pem(pem)? {
-        roots.add(cert).context("use the CA certificate")?;
+    if let Some(pem) = extra_ca {
+        for cert in parse_pem(pem)? {
+            roots.add(cert).context("use the CA certificate")?;
+        }
     }
     let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    Ok(Some(tokio_tungstenite::Connector::Rustls(Arc::new(cfg))))
+    Ok(Arc::new(cfg))
+}
+
+/// Connector trusting the public CAs plus `extra_ca` (PEM); None = the
+/// default connector (public CAs only).
+pub fn connector(extra_ca: Option<&str>) -> Result<Option<tokio_tungstenite::Connector>> {
+    let Some(pem) = extra_ca else { return Ok(None) };
+    Ok(Some(tokio_tungstenite::Connector::Rustls(client_config(Some(pem))?)))
 }
 
 #[cfg(test)]

@@ -15,17 +15,25 @@
 # trust that CA: its root certificate is at http://<domain>/rdesk-ca.crt
 # (see README, "Server on a private network").
 #
+# --updates-from owner/repo: offer agents the builds published to that GitHub
+# repository's "nightly" release (rdesk-updates-sync.mjs, every 15 minutes).
+# For a private repository, set GITHUB_TOKEN (read access to its contents) when
+# running this, or later in /etc/rdesk/updates.env. Agents accept only builds
+# signed with a release key compiled into them.
+#
 # This is the operator's server. It must not be a developer machine: nothing
 # here reads or writes a developer's ~/.config/rdesk.
 set -euo pipefail
 
 DOMAIN=""
 LAN=""
+UPDATES_REPO=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --domain) DOMAIN="$2"; shift 2 ;;
     --lan) LAN=1; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --updates-from) UPDATES_REPO="$2"; shift 2 ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -182,6 +190,26 @@ chmod 0640 /etc/turnserver.conf; chgrp turnserver /etc/turnserver.conf 2>/dev/nu
 sed -i 's/^#\?TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn 2>/dev/null || true
 systemctl enable --now coturn >/dev/null
 systemctl restart coturn
+
+echo "==> Agent updates (/opt/rdesk/updates)"
+install -d -m 0755 -o rdesk -g rdesk /opt/rdesk/updates
+install -m 0755 "$HERE/rdesk-updates-sync.mjs" /usr/local/sbin/rdesk-updates-sync.mjs
+install -m 0644 "$HERE/rdesk-updates-sync.service" "$HERE/rdesk-updates-sync.timer" /etc/systemd/system/
+UPDATES_ENV=/etc/rdesk/updates.env
+if [[ -n "$UPDATES_REPO" ]]; then
+  [[ "$UPDATES_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "--updates-from: expected owner/repo" >&2; exit 2; }
+  # Keep a token set earlier unless a new one is given.
+  OLD_TOKEN="$(sed -n 's/^GITHUB_TOKEN=//p' "$UPDATES_ENV" 2>/dev/null || true)"
+  umask 077
+  printf 'UPDATES_REPO=%s\nUPDATES_TAG=nightly\nUPDATES_DIR=/opt/rdesk/updates\nGITHUB_TOKEN=%s\n' "$UPDATES_REPO" "${GITHUB_TOKEN:-$OLD_TOKEN}" >"$UPDATES_ENV"
+  umask 022
+  chgrp rdesk "$UPDATES_ENV" && chmod 0640 "$UPDATES_ENV"
+fi
+systemctl daemon-reload
+if [[ -f "$UPDATES_ENV" ]]; then
+  systemctl enable --now rdesk-updates-sync.timer >/dev/null
+  systemctl start rdesk-updates-sync.service || echo "warning: fetching agent updates failed (journalctl -u rdesk-updates-sync)" >&2
+fi
 
 echo "==> rdesk service"
 install -m 0644 "$HERE/rdesk-signal.service" /etc/systemd/system/

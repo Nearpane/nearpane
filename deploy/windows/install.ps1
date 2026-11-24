@@ -18,6 +18,9 @@ What it does:
     reachable, and Ctrl+Alt+Del works (the SoftwareSASGeneration policy)
   - prints the connect link
 
+Updates: the agent fetches signed updates from its server and keeps them in
+%ProgramData%\rdesk\updates; the service then runs the newest from there.
+
 Logs: %ProgramData%\rdesk\agent.log and service.log
 #>
 #Requires -RunAsAdministrator
@@ -63,6 +66,9 @@ if (-not (Test-Path (Join-Path $PSScriptRoot 'rdesk-agent.exe'))) {
     throw "Run this from the unzipped rdesk-agent package (rdesk-agent.exe not found next to it)"
 }
 Stop-Agent
+# Updates the agent staged itself: the package installed now replaces them
+# (and the service starts from Program Files again, below).
+Remove-Item -Recurse -Force (Join-Path $Data 'updates') -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Dest | Out-Null
 if ((Resolve-Path $PSScriptRoot).Path -ne (Resolve-Path $Dest).Path) {
     Copy-Item -Recurse -Force (Join-Path $PSScriptRoot '*') $Dest

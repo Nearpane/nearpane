@@ -18,6 +18,7 @@ mod media;
 mod platform;
 mod rate;
 mod tls;
+mod update;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -25,6 +26,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -142,6 +144,24 @@ enum Cmd {
     /// Windows: the service entry point (started by the Service Control Manager).
     #[command(hide = true)]
     Service,
+    /// Release tooling: make a release signing key pair (the private key goes
+    /// to --out, the public key to stdout, for release-keys.txt).
+    #[command(hide = true)]
+    ReleaseKeygen {
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Release tooling: write <platform>.json and its .sig for a build of this
+    /// very binary, signed with the key in $RDESK_UPDATE_KEY.
+    #[command(hide = true)]
+    ReleaseManifest {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long, value_parser = ["linux-x86_64", "windows-x86_64"])]
+        platform: String,
+        #[arg(long)]
+        out_dir: PathBuf,
+    },
 }
 
 const DEFAULT_PROFILE: &str = if cfg!(debug_assertions) { "dev" } else { "prod" };
@@ -288,7 +308,35 @@ fn main() -> Result<()> {
             #[cfg(not(windows))]
             anyhow::bail!("`service` is the Windows service entry point; on Linux use `install`");
         }
+        Cmd::ReleaseKeygen { out } => {
+            if out.exists() {
+                anyhow::bail!("{} exists; not overwriting a key", out.display());
+            }
+            let (private, public) = update::keygen()?;
+            let mut f = std::fs::OpenOptions::new();
+            f.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut f, 0o600);
+            std::io::Write::write_all(&mut f.open(&out)?, format!("{private}\n").as_bytes())?;
+            println!("{public}");
+        }
+        Cmd::ReleaseManifest { file, platform, out_dir } => {
+            let key = std::env::var("RDESK_UPDATE_KEY").context("set RDESK_UPDATE_KEY to the release signing key")?;
+            let key = auth::unb64(key.trim()).context("RDESK_UPDATE_KEY isn't base64url")?;
+            let m = update::manifest_for(&file, &platform)?;
+            let body = serde_json::to_vec_pretty(&m)?;
+            let sig = update::sign(&body, &key)?;
+            // The key must be one this build trusts, or no agent would accept it.
+            update::verify_manifest(&body, &sig, &update::release_keys()).context("the key isn't in release-keys.txt")?;
+            std::fs::create_dir_all(&out_dir)?;
+            std::fs::write(out_dir.join(format!("{platform}.json")), &body)?;
+            std::fs::write(out_dir.join(format!("{platform}.json.sig")), &sig)?;
+            println!("{platform}: version {} build {} ({}), {} bytes", m.version, m.build, m.commit, m.size);
+        }
         Cmd::Run { display, encoder, fps, bitrate_kbps, fast_fps, fast_bitrate_kbps, no_resize, no_console, session_child } => {
+            // Linux: a newer build may be waiting in ~/.local/share/rdesk/updates.
+            #[cfg(unix)]
+            update::forward_to_staged();
             #[cfg(windows)]
             if session_child {
                 platform::windows::session::start_session_child();
@@ -372,7 +420,22 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts) -> Result<()> 
         })
     };
 
-    tracing::info!("device {}; signaling {}", cfg.device_id, cfg.signal_url);
+    tracing::info!(
+        "rdesk-agent {} (build {}, {}); device {}; signaling {}",
+        update::VERSION,
+        update::build(),
+        update::commit(),
+        cfg.device_id,
+        cfg.signal_url
+    );
+    let (upd_tx, mut upd_rx) = mpsc::unbounded_channel();
+    let mut upd = Updates::new();
+    spawn_updater(cfg.clone(), upd_tx, upd.now.clone(), upd.auto.clone());
+    // A staged build that has run this long isn't crash-looping (update.rs).
+    tokio::spawn(async {
+        tokio::time::sleep(update::GOOD_AFTER).await;
+        let _ = tokio::task::spawn_blocking(update::mark_good).await;
+    });
     let mut backoff = Duration::from_secs(1);
     let mut lockout = Lockout::default();
     // Settings from the dashboard override the command line while connected.
@@ -390,8 +453,9 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts) -> Result<()> 
             lockout: &mut lockout,
             cfg: &mut cfg,
             cfg_path: &cfg_path,
+            upd: &mut upd,
         };
-        let result = connection(&mut agent, ws_rx, ctl_rx).await;
+        let result = connection(&mut agent, ws_rx, ctl_rx, &mut upd_rx).await;
         current_opts = agent.opts.clone();
         match result {
             Ok(()) => tracing::warn!("signaling connection closed"),
@@ -410,6 +474,7 @@ async fn connection(
     agent: &mut Agent<'_>,
     mut ws_rx: mpsc::UnboundedReceiver<Value>,
     mut ctl_rx: mpsc::UnboundedReceiver<Ctl>,
+    upd_rx: &mut mpsc::UnboundedReceiver<Result<update::Outcome, String>>,
 ) -> Result<()> {
     let tls = tls::connector(agent.cfg.ca_cert.as_deref()).context("CA certificate in the config")?;
     let (ws, _) = tokio_tungstenite::connect_async_tls_with_config(agent.cfg.agent_ws_url(), None, false, tls)
@@ -433,10 +498,65 @@ async fn connection(
             },
             Some(v) = ws_rx.recv() => sink.send(Message::Text(v.to_string())).await?,
             Some(c) = ctl_rx.recv() => agent.handle_ctl(c),
+            Some(r) = upd_rx.recv() => agent.update_result(r),
             // Writing regularly also flushes queued pongs to the server's pings.
             _ = keepalive.tick() => sink.send(Message::Text(json!({ "type": "keepalive" }).to_string())).await?,
         }
     }
+}
+
+/// Update state that outlives signaling connections.
+struct Updates {
+    /// Check now (the dashboard's "Update now").
+    now: Arc<tokio::sync::Notify>,
+    /// Check periodically (the "autoUpdate" setting).
+    auto: Arc<AtomicBool>,
+    /// A newer version is staged, waiting for the viewer to leave.
+    ready: Option<String>,
+    /// Why the last check failed.
+    error: Option<String>,
+    /// Logged that a restart is needed (when nothing restarts us).
+    told: bool,
+}
+
+impl Updates {
+    fn new() -> Self {
+        Self { now: Arc::default(), auto: Arc::new(AtomicBool::new(true)), ready: None, error: None, told: false }
+    }
+}
+
+/// Checks for updates 2 minutes after start, then every 6-7 hours (if the
+/// setting allows), and whenever asked.
+fn spawn_updater(
+    cfg: Config,
+    tx: mpsc::UnboundedSender<Result<update::Outcome, String>>,
+    now: Arc<tokio::sync::Notify>,
+    auto: Arc<AtomicBool>,
+) {
+    tokio::spawn(async move {
+        let mut wait = Duration::from_secs(120);
+        loop {
+            let asked = tokio::select! {
+                _ = tokio::time::sleep(wait) => false,
+                _ = now.notified() => true,
+            };
+            if !asked {
+                wait = Duration::from_secs(6 * 3600 + rand::random::<u64>() % 3600);
+                if update::build() == 0 || !auto.load(Relaxed) {
+                    continue;
+                }
+            }
+            let cfg = cfg.clone();
+            let r = match tokio::task::spawn_blocking(move || update::check(&cfg)).await {
+                Ok(Ok(o)) => Ok(o),
+                Ok(Err(e)) => Err(format!("{e:#}")),
+                Err(e) => Err(e.to_string()),
+            };
+            if tx.send(r).is_err() {
+                return;
+            }
+        }
+    });
 }
 
 /// Brute-force guard: after 5 failed auths in 10 minutes, refuse for 5 minutes.
@@ -486,6 +606,7 @@ struct Agent<'a> {
     lockout: &'a mut Lockout,
     cfg: &'a mut Config,
     cfg_path: &'a std::path::Path,
+    upd: &'a mut Updates,
 }
 
 impl Agent<'_> {
@@ -506,6 +627,7 @@ impl Agent<'_> {
                 let _ = self.links.input.send(input::InputEvent::Reset);
                 tracing::info!("[{sid}] session ended");
                 self.send(json!({ "type": "status", "active": false }));
+                self.restart_if_ready();
             }
         }
     }
@@ -517,7 +639,15 @@ impl Agent<'_> {
             "hostname": hostname(),
             "os": std::env::consts::OS,
             "desktop": self.opts.desktop.describe(),
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": update::VERSION,
+            "build": update::build(),
+            "commit": update::commit(),
+            "platform": update::PLATFORM,
+            "update": match (&self.upd.ready, &self.upd.error) {
+                (Some(v), _) => json!({ "ready": v }),
+                (None, Some(e)) => json!({ "error": e }),
+                (None, None) => json!({}),
+            },
             "screen": screen,
             "access": self.cfg.access(),
         }}));
@@ -543,6 +673,7 @@ impl Agent<'_> {
         self.links.gates.resize.store(self.opts.allow_resize, Relaxed);
         self.links.gates.clipboard.store(flag("clipboard").unwrap_or(true), Relaxed);
         self.links.gates.files.store(flag("fileTransfer").unwrap_or(true), Relaxed);
+        self.upd.auto.store(flag("autoUpdate").unwrap_or(true), Relaxed);
         tracing::info!(
             "settings: {} fps / {} kbps ({} fps / {} kbps on a LAN), resize {}, clipboard {}, files {}",
             self.opts.fps,
@@ -553,6 +684,46 @@ impl Agent<'_> {
             self.links.gates.clipboard(),
             self.links.gates.files()
         );
+    }
+
+    fn update_result(&mut self, r: Result<update::Outcome, String>) {
+        match r {
+            Ok(update::Outcome::Current) => {
+                tracing::info!("up to date (version {}, build {})", update::VERSION, update::build());
+                self.upd.error = None;
+            }
+            Ok(update::Outcome::Ready { version, build }) => {
+                self.upd.error = None;
+                if self.upd.ready.is_none() {
+                    tracing::info!("version {version} (build {build}) is ready; switching once nobody is connected");
+                }
+                self.upd.ready = Some(version);
+            }
+            Err(e) => {
+                tracing::warn!("update check: {e}");
+                self.upd.error = Some(e.chars().take(200).collect());
+            }
+        }
+        self.report_status();
+        self.restart_if_ready();
+    }
+
+    /// Exit to switch to a staged build, if one is ready and nobody is viewing.
+    fn restart_if_ready(&mut self) {
+        let Some(version) = self.upd.ready.clone() else { return };
+        if self.sessions.values().any(|s| matches!(s.state, State::Active(_))) {
+            return;
+        }
+        if !update::supervised() {
+            if !self.upd.told {
+                tracing::info!("restart the agent to switch to version {version}");
+                self.upd.told = true;
+            }
+            return;
+        }
+        tracing::info!("restarting to switch to version {version}");
+        self.end_all();
+        std::process::exit(update::EXIT_FOR_UPDATE);
     }
 
     fn end_all(&mut self) {
@@ -603,6 +774,10 @@ impl Agent<'_> {
                 }
             }
             "settings" => self.apply_settings(v.get("settings").unwrap_or(&Value::Null)),
+            "update" => {
+                tracing::info!("update check requested from the dashboard");
+                self.upd.now.notify_one();
+            }
             "error" if s("code") == "enroll" => {
                 tracing::error!("enrollment failed: {}", s("message"));
                 self.cfg.enroll_token = None;

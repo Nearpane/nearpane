@@ -1,0 +1,17 @@
+# Fetch the latest agent release for agents to update from (rdesk-updates-sync.mjs).
+[Unit]
+Description=rdesk: fetch agent updates
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=rdesk
+Group=rdesk
+EnvironmentFile=/etc/rdesk/updates.env
+ExecStart=/usr/bin/node /usr/local/sbin/rdesk-updates-sync.mjs
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/rdesk/updates

@@ -3,6 +3,8 @@
 # The production service URL comes from the repository variable
 # RDESK_PROD_SIGNAL_URL (Settings > Secrets and variables > Actions > Variables),
 # so it never sits in the repository.
+# Updates: with the RDESK_UPDATE_KEY secret, also a signed windows-x86_64.json
+# manifest (see linux.yml).
 name: windows
 
 on:
@@ -21,6 +23,13 @@ jobs:
       GST_VERSION: '1.26.11'
     steps:
       - uses: actions/checkout@v4
+
+      # Build number = commit time, so later commits always count as newer.
+      - name: Build number
+        shell: bash
+        run: |
+          echo "RDESK_BUILD=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+          echo "RDESK_COMMIT=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
 
       - name: Install GStreamer (MSVC runtime + development)
         shell: pwsh
@@ -67,10 +76,21 @@ jobs:
           RDESK_PROD_SIGNAL_URL: ${{ vars.RDESK_PROD_SIGNAL_URL }}
         run: packaging/windows/build-package.ps1
 
+      - name: Sign the update manifest
+        shell: bash
+        env:
+          RDESK_UPDATE_KEY: ${{ secrets.RDESK_UPDATE_KEY }}
+        run: |
+          if [ -z "$RDESK_UPDATE_KEY" ]; then echo "No RDESK_UPDATE_KEY secret: no update manifest"; exit 0; fi
+          agent/target/release/rdesk-agent.exe release-manifest --platform windows-x86_64 --file dist/rdesk-agent-windows-x86_64.zip --out-dir dist
+
       - uses: actions/upload-artifact@v4
         with:
           name: rdesk-agent-windows-x86_64
-          path: dist/rdesk-agent-windows-x86_64.zip
+          path: |
+            dist/rdesk-agent-windows-x86_64.zip
+            dist/windows-x86_64.json
+            dist/windows-x86_64.json.sig
 
       # Latest main build at a fixed address: the "nightly" release.
       - name: Upload to the nightly release
@@ -88,3 +108,7 @@ jobs:
               gh release view nightly -R "$R" >/dev/null # the Linux workflow may have created it meanwhile
           fi
           gh release upload nightly dist/rdesk-agent-windows-x86_64.zip -R "$R" --clobber
+          # The manifest after the file it names.
+          if [ -f dist/windows-x86_64.json ]; then
+            gh release upload nightly dist/windows-x86_64.json.sig dist/windows-x86_64.json -R "$R" --clobber
+          fi

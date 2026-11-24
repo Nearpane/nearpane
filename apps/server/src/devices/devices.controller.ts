@@ -1,6 +1,7 @@
 //   GET    /api/devices           desktops in the user's workspaces (?workspace=<id> for one), with live status
 //   POST   /api/devices/:id/move  {workspaceId}  admin in both
 //   PATCH  /api/devices/:id       {name?, settings?, clear?: [setting names]}
+//   POST   /api/devices/:id/update  ask the agent to update now (admin+)
 //   DELETE /api/devices/:id       remove from the workspace (the agent goes back to link only)
 //   POST   /api/enroll-tokens     {workspaceId?} -> one-time token for `rdesk-agent install --token`
 
@@ -35,6 +36,13 @@ export class DevicesController {
   @Patch('devices/:id')
   async update(@CurrentUser() user: SessionUser, @Param('id') id: string, @Body() body: Record<string, unknown>) {
     return { device: await this.devices.update(user.id, checkId(id), body ?? {}) };
+  }
+
+  @Post('devices/:id/update')
+  @HttpCode(202)
+  async requestUpdate(@CurrentUser() user: SessionUser, @Param('id') id: string) {
+    await this.devices.requestUpdate(user.id, checkId(id));
+    return { ok: true };
   }
 
   @Delete('devices/:id')

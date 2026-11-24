@@ -30,6 +30,12 @@ export interface DeviceInfo {
   os?: string;
   desktop?: string;
   version?: string;
+  /** CI build number (commit time); 0 for a local build. */
+  build?: number;
+  commit?: string;
+  platform?: string;
+  /** A newer version waiting for the viewer to leave, or why the last check failed. */
+  update?: { ready?: string; error?: string };
   screen?: [number, number];
   access?: 'account' | 'link';
 }
@@ -42,7 +48,14 @@ export type Settings = Partial<{
   allowResize: boolean;
   clipboard: boolean;
   fileTransfer: boolean;
+  autoUpdate: boolean;
 }>;
+
+export interface Release {
+  version: string;
+  build: number;
+  commit: string;
+}
 
 export type Role = 'owner' | 'admin' | 'member';
 export const canManage = (role?: Role | null) => role === 'owner' || role === 'admin';
@@ -67,4 +80,10 @@ export interface Device {
   lastSeen: string;
   online: boolean;
   active: boolean;
+  /** The release the server offers this desktop, and whether it runs an older one. */
+  update: { latest: Release | null; available: boolean };
 }
+
+/** "0.1.0 · 30ce6a9" */
+export const versionText = (v: { version?: string; commit?: string }) =>
+  v.version ? [`v${v.version}`, v.commit && v.commit !== 'local' ? v.commit : null].filter(Boolean).join(' · ') : null;

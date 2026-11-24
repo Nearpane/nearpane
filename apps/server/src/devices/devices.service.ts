@@ -1,9 +1,10 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { sha256 } from '../auth/auth.service.js';
 import { PrismaService } from '../prisma.service.js';
 import { AgentHub, type AgentInfo } from '../signaling/agent-hub.js';
 import { atLeast, type Role, WorkspacesService } from '../workspaces/workspaces.service.js';
+import { UpdatesService } from '../updates/updates.service.js';
 import { cleanSettings, SETTINGS, type Settings } from './settings.js';
 
 const ENROLL_TOKEN_MINUTES = 60;
@@ -14,6 +15,7 @@ export class DevicesService {
     private readonly db: PrismaService,
     private readonly hub: AgentHub,
     private readonly workspaces: WorkspacesService,
+    private readonly updates: UpdatesService,
   ) {}
 
   /** Desktops in the user's workspaces (or one of them), with live status and the user's role there. */
@@ -43,9 +45,23 @@ export class DevicesService {
           settings: d.settings as Settings,
           lastSeen: d.lastSeen,
           ...this.hub.live(d.id),
+          update: this.updateFor(info),
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** The release offered to this desktop, and whether it's newer than what it runs. */
+  private updateFor(info: AgentInfo) {
+    const latest = this.updates.latest(info.platform);
+    return { latest, available: !!latest && !!info.build && latest.build > info.build };
+  }
+
+  /** Ask the agent to look for an update now (and install it once nobody is connected). */
+  async requestUpdate(userId: string, id: string) {
+    await this.mustManage(userId, id);
+    if (!this.hub.live(id).online) throw new ConflictException('The desktop is offline');
+    this.hub.notify(id, { type: 'update' });
   }
 
   async canAccess(userId: string, deviceId: string) {

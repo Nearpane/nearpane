@@ -5,6 +5,9 @@
 # The production service URL comes from the repository variable
 # RDESK_PROD_SIGNAL_URL (Settings > Secrets and variables > Actions > Variables);
 # without it, installs pass --signal.
+# Updates: with the RDESK_UPDATE_KEY secret (a release signing key, see
+# agent/release-keys.txt), the build also gets a signed linux-x86_64.json
+# manifest, published next to it for rdesk servers to offer (src/update.rs).
 name: linux
 
 on:
@@ -30,6 +33,13 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      # Build number = commit time, so later commits always count as newer.
+      - name: Build number
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          echo "RDESK_BUILD=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+          echo "RDESK_COMMIT=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -45,10 +55,20 @@ jobs:
           RDESK_PROD_SIGNAL_URL: ${{ vars.RDESK_PROD_SIGNAL_URL }}
         run: packaging/linux/build-bundle.sh
 
+      - name: Sign the update manifest
+        env:
+          RDESK_UPDATE_KEY: ${{ secrets.RDESK_UPDATE_KEY }}
+        run: |
+          if [ -z "$RDESK_UPDATE_KEY" ]; then echo "No RDESK_UPDATE_KEY secret: no update manifest"; exit 0; fi
+          dist/rdesk-agent-linux-x86_64 release-manifest --platform linux-x86_64 --file dist/rdesk-agent-linux-x86_64 --out-dir dist
+
       - uses: actions/upload-artifact@v4
         with:
           name: rdesk-agent-linux-x86_64
-          path: dist/rdesk-agent-linux-x86_64
+          path: |
+            dist/rdesk-agent-linux-x86_64
+            dist/linux-x86_64.json
+            dist/linux-x86_64.json.sig
 
   # The bundle alone must be enough: these images have no GStreamer.
   smoke:
@@ -95,3 +115,7 @@ jobs:
               gh release view nightly -R "$R" >/dev/null # the Windows workflow may have created it meanwhile
           fi
           gh release upload nightly rdesk-agent-linux-x86_64 -R "$R" --clobber
+          # The manifest after the file it names.
+          if [ -f linux-x86_64.json ]; then
+            gh release upload nightly linux-x86_64.json.sig linux-x86_64.json -R "$R" --clobber
+          fi

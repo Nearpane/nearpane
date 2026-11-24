@@ -284,6 +284,36 @@ SYSTEM and Administrators only (an earlier per-user install's device id and key
 are taken over). Uploads go to the signed-in user's Downloads. Logs:
 `%ProgramData%\rdesk\agent.log` and `service.log`. Windows 10 1703+ / Server 2019+.
 
+## Agent updates
+
+Agents update themselves from builds CI signed:
+
+- **Signing:** with the `RDESK_UPDATE_KEY` repository secret, the linux and
+  windows workflows write a manifest next to each build (`linux-x86_64.json`,
+  `windows-x86_64.json`: version, build number = commit time, file, size,
+  SHA-256) and sign it. They publish both to the `nightly` release. Agents
+  accept only manifests signed by a key in `agent/release-keys.txt`, which is
+  compiled in. A compromised rdesk server can hold updates back but can't push
+  code. Make a key pair with
+  `rdesk-agent release-keygen --out <file>` (the public key goes into
+  `release-keys.txt`, the private key into the secret; keep a backup of it).
+- **Serving:** the server serves `UPDATES_DIR` (default `/opt/rdesk/updates`)
+  at `/updates/`. `install-server.sh --updates-from owner/repo` fills it from
+  that repository's `nightly` release every 15 minutes (`rdesk-updates-sync`;
+  for a private repository, set `GITHUB_TOKEN` in `/etc/rdesk/updates.env`).
+- **Agents** check 2 minutes after starting and then every 6–7 hours, unless
+  "Install updates automatically" is off in the desktop's settings.
+  "Update now" (dashboard, desktop settings) checks right away. A newer build
+  is downloaded, checked and staged:
+  - Linux: in `~/.local/share/rdesk/updates`. Once nobody is connected, the
+    agent exits, systemd restarts it, and it hands over to the staged build.
+  - Windows: in `%ProgramData%\rdesk\updates`. The service restarts the agent
+    from there and switches itself to it.
+
+  A staged build that keeps failing to start is set aside. Local builds (no
+  `RDESK_BUILD`) never update. Re-running the installer replaces any staged
+  updates with the installed build.
+
 ## Measuring latency
 
 1. `sudo bench/netem.sh on eth0 75ms 1%` on both ends (≈150 ms RTT, 2% loss).

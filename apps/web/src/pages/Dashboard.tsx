@@ -14,7 +14,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { ApiError, api, canManage, type Device, type User, type Workspace } from '@/lib/api';
+import { ApiError, api, canManage, type Device, type User, type Workspace, versionText } from '@/lib/api';
 import AddDesktopDialog from './AddDesktopDialog';
 import SettingsDialog from './SettingsDialog';
 
@@ -276,16 +276,27 @@ export default function Dashboard() {
               d.info.hostname && d.info.hostname !== d.name ? d.info.hostname : null,
               d.info.desktop || d.info.os,
               d.info.screen ? `${d.info.screen[0]}×${d.info.screen[1]}` : null,
-              d.info.version ? `v${d.info.version}` : null,
+              versionText(d.info),
             ].filter(Boolean);
             return (
               <li key={d.id}>
                 <Card className="py-3.5">
                   <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-2">
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                         <span className={`size-2.5 shrink-0 rounded-full ${st.dot}`} aria-hidden />
-                        <span className="truncate font-medium">{d.name}</span>
+                        <span className="max-w-[calc(100%-1.25rem)] truncate font-medium">{d.name}</span>
+                        {d.info.update?.ready ? (
+                          <Badge variant="secondary" title="Downloaded; it switches once nobody is connected">
+                            Update ready
+                          </Badge>
+                        ) : (
+                          d.update?.available && (
+                            <Badge variant="secondary" title={`${versionText(d.update.latest!)} is available (Settings: Update now)`}>
+                              Update available
+                            </Badge>
+                          )
+                        )}
                         {linkOnly && (
                           <Badge variant="outline" title="Set to link only on that machine: only its connect link works">
                             Link only

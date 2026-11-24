@@ -14,7 +14,8 @@
 
 use anyhow::{bail, Context, Result};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use windows_service::service::{
@@ -33,6 +34,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::session::{EXIT_TO_DEFAULT, EXIT_TO_SCREENSAVER, EXIT_TO_WINLOGON};
+use crate::update::{self, EXIT_FOR_UPDATE};
 
 pub const SERVICE_NAME: &str = "rdesk-agent";
 const NO_SESSION: u32 = 0xFFFF_FFFF;
@@ -127,6 +129,7 @@ impl Child {
 /// Keep one agent running in the console session, on the input desktop.
 fn supervise(stop: &mpsc::Receiver<()>) {
     let mut child: Option<Child> = None;
+    let mut adopted: Option<PathBuf> = None;
     let mut desktop = "Default";
     let mut failures = 0u32;
     let mut retry_at = Instant::now();
@@ -151,6 +154,10 @@ fn supervise(stop: &mpsc::Receiver<()>) {
                 Some(code) => {
                     child = None;
                     desktop = match code as i32 {
+                        EXIT_FOR_UPDATE => {
+                            tracing::info!("agent exited to switch to an update");
+                            desktop
+                        }
                         EXIT_TO_DEFAULT => "Default",
                         EXIT_TO_WINLOGON => "Winlogon",
                         EXIT_TO_SCREENSAVER => "Screen-saver",
@@ -163,7 +170,7 @@ fn supervise(stop: &mpsc::Receiver<()>) {
                             "Default"
                         }
                     };
-                    if (code as i32) >= EXIT_TO_DEFAULT && (code as i32) <= EXIT_TO_SCREENSAVER {
+                    if matches!(code as i32, EXIT_TO_DEFAULT | EXIT_TO_WINLOGON | EXIT_TO_SCREENSAVER | EXIT_FOR_UPDATE) {
                         failures = 0;
                     }
                 }
@@ -172,7 +179,8 @@ fn supervise(stop: &mpsc::Receiver<()>) {
         if child.is_some() || session == NO_SESSION || Instant::now() < retry_at {
             continue;
         }
-        match launch(session, desktop) {
+        let exe = agent_exe(&mut adopted);
+        match launch(&exe, session, desktop) {
             Ok(c) => child = Some(c),
             Err(e) => {
                 tracing::warn!("starting the agent in session {session} on {desktop}: {e:#}");
@@ -186,9 +194,39 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// The agent to start: the newest staged update (update.rs) if it's newer than
+/// this service, else the service's own executable.
+fn agent_exe(adopted: &mut Option<PathBuf>) -> PathBuf {
+    let own = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rdesk-agent.exe"));
+    let Some((build, exe)) = update::updates_dir().ok().and_then(|dir| update::choose_staged(&dir)) else { return own };
+    if adopted.as_ref() != Some(&exe) {
+        adopt(&exe, build);
+        *adopted = Some(exe.clone());
+    }
+    exe
+}
+
+/// Switch to a staged build: let it through the firewall, as install.ps1 does
+/// for the installed copy, and start the service itself from it from now on.
+fn adopt(exe: &Path, build: u64) {
+    tracing::info!("switching to build {build} ({})", exe.display());
+    let rule = Command::new("netsh")
+        .args(["advfirewall", "firewall", "add", "rule", "name=rdesk-agent", "dir=in", "action=allow", "protocol=UDP", "enable=yes"])
+        .arg(format!("program={}", exe.display()))
+        .output();
+    let bin = format!("\"{}\" --log-file \"{}\" service", exe.display(), data_dir().join("service.log").display());
+    let config = Command::new("sc.exe").args(["config", SERVICE_NAME, "binPath="]).arg(&bin).output();
+    for (what, r) in [("firewall rule", rule), ("service path", config)] {
+        match r {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => tracing::warn!("{what}: {}", String::from_utf8_lossy(&o.stdout).trim()),
+            Err(e) => tracing::warn!("{what}: {e}"),
+        }
+    }
+}
+
 /// Start `rdesk-agent run --session-child` as SYSTEM in `session`, on `desktop`.
-fn launch(session: u32, desktop: &str) -> Result<Child> {
-    let exe = std::env::current_exe()?;
+fn launch(exe: &Path, session: u32, desktop: &str) -> Result<Child> {
     let dir = data_dir();
     let cmdline = format!(
         "\"{}\" --config \"{}\" --log-file \"{}\" run --session-child",
