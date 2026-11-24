@@ -41,8 +41,8 @@ function Meter({ used, total }: { used?: number; total?: number }) {
 
 function statusOf(d: Device) {
   if (!d.online) return { dot: 'bg-muted-foreground/50', text: 'Offline' };
-  if (d.active) return { dot: 'bg-amber-400', text: 'In use' };
-  return { dot: 'bg-emerald-400', text: 'Online' };
+  if (d.active) return { dot: 'bg-tally', text: 'In use' };
+  return { dot: 'bg-online', text: 'Online' };
 }
 
 export default function DesktopPage() {
@@ -118,6 +118,7 @@ export default function DesktopPage() {
               <Settings2 /> {manage ? 'Settings' : 'Details'}
             </Button>
             <Button
+              variant="live"
               disabled={!device.online || linkOnly}
               title={linkOnly ? 'Link only: open it with its connect link' : device.online ? undefined : 'Offline'}
               onClick={() => window.open(`/c/${device.id}`, `rdesk-${device.id}`)}

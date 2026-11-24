@@ -1,6 +1,7 @@
 import { ArrowLeft, Check, Copy, Search } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
+import { Logo } from '@/components/Logo';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
@@ -667,8 +668,8 @@ export default function Help() {
   return (
     <div className="min-h-svh bg-background">
       <header className="sticky top-0 z-10 flex items-center gap-3 border-b bg-background/80 px-5 py-3 backdrop-blur">
-        <Link to="/" className="font-semibold">
-          rdesk
+        <Link to="/" aria-label="rdesk">
+          <Logo />
         </Link>
         <span className="text-muted-foreground">Help</span>
         <span className="flex-1" />

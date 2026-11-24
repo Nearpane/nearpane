@@ -97,7 +97,7 @@ export default function AddDesktopDialog({
           Server on a private network (installed with <code>--lan</code>)? Add <code>--ca-file rdesk-ca.crt</code>.
         </p>
         {joined ? (
-          <p className="text-sm text-emerald-400">✓ {joined.name} joined this workspace.</p>
+          <p className="text-sm text-online">✓ {joined.name} joined this workspace.</p>
         ) : (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <span className="size-2 animate-pulse rounded-full bg-primary" /> Waiting for the desktop to connect…

@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
+import { Logo } from '@/components/Logo';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -42,7 +43,9 @@ export default function Login() {
       <div className="grid w-full max-w-sm justify-items-center gap-4">
       <Card className="w-full">
         <CardHeader>
-          <CardTitle className="text-xl">rdesk</CardTitle>
+          <CardTitle>
+            <Logo className="text-xl" />
+          </CardTitle>
           <CardDescription>{signup ? 'Create an account to manage your desktops.' : 'Log in to see your desktops.'}</CardDescription>
         </CardHeader>
         <CardContent>

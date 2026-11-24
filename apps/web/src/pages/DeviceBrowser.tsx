@@ -14,8 +14,8 @@ const VIEW_KEY = 'rdesk.view';
 
 function status(d: Device) {
   if (!d.online) return { key: 'offline' as const, dot: 'bg-muted-foreground/50', text: `Offline · seen ${ago(d.lastSeen)}` };
-  if (d.active) return { key: 'in-use' as const, dot: 'bg-amber-400', text: d.viewers[0]?.email ? `In use by ${d.viewers[0].email}` : 'In use' };
-  return { key: 'online' as const, dot: 'bg-emerald-400', text: d.onlineSince ? `Online for ${since(d.onlineSince)}` : 'Online' };
+  if (d.active) return { key: 'in-use' as const, dot: 'bg-tally', text: d.viewers[0]?.email ? `In use by ${d.viewers[0].email}` : 'In use' };
+  return { key: 'online' as const, dot: 'bg-online', text: d.onlineSince ? `Online for ${since(d.onlineSince)}` : 'Online' };
 }
 
 function savedView(): View {
@@ -61,8 +61,8 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
 
   const FILTERS: { key: Filter; label: string; dot?: string }[] = [
     { key: 'all', label: 'All' },
-    { key: 'online', label: 'Online', dot: 'bg-emerald-400' },
-    { key: 'in-use', label: 'In use', dot: 'bg-amber-400' },
+    { key: 'online', label: 'Online', dot: 'bg-online' },
+    { key: 'in-use', label: 'In use', dot: 'bg-tally' },
     { key: 'offline', label: 'Offline', dot: 'bg-muted-foreground/50' },
   ];
 
@@ -162,6 +162,7 @@ function ConnectButton({ d }: { d: Device }) {
   return (
     <Button
       size="sm"
+      variant="live"
       disabled={!d.online || linkOnly}
       title={linkOnly ? 'Link only: open it with its connect link' : d.online ? undefined : 'Offline'}
       onClick={() => window.open(`/c/${d.id}`, `rdesk-${d.id}`)}

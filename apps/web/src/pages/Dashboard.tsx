@@ -1,6 +1,7 @@
 import { Check, ChevronsUpDown, CircleHelp, CircleUser, History, LogOut, Monitor, Plus, Users } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
+import { Logo } from '@/components/Logo';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -167,7 +168,7 @@ export default function Dashboard() {
   return (
     <div className="min-h-svh bg-background">
       <header className="sticky top-0 z-10 flex items-center gap-3 border-b bg-background/80 px-5 py-3 backdrop-blur">
-        <span className="font-semibold">rdesk</span>
+        <Logo />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="outline" size="sm" className="max-w-56">

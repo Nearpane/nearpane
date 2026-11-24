@@ -10,7 +10,9 @@
     "test": "tsc -b"
   },
   "dependencies": {
-    "@fontsource-variable/geist": "^5.3.0",
+    "@fontsource-variable/ibm-plex-sans": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@fontsource-variable/schibsted-grotesk": "^5.3.0",
     "@rdesk/protocol": "workspace:*",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
