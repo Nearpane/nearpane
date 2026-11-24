@@ -187,6 +187,11 @@ export default function Remote() {
               )}
               <p className={shown.error ? 'font-medium text-destructive' : 'font-medium'}>{shown.text}</p>
               {shown.detail && <p className="text-sm text-muted-foreground">{shown.detail}</p>}
+              {shown.error && (
+                <a href="/help#messages" target="_blank" rel="noopener" className="text-sm text-muted-foreground underline underline-offset-4">
+                  What does this mean?
+                </a>
+              )}
               {shown.idle && (
                 <Button className="mx-auto mt-2" onClick={() => ctlRef.current?.resume()}>
                   Reconnect here

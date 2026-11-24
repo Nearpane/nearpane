@@ -4,8 +4,18 @@
     {
       "name": "signal",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["signal/server.js"],
+      "runtimeArgs": [
+        "signal/server.js"
+      ],
       "port": 8080
+    },
+    {
+      "name": "web",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": [
+        "dev:web"
+      ],
+      "port": 5173
     }
   ]
 }

@@ -39,7 +39,8 @@ export default function Login() {
 
   return (
     <main className="grid min-h-svh place-items-center bg-background p-4">
-      <Card className="w-full max-w-sm">
+      <div className="grid w-full max-w-sm justify-items-center gap-4">
+      <Card className="w-full">
         <CardHeader>
           <CardTitle className="text-xl">rdesk</CardTitle>
           <CardDescription>{signup ? 'Create an account to manage your desktops.' : 'Log in to see your desktops.'}</CardDescription>
@@ -87,6 +88,10 @@ export default function Login() {
           </form>
         </CardContent>
       </Card>
+      <a href="/help" className="text-sm text-muted-foreground underline-offset-4 hover:underline">
+        Help center
+      </a>
+      </div>
     </main>
   );
 }

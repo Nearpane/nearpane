@@ -1,4 +1,4 @@
-import { Check, ChevronsUpDown, LogOut, Monitor, Plus, Settings2, Users } from 'lucide-react';
+import { Check, ChevronsUpDown, CircleHelp, LogOut, Monitor, Plus, Settings2, Users } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { Badge } from '@/components/ui/badge';
@@ -208,6 +208,11 @@ export default function Dashboard() {
         </DropdownMenu>
         <span className="flex-1" />
         <span className="hidden text-sm text-muted-foreground sm:inline">{user.email}</span>
+        <Button variant="ghost" size="sm" asChild>
+          <Link to="/help">
+            <CircleHelp /> Help
+          </Link>
+        </Button>
         <Button variant="ghost" size="sm" onClick={logout}>
           <LogOut /> Log out
         </Button>
