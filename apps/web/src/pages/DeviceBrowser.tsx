@@ -1,32 +1,43 @@
-import { LayoutGrid, List, Monitor, Search, Settings2, X } from 'lucide-react';
+import { LayoutGrid, List, Search, Settings2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { canManage, type Device, versionText } from '@/lib/api';
-import { ago, since } from '@/lib/format';
+import { ago, since, who } from '@/lib/format';
 
 type Filter = 'all' | 'online' | 'in-use' | 'offline';
 type View = 'list' | 'grid';
 const VIEW_KEY = 'rdesk.view';
 
-function status(d: Device) {
-  if (!d.online) return { key: 'offline' as const, dot: 'bg-muted-foreground/50', text: `Offline · seen ${ago(d.lastSeen)}` };
-  if (d.active) return { key: 'in-use' as const, dot: 'bg-tally', text: d.viewers[0]?.email ? `In use by ${d.viewers[0].email}` : 'In use' };
-  return { key: 'online' as const, dot: 'bg-online', text: d.onlineSince ? `Online for ${since(d.onlineSince)}` : 'Online' };
+export function status(d: Device) {
+  if (!d.online) return { key: 'offline' as const, dot: 'bg-line-strong', word: 'Offline', text: `Offline · seen ${ago(d.lastSeen)}` };
+  if (d.active) return { key: 'in-use' as const, dot: 'bg-tally', word: 'In use', text: d.viewers[0] ? `In use by ${who(d.viewers[0])}` : 'In use' };
+  return { key: 'online' as const, dot: 'bg-online', word: 'Online', text: d.onlineSince ? `Online for ${since(d.onlineSince)}` : 'Online' };
 }
+
+const WORD_COLOR = { online: 'text-online', 'in-use': 'text-tally-text', offline: 'text-ink-muted' } as const;
 
 function savedView(): View {
   try {
-    return localStorage.getItem(VIEW_KEY) === 'grid' ? 'grid' : 'list';
+    return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid';
   } catch {
-    return 'list';
+    return 'grid';
   }
 }
 
-/** The desktops of a workspace: summary, search, filters, list or grid. */
+/** "Ubuntu 24.04 · 1920×1080" */
+function machine(d: Device) {
+  return [
+    d.info.system?.osName ?? (d.info.desktop || d.info.os),
+    d.info.screen ? `${d.info.screen[0]}×${d.info.screen[1]}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** The desktops of a workspace: search, filters, and a multiview wall or a list. */
 export default function DeviceBrowser({ devices, onSettings }: { devices: Device[]; onSettings: (d: Device) => void }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
@@ -63,69 +74,61 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
     { key: 'all', label: 'All' },
     { key: 'online', label: 'Online', dot: 'bg-online' },
     { key: 'in-use', label: 'In use', dot: 'bg-tally' },
-    { key: 'offline', label: 'Offline', dot: 'bg-muted-foreground/50' },
+    { key: 'offline', label: 'Offline', dot: 'bg-line-strong' },
   ];
 
+  const chip = (on: boolean) =>
+    `inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-sm transition-colors ${
+      on ? 'border-ink bg-ink text-surface' : 'border-line text-ink-muted hover:border-line-strong hover:text-ink'
+    }`;
+
   return (
-    <div className="grid gap-3">
+    <div className="grid gap-4">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-48 flex-1">
+        {FILTERS.map((f) => (
+          <button key={f.key} type="button" className={chip(filter === f.key)} aria-pressed={filter === f.key} onClick={() => setFilter(f.key)}>
+            {f.dot && <span className={`size-2 rounded-full ${f.dot}`} aria-hidden />}
+            {f.label}
+            <span className="font-mono text-xs opacity-70">{counts[f.key]}</span>
+          </button>
+        ))}
+        {tags.length > 0 && <span className="mx-1 h-5 w-px bg-line" aria-hidden />}
+        {tags.map((t) => (
+          <button key={t} type="button" className={chip(tag === t)} aria-pressed={tag === t} onClick={() => setTag(tag === t ? null : t)}>
+            #{t}
+            {tag === t && <X className="size-3.5" />}
+          </button>
+        ))}
+        <span className="flex-1" />
+        <div className="relative w-full sm:w-64">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input className="pl-8" placeholder="Search name, host, address, tag…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Input className="h-8 pl-8" aria-label="Search desktops" placeholder="Search name, host, address, tag…" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
-        <div className="flex rounded-md border p-0.5" role="group" aria-label="Status">
-          {FILTERS.map((f) => (
-            <Button
-              key={f.key}
-              size="sm"
-              variant={filter === f.key ? 'secondary' : 'ghost'}
-              className="h-7 gap-1.5 px-2.5"
-              aria-pressed={filter === f.key}
-              onClick={() => setFilter(f.key)}
-            >
-              {f.dot && <span className={`size-2 rounded-full ${f.dot}`} aria-hidden />}
-              {f.label}
-              <span className="text-xs text-muted-foreground">{counts[f.key]}</span>
-            </Button>
-          ))}
-        </div>
-        <div className="flex rounded-md border p-0.5" role="group" aria-label="View">
-          <Button size="icon" variant={view === 'list' ? 'secondary' : 'ghost'} className="size-7" title="List" aria-pressed={view === 'list'} onClick={() => setView('list')}>
-            <List />
+        <div className="flex overflow-hidden rounded-sm border border-line-strong" role="group" aria-label="View">
+          <Button size="sm" variant="ghost" className={`rounded-none ${view === 'grid' ? 'bg-ink text-surface hover:bg-ink hover:text-surface' : ''}`} aria-pressed={view === 'grid'} onClick={() => setView('grid')}>
+            <LayoutGrid /> Multiview
           </Button>
-          <Button size="icon" variant={view === 'grid' ? 'secondary' : 'ghost'} className="size-7" title="Grid with previews" aria-pressed={view === 'grid'} onClick={() => setView('grid')}>
-            <LayoutGrid />
+          <Button size="sm" variant="ghost" className={`rounded-none ${view === 'list' ? 'bg-ink text-surface hover:bg-ink hover:text-surface' : ''}`} aria-pressed={view === 'list'} onClick={() => setView('list')}>
+            <List /> List
           </Button>
         </div>
       </div>
-      {tags.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {tags.map((t) => (
-            <button key={t} type="button" onClick={() => setTag(tag === t ? null : t)}>
-              <Badge variant={tag === t ? 'default' : 'outline'} className="cursor-pointer">
-                {t}
-                {tag === t && <X />}
-              </Badge>
-            </button>
-          ))}
-        </div>
-      )}
 
       {shown.length === 0 ? (
-        <p className="py-8 text-center text-sm text-muted-foreground">No desktops match.</p>
-      ) : view === 'list' ? (
-        <ul className="grid gap-2.5">
+        <p className="py-10 text-center text-sm text-muted-foreground">No desktops match.</p>
+      ) : view === 'grid' ? (
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(270px,1fr))] gap-4">
           {shown.map((d) => (
-            <li key={d.id}>
-              <ListRow d={d} onSettings={onSettings} />
+            <li key={d.id} className="min-w-0">
+              <Tile d={d} onSettings={onSettings} />
             </li>
           ))}
         </ul>
       ) : (
-        <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <ul className="overflow-hidden rounded-xl border border-line bg-surface shadow-pane">
           {shown.map((d) => (
-            <li key={d.id}>
-              <GridCard d={d} />
+            <li key={d.id} className="border-t border-line first:border-t-0">
+              <ListRow d={d} onSettings={onSettings} />
             </li>
           ))}
         </ul>
@@ -162,9 +165,9 @@ function ConnectButton({ d }: { d: Device }) {
   return (
     <Button
       size="sm"
-      variant="live"
+      variant={d.online && !linkOnly ? 'live' : 'outline'}
       disabled={!d.online || linkOnly}
-      title={linkOnly ? 'Link only: open it with its connect link' : d.online ? undefined : 'Offline'}
+      title={linkOnly ? 'Link only: open it with its connect link' : !d.online ? 'Offline' : d.active ? 'Takes over from the current viewer' : undefined}
       onClick={() => window.open(`/c/${d.id}`, `rdesk-${d.id}`)}
     >
       Connect
@@ -172,79 +175,119 @@ function ConnectButton({ d }: { d: Device }) {
   );
 }
 
+/** Four corner brackets: the viewfinder around a screen with nothing to show. */
+function Brackets() {
+  const c = 'absolute size-3.5 border-ink-muted';
+  return (
+    <>
+      <span className={`${c} top-3 left-3 border-t-2 border-l-2`} aria-hidden />
+      <span className={`${c} top-3 right-3 border-t-2 border-r-2`} aria-hidden />
+      <span className={`${c} bottom-3 left-3 border-b-2 border-l-2`} aria-hidden />
+      <span className={`${c} right-3 bottom-3 border-r-2 border-b-2`} aria-hidden />
+    </>
+  );
+}
+
+function Screen({ d }: { d: Device }) {
+  const st = status(d);
+  if (d.online && d.thumbnailAt) {
+    return (
+      <img
+        src={`/api/devices/${d.id}/thumbnail?t=${encodeURIComponent(d.thumbnailAt)}`}
+        alt=""
+        loading="lazy"
+        className="size-full bg-video object-contain"
+      />
+    );
+  }
+  return (
+    <span className={`relative grid size-full place-items-center text-center ${d.online ? 'bg-video' : 'bg-surface-sunken'}`}>
+      <Brackets />
+      <span className="grid gap-0.5 px-6">
+        <span className="font-mono text-[13px] text-ink-muted">{d.online ? 'No preview' : 'No signal'}</span>
+        <span className="text-xs text-ink-muted">
+          {d.online ? (canManage(d.role) ? 'Turn on previews in Settings' : 'Previews are off') : st.text}
+        </span>
+      </span>
+    </span>
+  );
+}
+
+function Tile({ d, onSettings }: { d: Device; onSettings: (d: Device) => void }) {
+  const st = status(d);
+  const v = d.viewers[0];
+  return (
+    <article
+      className={`overflow-hidden rounded-xl bg-surface shadow-pane ${
+        d.active ? 'border-2 border-tally shadow-[0_0_0_4px_color-mix(in_srgb,var(--tally)_16%,transparent)]' : 'border border-line'
+      }`}
+    >
+      <Link to={`/desktops/${d.id}`} className="relative block aspect-[16/10] overflow-hidden" aria-label={`${d.name} details`}>
+        <Screen d={d} />
+        {d.active && v && (
+          <span className="absolute top-2 left-2 inline-flex h-[22px] max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-sm bg-tally px-2 font-mono text-[11px] font-semibold text-on-tally">
+            <span className="size-1.5 shrink-0 rounded-full bg-on-tally" aria-hidden />
+            <span className="truncate">
+              LIVE · {v.email ?? who(v)} · {since(v.since)}
+            </span>
+          </span>
+        )}
+        {d.online && d.thumbnailAt && !d.active && (
+          <span className="absolute top-2 left-2 inline-flex h-[22px] items-center rounded-sm bg-video/75 px-2 font-mono text-[11px] text-[#c9ced8] backdrop-blur">
+            {ago(d.thumbnailAt)}
+          </span>
+        )}
+      </Link>
+      <div className="grid gap-2 p-3.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <Link to={`/desktops/${d.id}`} className={`min-w-0 truncate font-semibold hover:underline ${d.online ? '' : 'text-ink-muted'}`}>
+            {d.name}
+          </Link>
+          {d.tags.slice(0, 2).map((t) => (
+            <Badge key={t} variant="outline" className="shrink-0 text-muted-foreground">
+              {t}
+            </Badge>
+          ))}
+          <span className="flex-1" />
+          <span className={`inline-flex shrink-0 items-center gap-1.5 text-[13px] font-medium ${WORD_COLOR[st.key]}`}>
+            <span className={`size-2 rounded-full ${st.dot}`} aria-hidden />
+            {st.word}
+          </span>
+        </div>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink-muted">{machine(d) || st.text}</span>
+          <Button variant="ghost" size="icon-sm" aria-label={`${canManage(d.role) ? 'Settings' : 'Details'} for ${d.name}`} title={canManage(d.role) ? 'Settings' : 'Details'} onClick={() => onSettings(d)}>
+            <Settings2 />
+          </Button>
+          <ConnectButton d={d} />
+        </div>
+        {(d.update?.available || d.info.update?.ready || d.info.access === 'link') && (
+          <div className="flex flex-wrap gap-1">
+            <Badges d={d} />
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}
+
 function ListRow({ d, onSettings }: { d: Device; onSettings: (d: Device) => void }) {
   const st = status(d);
   const meta = [
-    st.text,
     d.info.hostname && d.info.hostname !== d.name ? d.info.hostname : null,
-    d.info.system?.osName ?? (d.info.desktop || d.info.os),
+    machine(d),
     d.info.system?.ips?.[0],
     versionText(d.info),
   ].filter(Boolean);
   return (
-    <Card className="py-3.5">
-      <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <span className={`size-2.5 shrink-0 rounded-full ${st.dot}`} aria-hidden />
-            <Link to={`/desktops/${d.id}`} className="max-w-[calc(100%-1.25rem)] truncate font-medium hover:underline">
-              {d.name}
-            </Link>
-            <Badges d={d} />
-            {d.tags.map((t) => (
-              <Badge key={t} variant="outline" className="text-muted-foreground">
-                {t}
-              </Badge>
-            ))}
-          </div>
-          <div className="mt-1 flex flex-wrap gap-x-3.5 gap-y-0.5 pl-5 text-xs text-muted-foreground">
-            {meta.map((m) => (
-              <span key={m}>{m}</span>
-            ))}
-          </div>
-        </div>
-        <div className="flex items-center gap-2 pl-5 sm:pl-0">
-          <Button variant="ghost" size="sm" onClick={() => onSettings(d)}>
-            <Settings2 /> {canManage(d.role) ? 'Settings' : 'Details'}
-          </Button>
-          <ConnectButton d={d} />
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-function GridCard({ d }: { d: Device }) {
-  const st = status(d);
-  return (
-    <Card className="gap-0 overflow-hidden py-0">
-      <Link to={`/desktops/${d.id}`} className="block aspect-video bg-muted" aria-label={`${d.name} details`}>
-        {d.thumbnailAt ? (
-          <img
-            src={`/api/devices/${d.id}/thumbnail?t=${encodeURIComponent(d.thumbnailAt)}`}
-            alt=""
-            loading="lazy"
-            className={`size-full bg-black object-contain ${d.online ? '' : 'opacity-50 grayscale'}`}
-          />
-        ) : (
-          <span className="grid size-full place-items-center text-center text-xs text-muted-foreground">
-            <span>
-              <Monitor className="mx-auto mb-1 size-6" />
-              {canManage(d.role) ? 'Turn on previews in Settings' : 'No preview'}
-            </span>
-          </span>
-        )}
-      </Link>
-      <CardContent className="grid gap-1.5 p-3">
-        <div className="flex items-center gap-2">
+    <div className={`flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 ${d.active ? 'shadow-[inset_3px_0_0_var(--tally)]' : ''}`}>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <span className={`size-2.5 shrink-0 rounded-full ${st.dot}`} aria-hidden />
-          <Link to={`/desktops/${d.id}`} className="min-w-0 flex-1 truncate font-medium hover:underline">
+          <Link to={`/desktops/${d.id}`} className="max-w-[calc(100%-1.25rem)] truncate font-semibold hover:underline">
             {d.name}
           </Link>
-          <ConnectButton d={d} />
-        </div>
-        <p className="truncate text-xs text-muted-foreground">{st.text}</p>
-        <div className="flex flex-wrap gap-1">
+          <span className={`text-[13px] font-medium ${WORD_COLOR[st.key]}`}>{st.text}</span>
           <Badges d={d} />
           {d.tags.map((t) => (
             <Badge key={t} variant="outline" className="text-muted-foreground">
@@ -252,7 +295,18 @@ function GridCard({ d }: { d: Device }) {
             </Badge>
           ))}
         </div>
-      </CardContent>
-    </Card>
+        <div className="mt-1 flex flex-wrap gap-x-3.5 gap-y-0.5 pl-5 font-mono text-xs text-muted-foreground">
+          {meta.map((m) => (
+            <span key={m}>{m}</span>
+          ))}
+        </div>
+      </div>
+      <div className="flex items-center gap-2 pl-5 sm:pl-0">
+        <Button variant="ghost" size="sm" onClick={() => onSettings(d)}>
+          <Settings2 /> {canManage(d.role) ? 'Settings' : 'Details'}
+        </Button>
+        <ConnectButton d={d} />
+      </div>
+    </div>
   );
 }

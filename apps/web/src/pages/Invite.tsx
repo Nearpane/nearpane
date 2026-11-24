@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { ApiError, api } from '@/lib/api';
-import { rememberWorkspace } from './Dashboard';
+import { rememberWorkspace } from '@/lib/workspace';
 
 interface InviteInfo {
   workspace: string;

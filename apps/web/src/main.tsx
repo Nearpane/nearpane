@@ -1,14 +1,16 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
+import { BrowserRouter, Route, Routes } from 'react-router';
 import { Toaster } from '@/components/ui/sonner';
 import Account from '@/pages/Account';
+import Auth from '@/pages/Auth';
 import ActivityPage from '@/pages/ActivityPage';
-import Dashboard from '@/pages/Dashboard';
 import DesktopPage from '@/pages/DesktopPage';
 import Help from '@/pages/Help';
+import Home from '@/pages/Home';
 import Invite from '@/pages/Invite';
-import Login from '@/pages/Login';
+import Landing from '@/pages/Landing';
+import NotFound from '@/pages/NotFound';
 import Remote from '@/pages/Remote';
 import SharePage from '@/pages/SharePage';
 import Team from '@/pages/Team';
@@ -18,8 +20,11 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<Dashboard />} />
-        <Route path="/login" element={<Login />} />
+        {/* The dashboard when logged in, the landing page otherwise; /welcome always shows the landing page. */}
+        <Route path="/" element={<Home />} />
+        <Route path="/welcome" element={<Landing />} />
+        <Route path="/login" element={<Auth mode="login" />} />
+        <Route path="/signup" element={<Auth mode="signup" />} />
         <Route path="/help" element={<Help />} />
         <Route path="/teams/:id" element={<Team />} />
         <Route path="/desktops/:id" element={<DesktopPage />} />
@@ -30,7 +35,7 @@ createRoot(document.getElementById('root')!).render(
         <Route path="/invite/:token" element={<Invite />} />
         {/* The remote-desktop page; the key, if any, is in the #fragment. */}
         <Route path="/c/:deviceId" element={<Remote />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<NotFound />} />
       </Routes>
     </BrowserRouter>
     <Toaster />

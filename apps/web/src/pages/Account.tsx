@@ -1,8 +1,9 @@
-import { ArrowLeft, LogOut } from 'lucide-react';
+import { LogOut } from 'lucide-react';
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
+import AppShell from '@/components/AppShell';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -67,15 +68,10 @@ export default function Account() {
   if (!user) return <div className="min-h-svh bg-background" />;
 
   return (
-    <div className="min-h-svh bg-background">
-      <main className="mx-auto grid max-w-2xl gap-5 px-5 py-6">
+    <AppShell>
+      <main className="mx-auto grid max-w-2xl gap-5 px-4 py-6 sm:px-6 lg:py-8">
         <div>
-          <Button variant="ghost" size="sm" asChild className="-ml-2">
-            <Link to="/">
-              <ArrowLeft /> Desktops
-            </Link>
-          </Button>
-          <h1 className="mt-3 text-2xl font-semibold">Account</h1>
+          <h1 className="text-[34px] leading-10 font-extrabold tracking-tight">Account</h1>
           <p className="text-sm text-muted-foreground">{user.email}</p>
         </div>
 
@@ -221,6 +217,6 @@ export default function Account() {
           </CardContent>
         </Card>
       </main>
-    </div>
+    </AppShell>
   );
 }

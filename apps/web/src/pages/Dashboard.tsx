@@ -1,148 +1,81 @@
-import { Check, ChevronsUpDown, CircleHelp, CircleUser, History, LogOut, Monitor, Plus, Users } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { Logo } from '@/components/Logo';
+import AppShell, { useShell, wsLabel } from '@/components/AppShell';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import { Input } from '@/components/ui/input';
-import { ApiError, api, canManage, type Device, type User, type Workspace } from '@/lib/api';
+import { type Activity, ApiError, api, canManage, type Device } from '@/lib/api';
+import { ago, browser, since, who } from '@/lib/format';
+import { describe } from './ActivityPage';
 import AddDesktopDialog from './AddDesktopDialog';
-import DeviceBrowser from './DeviceBrowser';
+import DeviceBrowser, { status } from './DeviceBrowser';
 import SettingsDialog from './SettingsDialog';
 
+
 const REFRESH_MS = 5000;
-const CURRENT_KEY = 'rdesk.workspace';
+const ACTIVITY_MS = 30000;
 
-const wsLabel = (w: Workspace) => (w.personal ? 'Personal' : w.name);
-
-/** The workspace shown last time in this browser, else the personal one. */
-export function rememberWorkspace(id: string) {
-  try {
-    localStorage.setItem(CURRENT_KEY, id);
-  } catch {
-    // storage blocked
-  }
-}
-function remembered(): string | null {
-  try {
-    return localStorage.getItem(CURRENT_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function NewTeamDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated: (w: Workspace) => void }) {
-  const [name, setName] = useState('');
-  const [error, setError] = useState('');
-  useEffect(() => {
-    if (open) {
-      setName('');
-      setError('');
-    }
-  }, [open]);
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    try {
-      const { workspace } = await api<{ workspace: Workspace }>('POST', '/api/workspaces', { name });
-      onCreated(workspace);
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  }
+export default function Dashboard() {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-sm">
-        <form onSubmit={submit} className="grid gap-4">
-          <DialogHeader>
-            <DialogTitle>New team</DialogTitle>
-            <DialogDescription>A shared workspace: invite people, and its desktops are theirs to see and use.</DialogDescription>
-          </DialogHeader>
-          <Input autoFocus placeholder="Team name" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
-          {error && (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          )}
-          <DialogFooter>
-            <Button type="submit" disabled={!name.trim()}>
-              Create team
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <AppShell>
+      <Desktops />
+    </AppShell>
   );
 }
 
-export default function Dashboard() {
+function Readout({ label, dot, accent, children }: { label: string; dot?: string; accent?: boolean; children: ReactNode }) {
+  return (
+    <div className={`grid min-w-0 flex-[1_1_150px] gap-1.5 bg-surface px-5 py-4 ${accent ? 'shadow-[inset_0_3px_0_var(--tally)]' : ''}`}>
+      <span className={`flex items-center gap-2 font-mono text-[11px] font-semibold tracking-[0.08em] uppercase ${accent ? 'text-tally-text' : 'text-ink-muted'}`}>
+        {dot && <span className={`size-2 rounded-full ${dot}`} aria-hidden />}
+        {label}
+      </span>
+      <span className="font-mono text-[34px] leading-none font-medium tracking-tight tabular-nums">{children}</span>
+    </div>
+  );
+}
+
+function Desktops() {
   const navigate = useNavigate();
-  const [user, setUser] = useState<User | null>(null);
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [currentId, setCurrentId] = useState<string | null>(null);
+  const { current, workspaces, reloadWorkspaces } = useShell();
   const [devices, setDevices] = useState<Device[] | null>(null);
+  const [activity, setActivity] = useState<Activity[] | null>(null);
   const [error, setError] = useState('');
   const [adding, setAdding] = useState(false);
-  const [newTeam, setNewTeam] = useState(false);
   const [editing, setEditing] = useState<Device | null>(null);
   const known = useRef<Set<string> | null>(null);
 
-  const current = workspaces.find((w) => w.id === currentId) ?? null;
-
-  const loadWorkspaces = useCallback(async () => {
-    const { workspaces } = await api<{ workspaces: Workspace[] }>('GET', '/api/workspaces');
-    setWorkspaces(workspaces);
-    setCurrentId((id) => {
-      const want = id ?? remembered();
-      return workspaces.find((w) => w.id === want)?.id ?? workspaces.find((w) => w.personal)?.id ?? workspaces[0]?.id ?? null;
-    });
-  }, []);
-
   const refresh = useCallback(async () => {
-    if (!currentId) return;
     try {
-      const { devices } = await api<{ devices: Device[] }>('GET', `/api/devices?workspace=${currentId}`);
+      const { devices } = await api<{ devices: Device[] }>('GET', `/api/devices?workspace=${current.id}`);
       setDevices(devices);
       setError('');
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) return navigate('/login', { replace: true });
       setError(`Couldn't load desktops: ${(e as Error).message}`);
     }
-  }, [navigate, currentId]);
+  }, [navigate, current.id]);
+
+  const loadActivity = useCallback(async () => {
+    try {
+      const { activity } = await api<{ activity: Activity[] }>('GET', `/api/workspaces/${current.id}/activity`);
+      setActivity(activity.slice(0, 6));
+    } catch {
+      setActivity([]);
+    }
+  }, [current.id]);
 
   useEffect(() => {
-    api<{ user: User }>('GET', '/api/me')
-      .then(({ user }) => {
-        setUser(user);
-        return loadWorkspaces();
-      })
-      .catch((e) => {
-        if (e instanceof ApiError && e.status === 401) navigate('/login', { replace: true });
-        else setError((e as Error).message);
-      });
-  }, [navigate, loadWorkspaces]);
-
-  useEffect(() => {
-    if (!currentId) return;
-    rememberWorkspace(currentId);
     setDevices(null);
+    setActivity(null);
     void refresh();
+    void loadActivity();
     const t = setInterval(() => void refresh(), REFRESH_MS);
-    return () => clearInterval(t);
-  }, [currentId, refresh]);
-
-  async function logout() {
-    await api('POST', '/api/logout', {}).catch(() => {});
-    navigate('/login', { replace: true });
-  }
+    const a = setInterval(() => void loadActivity(), ACTIVITY_MS);
+    return () => {
+      clearInterval(t);
+      clearInterval(a);
+    };
+  }, [refresh, loadActivity]);
 
   function openAdd() {
     known.current = new Set((devices ?? []).map((d) => d.id));
@@ -151,140 +84,142 @@ export default function Dashboard() {
   // A desktop that appeared while "Add desktop" was open.
   const joined = adding && known.current ? (devices ?? []).find((d) => !known.current!.has(d.id)) : undefined;
 
-  if (!user || !current) {
-    return (
-      <div className="min-h-svh bg-background p-6">
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-      </div>
-    );
+  async function disconnect(d: Device, sid: string) {
+    try {
+      await api('DELETE', `/api/devices/${d.id}/sessions/${sid}`, {});
+      void refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    }
   }
 
   const manage = canManage(current.role);
+  const list = devices ?? [];
+  const count = (k: string) => list.filter((d) => status(d).key === k).length;
+  const live = list.flatMap((d) => d.viewers.map((v) => ({ d, v })));
+  const updates = list.filter((d) => d.update?.available).length;
 
   return (
-    <div className="min-h-svh bg-background">
-      <header className="sticky top-0 z-10 flex items-center gap-3 border-b bg-background/80 px-5 py-3 backdrop-blur">
-        <Logo />
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm" className="max-w-56">
-              {current.personal ? <Monitor /> : <Users />}
-              <span className="truncate">{wsLabel(current)}</span>
-              <ChevronsUpDown className="opacity-60" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-60">
-            <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
-            {workspaces.map((w) => (
-              <DropdownMenuItem key={w.id} onSelect={() => setCurrentId(w.id)}>
-                {w.personal ? <Monitor /> : <Users />}
-                <span className="flex-1 truncate">{wsLabel(w)}</span>
-                {!w.personal && <span className="text-xs text-muted-foreground">{w.role}</span>}
-                {w.id === current.id && <Check />}
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setNewTeam(true)}>
-              <Plus /> New team…
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <span className="flex-1" />
-        <Button variant="ghost" size="sm" asChild>
-          <Link to="/help">
-            <CircleHelp /> <span className="hidden sm:inline">Help</span>
-          </Link>
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm" className="max-w-56">
-              <CircleUser /> <span className="hidden truncate sm:inline">{user.email}</span>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-56">
-            <DropdownMenuLabel className="truncate">{user.email}</DropdownMenuLabel>
-            <DropdownMenuItem onSelect={() => navigate('/account')}>
-              <CircleUser /> Account
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={logout}>
-              <LogOut /> Log out
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </header>
-
-      <main className="mx-auto max-w-4xl px-5 py-6">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="truncate text-2xl font-semibold">{current.personal ? 'Desktops' : current.name}</h1>
-            {!current.personal && (
-              <p className="text-sm text-muted-foreground">
-                Team · {current.members} member{current.members === 1 ? '' : 's'} · you are {current.role}
-              </p>
-            )}
-          </div>
-          <div className="flex gap-2">
-            <Button variant="outline" asChild>
-              <Link to={`/activity/${current.id}`}>
-                <History /> Activity
-              </Link>
-            </Button>
-            {!current.personal && (
-              <Button variant="outline" asChild>
-                <Link to={`/teams/${current.id}`}>
-                  <Users /> Members
-                </Link>
-              </Button>
-            )}
-            {manage && (
-              <Button onClick={openAdd}>
-                <Plus /> Add desktop
-              </Button>
-            )}
-          </div>
+    <main className="mx-auto grid max-w-[1440px] gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <div className="flex flex-wrap items-end gap-4">
+        <div className="grid min-w-0 flex-1 gap-1">
+          <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-ink-muted uppercase">
+            {wsLabel(current)} · {list.length} desktop{list.length === 1 ? '' : 's'}
+          </span>
+          <h1 className="text-[34px] leading-10 font-extrabold tracking-tight">Desktops</h1>
         </div>
-        {error && (
-          <p role="alert" className="mb-4 text-sm text-destructive">
-            {error}
-          </p>
+        {manage && (
+          <Button size="lg" onClick={openAdd}>
+            <Plus /> Add desktop
+          </Button>
         )}
+      </div>
 
-        {devices?.length === 0 && (
-          <Card>
-            <CardContent className="py-10 text-center">
-              <Monitor className="mx-auto mb-3 size-8 text-muted-foreground" />
-              <h2 className="mb-1 font-medium">No desktops {current.personal ? 'yet' : 'in this team yet'}</h2>
-              <p className="mx-auto max-w-md text-sm text-muted-foreground">
-                {manage ? (
-                  <>
-                    Install the agent on a machine with a token from <b>Add desktop</b>, or move one here from its settings.
-                  </>
-                ) : (
-                  'An admin or owner of this team can add desktops.'
-                )}
-              </p>
-            </CardContent>
-          </Card>
-        )}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
 
-        {devices && devices.length > 0 && <DeviceBrowser devices={devices} onSettings={setEditing} />}
-      </main>
+      {devices && devices.length > 0 && (
+        <section aria-label="Status" className="flex flex-wrap gap-px overflow-hidden rounded-xl border border-line bg-line shadow-pane">
+          <Readout label="Online" dot="bg-online">
+            {count('online') + count('in-use')}
+            <span className="text-base tracking-normal text-ink-muted"> / {list.length}</span>
+          </Readout>
+          <Readout label="In use now" dot="bg-tally" accent={live.length > 0}>
+            {count('in-use')}
+          </Readout>
+          <Readout label="Offline" dot="bg-line-strong">
+            <span className="text-ink-muted">{count('offline')}</span>
+          </Readout>
+          <Readout label="Viewers now">{live.length}</Readout>
+          <Readout label="Updates">{updates ? updates : <span className="text-ink-muted">0</span>}</Readout>
+        </section>
+      )}
+
+      <div className="flex flex-wrap items-start gap-6">
+        <section aria-label="Desktops" className="min-w-0 flex-[999_1_640px]">
+          {devices === null ? (
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(270px,1fr))] gap-4" aria-hidden>
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="aspect-[16/13] animate-pulse rounded-xl border border-line bg-surface" />
+              ))}
+            </div>
+          ) : devices.length === 0 ? (
+            <Empty manage={manage} personal={current.personal} onAdd={openAdd} />
+          ) : (
+            <DeviceBrowser devices={devices} onSettings={setEditing} />
+          )}
+        </section>
+
+        <aside className="grid min-w-0 flex-[1_1_300px] gap-4">
+          <section aria-label="Live now" className="overflow-hidden rounded-xl border border-line bg-surface shadow-pane">
+            <div className="flex items-center gap-2 px-4 py-3.5">
+              <span
+                className={`size-2 rounded-full ${live.length ? 'bg-tally shadow-[0_0_0_3px_color-mix(in_srgb,var(--tally)_25%,transparent)]' : 'bg-line-strong'}`}
+                aria-hidden
+              />
+              <h2 className="text-base font-semibold">Live now</h2>
+              <span className="flex-1" />
+              <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-ink-muted uppercase">
+                {live.length} session{live.length === 1 ? '' : 's'}
+              </span>
+            </div>
+            {live.length === 0 ? (
+              <p className="border-t border-line px-4 py-4 text-sm text-ink-muted">Nobody is connected right now.</p>
+            ) : (
+              live.map(({ d, v }) => (
+                <div key={v.sid} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2.5 border-t border-line px-4 py-3">
+                  <span className="grid size-7 place-items-center rounded-full border border-line bg-surface-sunken text-[11px] font-semibold uppercase">
+                    {(v.email ?? '··').slice(0, 2)}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium">
+                      {who(v)} on{' '}
+                      <Link to={`/desktops/${d.id}`} className="hover:underline">
+                        {d.name}
+                      </Link>
+                    </div>
+                    <div className="truncate font-mono text-xs text-ink-muted">
+                      {browser(v.userAgent)} · {since(v.since)}
+                    </div>
+                  </div>
+                  {canManage(d.role) && (
+                    <Button variant="ghost" size="sm" className="text-danger hover:text-danger" onClick={() => disconnect(d, v.sid)}>
+                      End
+                    </Button>
+                  )}
+                </div>
+              ))
+            )}
+          </section>
+
+          <section aria-label="Recent activity" className="overflow-hidden rounded-xl border border-line bg-surface shadow-pane">
+            <div className="flex items-center px-4 py-3.5">
+              <h2 className="text-base font-semibold">Activity</h2>
+              <span className="flex-1" />
+              <Link to={`/activity/${current.id}`} className="text-sm text-ink-muted hover:text-ink">
+                All
+              </Link>
+            </div>
+            {activity === null ? null : activity.length === 0 ? (
+              <p className="border-t border-line px-4 py-4 text-sm text-ink-muted">Nothing yet.</p>
+            ) : (
+              activity.map((a) => (
+                <div key={a.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-t border-line px-4 py-3 text-sm">
+                  <span className="min-w-0">
+                    <span className="font-medium">{a.actor ?? 'Someone'}</span> <span className="text-ink-muted">{describe(a)}</span>
+                  </span>
+                  <span className="font-mono text-xs text-ink-muted">{ago(a.at)}</span>
+                </div>
+              ))
+            )}
+          </section>
+        </aside>
+      </div>
 
       <AddDesktopDialog open={adding} onOpenChange={setAdding} joined={joined} workspaceId={current.id} />
-      <NewTeamDialog
-        open={newTeam}
-        onOpenChange={setNewTeam}
-        onCreated={(w) => {
-          setNewTeam(false);
-          setWorkspaces((ws) => [...ws, w]);
-          setCurrentId(w.id);
-        }}
-      />
       <SettingsDialog
         device={editing}
         workspaces={workspaces}
@@ -292,9 +227,30 @@ export default function Dashboard() {
         onSaved={() => {
           setEditing(null);
           void refresh();
-          void loadWorkspaces();
+          void reloadWorkspaces();
         }}
       />
+    </main>
+  );
+}
+
+function Empty({ manage, personal, onAdd }: { manage: boolean; personal: boolean; onAdd: () => void }) {
+  const c = 'absolute size-5 border-ink-muted';
+  return (
+    <div className="relative grid place-items-center gap-3 rounded-xl px-6 py-16 text-center">
+      <span className={`${c} top-0 left-0 border-t-2 border-l-2`} aria-hidden />
+      <span className={`${c} top-0 right-0 border-t-2 border-r-2`} aria-hidden />
+      <span className={`${c} bottom-0 left-0 border-b-2 border-l-2`} aria-hidden />
+      <span className={`${c} right-0 bottom-0 border-r-2 border-b-2`} aria-hidden />
+      <h2 className="text-lg font-semibold">No desktops {personal ? 'yet' : 'in this team yet'}</h2>
+      <p className="max-w-md text-sm text-ink-muted">
+        {manage ? 'Install the agent on a machine with a token from Add desktop, or move one here from its settings.' : 'An admin or owner of this team can add desktops.'}
+      </p>
+      {manage && (
+        <Button onClick={onAdd}>
+          <Plus /> Add desktop
+        </Button>
+      )}
     </div>
   );
 }

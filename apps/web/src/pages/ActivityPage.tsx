@@ -1,6 +1,6 @@
-import { ArrowLeft } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { useNavigate, useParams } from 'react-router';
+import AppShell from '@/components/AppShell';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { type Activity, ApiError, api, type Workspace } from '@/lib/api';
@@ -10,7 +10,7 @@ const HOURS: Record<number, string> = { 1: '1 hour', 8: '8 hours', 24: '1 day', 
 const ACTION_NAMES: Record<string, string> = { message: 'sent a message to', lock: 'locked', 'restart-agent': 'restarted the agent on', reboot: 'restarted' };
 
 /** One line per event: "alice@… renamed Build box". */
-function describe(a: Activity) {
+export function describe(a: Activity) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- shape depends on the kind
   const d = a.data as Record<string, any>;
   const desk = a.device?.name ?? 'a desktop';
@@ -85,14 +85,9 @@ export default function ActivityPage() {
   }, [id, load]);
 
   return (
-    <div className="min-h-svh bg-background">
-      <main className="mx-auto max-w-3xl px-5 py-6">
-        <Button variant="ghost" size="sm" asChild className="-ml-2">
-          <Link to="/">
-            <ArrowLeft /> Desktops
-          </Link>
-        </Button>
-        <h1 className="mt-3 text-2xl font-semibold">Activity</h1>
+    <AppShell workspaceId={id}>
+      <main className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:py-8">
+        <h1 className="text-[34px] leading-10 font-extrabold tracking-tight">Activity</h1>
         <p className="mb-4 text-sm text-muted-foreground">{workspace ? (workspace.personal ? 'Your personal workspace' : workspace.name) : ''}</p>
         {error && (
           <p role="alert" className="mb-4 text-sm text-destructive">
@@ -125,6 +120,6 @@ export default function ActivityPage() {
           </CardContent>
         </Card>
       </main>
-    </div>
+    </AppShell>
   );
 }

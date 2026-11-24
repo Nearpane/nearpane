@@ -3,6 +3,7 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from
 import { Link, useNavigate, useParams } from 'react-router';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
+import AppShell from '@/components/AppShell';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -88,8 +89,8 @@ export default function DesktopPage() {
   const linkOnly = device.info.access === 'link';
 
   return (
-    <div className="min-h-svh bg-background">
-      <main className="mx-auto max-w-4xl px-5 py-6">
+    <AppShell workspaceId={device.workspace.id}>
+      <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 lg:py-8">
         <BackLink />
         <div className="mt-3 mb-5 flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
@@ -169,7 +170,7 @@ export default function DesktopPage() {
           void refresh();
         }}
       />
-    </div>
+    </AppShell>
   );
 }
 

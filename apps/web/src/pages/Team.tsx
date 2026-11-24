@@ -1,14 +1,14 @@
-import { ArrowLeft, Check, Copy, UserMinus } from 'lucide-react';
+import { Check, Copy, UserMinus } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
+import AppShell from '@/components/AppShell';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ApiError, api, canManage, type Role, type User, type Workspace } from '@/lib/api';
-import { rememberWorkspace } from './Dashboard';
 
 interface Members {
   role: Role;
@@ -115,15 +115,8 @@ export default function Team() {
   const assignable: Role[] = owner ? ['owner', 'admin', 'member'] : ['admin', 'member'];
 
   return (
-    <div className="min-h-svh bg-background">
-      <header className="sticky top-0 z-10 flex items-center gap-3 border-b bg-background/80 px-5 py-3 backdrop-blur">
-        <Button variant="ghost" size="sm" asChild>
-          <Link to="/" onClick={() => rememberWorkspace(id)}>
-            <ArrowLeft /> Desktops
-          </Link>
-        </Button>
-      </header>
-      <main className="mx-auto grid max-w-3xl gap-5 px-5 py-6">
+    <AppShell workspaceId={id}>
+      <main className="mx-auto grid max-w-3xl gap-5 px-4 py-6 sm:px-6 lg:py-8">
         <div>
           <h1 className="text-2xl font-semibold">{ws.name}</h1>
           <p className="text-sm text-muted-foreground">
@@ -268,6 +261,6 @@ export default function Team() {
           </Card>
         )}
       </main>
-    </div>
+    </AppShell>
   );
 }
