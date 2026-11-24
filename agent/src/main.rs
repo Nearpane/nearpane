@@ -13,6 +13,7 @@ mod cursor;
 mod display;
 mod files;
 mod input;
+mod install;
 mod media;
 mod platform;
 mod rate;
@@ -67,6 +68,20 @@ enum Cmd {
         /// uses its own CA (a server on a private network).
         #[arg(long)]
         ca_file: Option<PathBuf>,
+        /// One-time token from the dashboard ("Add desktop"): the desktop joins
+        /// that account the first time the agent connects.
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// Add this desktop to an account with a one-time token from the
+    /// dashboard (restart the agent afterwards).
+    Enroll { token: String },
+    /// Who may connect: `account` (members of its account, via the dashboard,
+    /// and the link) or `link-only` (only the link; the server can't let
+    /// anyone in). Restart the agent afterwards.
+    Access {
+        #[arg(value_parser = ["account", "link-only"])]
+        mode: String,
     },
     /// Trust the service's own CA root certificate (PEM), or stop with --none.
     TrustCa {
@@ -79,6 +94,19 @@ enum Cmd {
     Link,
     /// Generate a new key (old links stop working).
     ResetKey,
+    /// Install this agent as a service that starts with the machine (Linux:
+    /// systemd, run with sudo; Windows: a logon task), create the device id
+    /// and key, and print the connect link.
+    Install(install::Opts),
+    /// Remove the service (the device id and key are kept).
+    Uninstall {
+        /// Linux: the user it was installed for (default: the one running sudo).
+        #[arg(long)]
+        user: Option<String>,
+    },
+    /// Check that GStreamer and every element the stream needs load (no
+    /// config or desktop needed). Exits non-zero if something is missing.
+    Check,
     /// Run the agent.
     Run {
         /// Display to share. Linux/X11: the X display name (default $DISPLAY, else :0).
@@ -125,6 +153,32 @@ fn default_signal_url(profile: &str) -> Result<String> {
     }
 }
 
+/// Elements the pipeline and webrtcbin create on every OS (webrtcbin builds
+/// some internally, e.g. appsrc for data channels). Capture elements are
+/// per platform (`platform::CAPTURE_ELEMENTS`); encoders are checked apart.
+const REQUIRED_ELEMENTS: &[&str] = &[
+    "queue", "capsfilter", "videoconvert", "h264parse", "rtph264pay", "webrtcbin", "appsrc", "appsink",
+    "nicesrc", "nicesink", "dtlssrtpenc", "dtlssrtpdec", "srtpenc", "srtpdec", "sctpenc", "sctpdec",
+    "rtpbin", "rtpfunnel", "rtprtxsend", "rtpstorage", "rtpulpfecenc", "rtpredenc",
+];
+
+/// Dashboard tokens look like `rdt_` + 32 base64url characters.
+fn check_token(t: &str) -> Result<String> {
+    let t = t.trim();
+    if !t.starts_with("rdt_") || t.len() > 100 || !t[4..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        anyhow::bail!("that isn't a dashboard token (they start with rdt_)");
+    }
+    Ok(t.to_string())
+}
+
+fn hostname() -> String {
+    #[cfg(windows)]
+    let h = std::env::var("COMPUTERNAME").ok();
+    #[cfg(not(windows))]
+    let h = std::fs::read_to_string("/proc/sys/kernel/hostname").ok().or_else(|| std::env::var("HOSTNAME").ok());
+    h.map(|h| h.trim().to_string()).filter(|h| !h.is_empty()).unwrap_or_else(|| "unknown".into())
+}
+
 /// A CA root certificate file, checked.
 fn read_ca(path: &std::path::Path) -> Result<String> {
     let pem = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
@@ -156,7 +210,7 @@ fn main() -> Result<()> {
     };
 
     match cli.cmd {
-        Cmd::Init { signal_url, web_url, force, ca_file } => {
+        Cmd::Init { signal_url, web_url, force, ca_file, token } => {
             if path.exists() && !force {
                 anyhow::bail!("{} already exists (use --force to replace it, or `link` to show it)", path.display());
             }
@@ -167,6 +221,7 @@ fn main() -> Result<()> {
             let web_url = web_url.unwrap_or_else(|| signal_url.replacen("wss://", "https://", 1).replacen("ws://", "http://", 1));
             let mut cfg = Config::new(signal_url, web_url);
             cfg.ca_cert = ca_file.as_deref().map(read_ca).transpose()?;
+            cfg.enroll_token = token.map(|t| check_token(&t)).transpose()?;
             cfg.save(&path)?;
             println!("Saved {}\n\nConnect link (keep it secret, it grants full access):\n\n  {}\n", path.display(), cfg.connect_link());
         }
@@ -178,6 +233,40 @@ fn main() -> Result<()> {
                 Some(_) => println!("Saved; the agent now also trusts that CA. Restart the agent."),
                 None => println!("Saved; the agent trusts only public CAs. Restart the agent."),
             }
+        }
+        Cmd::Enroll { token } => {
+            let mut cfg = Config::load(&path)?;
+            cfg.enroll_token = Some(check_token(&token)?);
+            cfg.save(&path)?;
+            println!("Saved; the desktop joins the account when the agent next connects. Restart the agent.");
+        }
+        Cmd::Access { mode } => {
+            let mut cfg = Config::load(&path)?;
+            cfg.link_only = mode == "link-only";
+            cfg.save(&path)?;
+            match (cfg.link_only, cfg.account.is_some()) {
+                (true, _) => println!("Link only: only the connect link works; the dashboard shows status but can't connect. Restart the agent."),
+                (false, true) => println!("Members of the account can connect from the dashboard (the link works too). Restart the agent."),
+                (false, false) => println!("Saved. This desktop isn't in an account yet (`rdesk-agent enroll <token>`), so only the link works."),
+            }
+        }
+        Cmd::Install(o) => install::install(o)?,
+        Cmd::Uninstall { user } => install::uninstall(user)?,
+        Cmd::Check => {
+            gst::init()?;
+            println!("{}", gst::version_string());
+            let missing: Vec<&str> = REQUIRED_ELEMENTS
+                .iter()
+                .chain(platform::CAPTURE_ELEMENTS)
+                .copied()
+                .filter(|e| gst::ElementFactory::find(e).is_none())
+                .collect();
+            let encoders: Vec<&str> = ["x264enc", "openh264enc"].into_iter().filter(|e| gst::ElementFactory::find(e).is_some()).collect();
+            println!("H.264 encoders: {}", if encoders.is_empty() { "none".to_string() } else { encoders.join(", ") });
+            if !missing.is_empty() || encoders.is_empty() {
+                anyhow::bail!("missing GStreamer elements: {}", missing.join(" "));
+            }
+            println!("all {} required elements present", REQUIRED_ELEMENTS.len() + platform::CAPTURE_ELEMENTS.len());
         }
         Cmd::Link => println!("{}", Config::load(&path)?.connect_link()),
         Cmd::ResetKey => {
@@ -205,13 +294,13 @@ fn main() -> Result<()> {
                 fast_bitrate_kbps: fast_bitrate_kbps.clamp(300, 100_000),
                 allow_resize: !no_resize,
             };
-            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run(cfg, opts))?;
+            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run(cfg, path, opts))?;
         }
     }
     Ok(())
 }
 
-async fn run(cfg: Config, opts: MediaOpts) -> Result<()> {
+async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts) -> Result<()> {
     gst::init()?;
     match opts.desktop.screen_size() {
         Ok((w, h)) => tracing::info!("sharing {} at {w}x{h}", opts.desktop.describe()),
@@ -219,13 +308,22 @@ async fn run(cfg: Config, opts: MediaOpts) -> Result<()> {
     }
 
     let key = Arc::new(cfg.key_bytes()?);
+    let gates = Arc::new(media::Gates::new(opts.allow_resize));
     let input = opts.desktop.spawn_input()?;
     let active_dc: Arc<Mutex<Option<gst_webrtc::WebRTCDataChannel>>> = Arc::default();
     let active_file_dc: Arc<Mutex<Option<gst_webrtc::WebRTCDataChannel>>> = Arc::default();
     let clip = {
         let active_dc = active_dc.clone();
         let active_file_dc = active_file_dc.clone();
+        let gates = gates.clone();
         clipboard::spawn(opts.desktop.clone(), move |data| {
+            let allowed = match data {
+                clipboard::ClipData::Files(_) => gates.files(),
+                _ => gates.clipboard(),
+            };
+            if !allowed {
+                return;
+            }
             if let clipboard::ClipData::Files(paths) = data {
                 if let Some(dc) = active_file_dc.lock().unwrap().as_ref() {
                     files::offer(dc, paths);
@@ -258,13 +356,25 @@ async fn run(cfg: Config, opts: MediaOpts) -> Result<()> {
     tracing::info!("device {}; signaling {}", cfg.device_id, cfg.signal_url);
     let mut backoff = Duration::from_secs(1);
     let mut lockout = Lockout::default();
+    // Settings from the dashboard override the command line while connected.
+    let mut current_opts = opts.clone();
     loop {
         let started = Instant::now();
         let (ws_tx, ws_rx) = mpsc::unbounded_channel();
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
-        let links = Links { key: key.clone(), ws: ws_tx, ctl: ctl_tx, input: input.clone(), clip: clip.clone(), active_dc: active_dc.clone(), active_file_dc: active_file_dc.clone(), cursor: cursor.clone() };
-        let mut agent = Agent { opts: opts.clone(), links, sessions: HashMap::new(), lockout: &mut lockout };
-        match connection(&cfg, &mut agent, ws_rx, ctl_rx).await {
+        let links = Links { key: key.clone(), ws: ws_tx, ctl: ctl_tx, input: input.clone(), clip: clip.clone(), active_dc: active_dc.clone(), active_file_dc: active_file_dc.clone(), cursor: cursor.clone(), gates: gates.clone() };
+        let mut agent = Agent {
+            opts: current_opts.clone(),
+            base_opts: &opts,
+            links,
+            sessions: HashMap::new(),
+            lockout: &mut lockout,
+            cfg: &mut cfg,
+            cfg_path: &cfg_path,
+        };
+        let result = connection(&mut agent, ws_rx, ctl_rx).await;
+        current_opts = agent.opts.clone();
+        match result {
             Ok(()) => tracing::warn!("signaling connection closed"),
             Err(e) => tracing::warn!("signaling error: {e:#}"),
         }
@@ -278,17 +388,21 @@ async fn run(cfg: Config, opts: MediaOpts) -> Result<()> {
 }
 
 async fn connection(
-    cfg: &Config,
     agent: &mut Agent<'_>,
     mut ws_rx: mpsc::UnboundedReceiver<Value>,
     mut ctl_rx: mpsc::UnboundedReceiver<Ctl>,
 ) -> Result<()> {
-    let tls = tls::connector(cfg.ca_cert.as_deref()).context("CA certificate in the config")?;
-    let (ws, _) = tokio_tungstenite::connect_async_tls_with_config(cfg.agent_ws_url(), None, false, tls)
+    let tls = tls::connector(agent.cfg.ca_cert.as_deref()).context("CA certificate in the config")?;
+    let (ws, _) = tokio_tungstenite::connect_async_tls_with_config(agent.cfg.agent_ws_url(), None, false, tls)
         .await
         .context("connect to signaling server")?;
     let (mut sink, mut stream) = ws.split();
-    sink.send(Message::Text(json!({ "type": "register", "secret": cfg.register_secret }).to_string())).await?;
+    sink.send(Message::Text(json!({ "type": "register", "secret": agent.cfg.register_secret }).to_string())).await?;
+    // Queued now, sent right after the register message.
+    agent.report_status();
+    if let Some(token) = agent.cfg.enroll_token.clone() {
+        agent.send(json!({ "type": "enroll", "token": token }));
+    }
     let mut keepalive = tokio::time::interval(Duration::from_secs(25));
     loop {
         tokio::select! {
@@ -340,13 +454,19 @@ enum State {
 struct Session {
     ice: Vec<IceServer>,
     state: State,
+    /// The handshake key: the device key, or the session key of a server pass.
+    key: Arc<Vec<u8>>,
 }
 
 struct Agent<'a> {
+    /// Options for new sessions: the command line's, overridden by dashboard settings.
     opts: MediaOpts,
+    base_opts: &'a MediaOpts,
     links: Links,
     sessions: HashMap<String, Session>,
     lockout: &'a mut Lockout,
+    cfg: &'a mut Config,
+    cfg_path: &'a std::path::Path,
 }
 
 impl Agent<'_> {
@@ -366,8 +486,54 @@ impl Agent<'_> {
                 *self.links.active_file_dc.lock().unwrap() = None;
                 let _ = self.links.input.send(input::InputEvent::Reset);
                 tracing::info!("[{sid}] session ended");
+                self.send(json!({ "type": "status", "active": false }));
             }
         }
+    }
+
+    /// Tell the server what to show on the dashboard.
+    fn report_status(&self) {
+        let screen = self.opts.desktop.screen_size().ok().map(|(w, h)| [w, h]);
+        self.send(json!({ "type": "status", "info": {
+            "hostname": hostname(),
+            "os": std::env::consts::OS,
+            "desktop": self.opts.desktop.describe(),
+            "version": env!("CARGO_PKG_VERSION"),
+            "screen": screen,
+            "access": self.cfg.access(),
+        }}));
+    }
+
+    fn save_config(&self) {
+        if let Err(e) = self.cfg.save(self.cfg_path) {
+            tracing::error!("saving {}: {e:#}", self.cfg_path.display());
+        }
+    }
+
+    /// Dashboard settings: each present key overrides the command line.
+    fn apply_settings(&mut self, s: &Value) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let num = |k: &str, lo: u32, hi: u32| s.get(k).and_then(Value::as_u64).map(|v| (v as u32).clamp(lo, hi));
+        let flag = |k: &str| s.get(k).and_then(Value::as_bool);
+        let base = self.base_opts;
+        self.opts.fps = num("fps", 5, 60).unwrap_or(base.fps);
+        self.opts.bitrate_kbps = num("bitrateKbps", 300, 50_000).unwrap_or(base.bitrate_kbps);
+        self.opts.fast_fps = num("fastFps", 5, 60).unwrap_or(base.fast_fps);
+        self.opts.fast_bitrate_kbps = num("fastBitrateKbps", 300, 100_000).unwrap_or(base.fast_bitrate_kbps);
+        self.opts.allow_resize = flag("allowResize").unwrap_or(base.allow_resize);
+        self.links.gates.resize.store(self.opts.allow_resize, Relaxed);
+        self.links.gates.clipboard.store(flag("clipboard").unwrap_or(true), Relaxed);
+        self.links.gates.files.store(flag("fileTransfer").unwrap_or(true), Relaxed);
+        tracing::info!(
+            "settings: {} fps / {} kbps ({} fps / {} kbps on a LAN), resize {}, clipboard {}, files {}",
+            self.opts.fps,
+            self.opts.bitrate_kbps,
+            self.opts.fast_fps,
+            self.opts.fast_bitrate_kbps,
+            self.opts.allow_resize,
+            self.links.gates.clipboard(),
+            self.links.gates.files()
+        );
     }
 
     fn end_all(&mut self) {
@@ -394,36 +560,84 @@ impl Agent<'_> {
         let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default();
 
         match ty {
-            "registered" => tracing::info!("registered with signaling server; waiting for browsers"),
+            "registered" => match &self.cfg.account {
+                Some(a) if !self.cfg.link_only => tracing::info!("registered; in account workspace {:?}; waiting for browsers", a.workspace),
+                Some(_) => tracing::info!("registered; link only (the dashboard can't connect); waiting for browsers"),
+                None => tracing::info!("registered with signaling server; waiting for browsers"),
+            },
+            "enrolled" => {
+                let (Some(key), Some(ws)) = (v.get("serverKey").and_then(Value::as_str), v.get("workspace").and_then(Value::as_str)) else { return };
+                if auth::unb64(key).is_none_or(|k| k.len() != 32) {
+                    return tracing::error!("enrollment: the server sent a malformed key");
+                }
+                tracing::info!("joined account workspace {ws:?}; its members can connect from the dashboard");
+                self.cfg.account = Some(config::Account { server_key: key.to_string(), workspace: ws.to_string() });
+                self.cfg.enroll_token = None;
+                self.save_config();
+                self.report_status();
+            }
+            "unenrolled" => {
+                if self.cfg.account.take().is_some() {
+                    tracing::info!("removed from its account; only the connect link works now");
+                    self.save_config();
+                    self.report_status();
+                }
+            }
+            "settings" => self.apply_settings(v.get("settings").unwrap_or(&Value::Null)),
+            "error" if s("code") == "enroll" => {
+                tracing::error!("enrollment failed: {}", s("message"));
+                self.cfg.enroll_token = None;
+                self.save_config();
+            }
             "error" if s("code") == "taken" => tracing::error!(
                 "the signaling server says another agent owns this device id; \
                  if this config was copied from another machine, run `rdesk-agent init --force` for a new id"
             ),
             "client-joined" => {
                 let ice = serde_json::from_value(v.get("iceServers").cloned().unwrap_or_default()).unwrap_or_default();
-                self.sessions.insert(sid, Session { ice, state: State::Joined });
+                self.sessions.insert(sid, Session { ice, state: State::Joined, key: self.links.key.clone() });
             }
             "client-left" | "bye" => self.drop_session(&sid),
             "hello" => {
                 let cnonce = s("cnonce");
+                let pass = s("pass");
+                // A server pass, if this desktop accepts them (in an account, not link-only).
+                let server_key = self.cfg.account.as_ref().filter(|_| !self.cfg.link_only).map(|a| a.server_key.clone());
+                let device_id = self.cfg.device_id.clone();
                 let Some(sess) = self.sessions.get_mut(&sid) else { return };
                 if !matches!(sess.state, State::Joined) || cnonce.is_empty() || cnonce.len() > 128 {
                     return;
                 }
+                if !pass.is_empty() {
+                    let Some(server_key) = server_key else {
+                        return self.bye(&sid, "this desktop accepts only its connect link");
+                    };
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    match auth::verify_pass(&server_key, pass, &device_id, &sid, now) {
+                        Ok(p) => {
+                            tracing::info!("[{sid}] connect pass for {}", p.user);
+                            sess.key = Arc::new(p.session_key);
+                        }
+                        Err(e) => {
+                            tracing::warn!("[{sid}] rejected connect pass: {e}");
+                            return self.bye(&sid, "connect pass rejected");
+                        }
+                    }
+                }
                 let nonce = auth::random_b64(16);
-                let proof = auth::mac(&self.links.key, "agent", &sid, cnonce);
+                let proof = auth::mac(&sess.key, "agent", &sid, cnonce);
                 sess.state = State::Challenged { nonce: nonce.clone() };
                 self.send(json!({ "type": "challenge", "sid": sid, "nonce": nonce, "proof": proof }));
             }
             "auth" => {
-                let nonce = match self.sessions.get(&sid) {
-                    Some(Session { state: State::Challenged { nonce }, .. }) => nonce.clone(),
+                let (nonce, key) = match self.sessions.get(&sid) {
+                    Some(Session { state: State::Challenged { nonce }, key, .. }) => (nonce.clone(), key.clone()),
                     _ => return,
                 };
                 if self.lockout.locked() {
                     return self.bye(&sid, "too many failed attempts; try again later");
                 }
-                if !auth::verify(&self.links.key, "client", &sid, &nonce, s("mac")) {
+                if !auth::verify(&key, "client", &sid, &nonce, s("mac")) {
                     tracing::warn!("[{sid}] authentication failed");
                     self.lockout.fail();
                     return self.bye(&sid, "authentication failed");
@@ -435,10 +649,13 @@ impl Agent<'_> {
                     self.bye(&other, "another browser connected");
                 }
                 let ice = self.sessions[&sid].ice.clone();
-                match Peer::start(&sid, &self.opts, &ice, &self.links) {
+                // The offer is MACed with this session's handshake key.
+                let links = Links { key, ..self.links.clone() };
+                match Peer::start(&sid, &self.opts, &ice, &links) {
                     Ok(peer) => {
                         tracing::info!("[{sid}] authenticated; streaming");
                         self.sessions.get_mut(&sid).unwrap().state = State::Active(peer);
+                        self.send(json!({ "type": "status", "active": true }));
                     }
                     Err(e) => {
                         tracing::error!("[{sid}] could not start stream: {e:#}");
@@ -448,7 +665,8 @@ impl Agent<'_> {
             }
             "answer" => {
                 let sdp = s("sdp");
-                if !auth::verify(&self.links.key, "answer", &sid, sdp, s("mac")) {
+                let Some(key) = self.sessions.get(&sid).map(|s| s.key.clone()) else { return };
+                if !auth::verify(&key, "answer", &sid, sdp, s("mac")) {
                     return self.bye(&sid, "answer failed integrity check");
                 }
                 let res = match self.sessions.get(&sid) {

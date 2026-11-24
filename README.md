@@ -64,15 +64,17 @@ are git-ignored; commit only templates with `example.com` placeholders.
 
 ## Develop locally
 
-Requirements: Rust (rustup), Node 20+, GStreamer, and for the virtual desktop Xvfb + XFCE:
+Requirements: Rust (rustup), Node 20+, PostgreSQL, GStreamer, and for the virtual desktop Xvfb + XFCE:
 
 ```bash
 sudo apt install build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   libgstreamer-plugins-bad1.0-dev gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-x \
-  gstreamer1.0-nice x11-xserver-utils xvfb xfce4
+  gstreamer1.0-nice x11-xserver-utils xvfb xfce4 postgresql
+sudo -u postgres createuser -s "$USER" && createdb rdesk_dev && createdb rdesk_test
 ```
 
 ```bash
+export DATABASE_URL=postgresql:///rdesk_dev
 scripts/dev.sh      # signal server + virtual desktop on :20 + dev agent; prints the link
 ```
 
@@ -89,10 +91,12 @@ Xorg with the dummy driver runs as a normal user when started directly
 RESIZE=1 DISPLAY_NUM=23 scripts/dev.sh
 ```
 
-Tests: `cd signal && npm test` and `cd agent && cargo test`.
+Tests: `TEST_DATABASE_URL=postgresql:///rdesk_test npm test` in `signal/` (it wipes
+that database) and `cargo test` in `agent/`.
 
 Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|openh264|x264|va|nvenc`,
-`--fps` (default 30), `--bitrate-kbps` (default 4000), `--no-resize`.
+`--fps` (default 30), `--bitrate-kbps` (default 4000), `--fast-fps` / `--fast-bitrate-kbps`
+(on a LAN, default 60 / 20000), `--no-resize`. Dashboard settings override these.
 
 ## Deploy the hosted service
 
@@ -141,6 +145,39 @@ Then build the agent that end users install:
 cd agent && RDESK_PROD_SIGNAL_URL=wss://rdesk.example.com cargo build --release
 ```
 
+## Accounts and the dashboard
+
+The server has accounts (email + password) and a dashboard at `/`: each user
+sees their desktops with live status (online / in use / last seen, hostname,
+OS, resolution, agent version), connects with one click, and changes
+settings (frame rate and bitrate caps, LAN caps, resizing, clipboard, file
+transfer) that the agent applies without a restart (video settings from the
+next connection). Data lives in PostgreSQL (`DATABASE_URL`;
+`install-server.sh` sets up a local one). Every user gets a personal
+workspace that owns their desktops, so teams later are more members in a
+workspace. `SIGNUP=closed` stops new sign-ups.
+
+Adding a desktop: **Add desktop** shows an install command with a one-time
+token (valid an hour); `rdesk-agent install --token …` (or `rdesk-agent
+enroll <token>` on an existing install) joins the desktop to the account.
+
+Who can connect is chosen per desktop, on that machine:
+
+- `rdesk-agent access account` (default once in an account): members of the
+  workspace connect from the dashboard. The server signs a short-lived pass
+  (Ed25519; the agent pinned the server's key when it joined) carrying a fresh
+  session key, and the handshake runs with that key (`signal/passes.js`). The
+  server can therefore let people in, like most hosted remote-desktop services.
+- `rdesk-agent access link-only`: only the connect link's key works; the
+  dashboard still shows the status but can't connect, and neither can anyone
+  who controls the server. Only changeable on the machine itself.
+
+The connect link works in both modes, and desktops in no account work exactly
+as before (link only).
+
+Tests: `cd signal && npm test` needs a PostgreSQL database it may wipe
+(`TEST_DATABASE_URL`, default `postgres://rdesk@127.0.0.1:55432/rdesk_test`).
+
 ## Single-file agent (Linux)
 
 ```bash
@@ -158,18 +195,45 @@ System tools the agent starts (xrandr, cvt) get the normal environment back.
 The build fails if any element the pipeline or webrtcbin creates is missing.
 
 glibc isn't bundled, so the file runs on systems with the build machine's glibc
-or newer: build on the oldest distribution you want to support (with GStreamer
-1.22+, e.g. built from source on AlmaLinux 8 / glibc 2.28 for broad coverage).
-Resizing still needs `xrandr` and `cvt` on the machine.
+or newer. CI (`.github/workflows/linux.yml`) builds it on Debian 12, so it
+runs on glibc 2.36+ (Debian 12+, Ubuntu 23.04+, Fedora 37+, RHEL/Alma/Rocky
+10), checks it with `rdesk-agent check` on clean Debian, Ubuntu and Fedora
+images without GStreamer, and uploads it as the workflow artifact
+`rdesk-agent-linux-x86_64`. Ubuntu 22.04 (glibc 2.35) would need a build on
+an older base with GStreamer 1.22+ from source. Resizing still needs `xrandr`
+and `cvt` on the machine (install.sh installs them).
 
-## Install the agent (end user's server)
+`rdesk-agent check` loads GStreamer and reports any element the stream needs
+that is missing, on any install (bundle, apt GStreamer, Windows package).
+
+## Install the agent (end user's machine)
+
+Every successful build of `main` is published to the **nightly** release
+(GitHub Releases, tag `nightly`). The agent installs itself, so one file is
+all a machine needs:
 
 ```bash
-sudo deploy/agent/install.sh --user alice --binary agent/target/release/rdesk-agent --desktop
+gh release download nightly -R Nearpane/nearpane -p rdesk-agent-linux-x86_64   # or the release page
+chmod +x rdesk-agent-linux-x86_64
+sudo ./rdesk-agent-linux-x86_64 install --desktop
 ```
 
-`--desktop` installs a headless Xorg (dummy driver, resizable) + XFCE. Leave it
-off to share an existing X session. The agent runs with the `prod` profile.
+It installs the service for the user who ran sudo (or `--user alice`), creates
+the device id and key, and prints the connect link. `--desktop` adds a
+headless Xorg (dummy driver, resizable) + XFCE; leave it off to share an
+existing X session. Add `--signal wss://…` if the build has no service URL
+built in (repository variable `RDESK_PROD_SIGNAL_URL` unset), and `--ca-file
+rdesk-ca.crt` for a server installed with `--lan`. `sudo ./rdesk-agent-linux-x86_64
+uninstall` removes it again (the device id and key are kept). The agent runs
+with the `prod` profile.
+
+On Windows: unzip `rdesk-agent-windows-x86_64.zip` and run
+`rdesk-agent.exe install` (same `--signal` / `--ca-file`) in an Administrator
+PowerShell; see "Windows agent".
+
+The installer the agent runs is `deploy/agent/install.sh` (built in), which
+also works on its own with `--binary`: a single-file build, or a plain
+`cargo build --release` binary, in which case GStreamer comes from apt.
 
 ## Windows agent
 
@@ -188,7 +252,7 @@ Needs Rust (MSVC), the GStreamer 1.22+ MSVC x86_64 runtime and devel installers
 Administrator, so the agent can also control elevated windows):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1      # -Uninstall to remove
+.\rdesk-agent.exe install        # runs install.ps1 next to it; uninstall to remove
 ```
 
 It installs to `%LOCALAPPDATA%\Programs\rdesk`, creates the device id and key,

@@ -32,6 +32,26 @@ pub struct Config {
     /// addition to the public CAs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca_cert: Option<String>,
+    /// Set once this desktop has joined an account (`install --token`):
+    /// passes signed with this server key let the account's members in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<Account>,
+    /// Accept only the link's key, never server passes, even in an account:
+    /// the server then can't let anyone in. Only changeable on this machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link_only: bool,
+    /// One-time token from the dashboard, used on the next connection to the
+    /// server and then dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enroll_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Account {
+    /// The server's Ed25519 public key (raw, base64url).
+    pub server_key: String,
+    /// The workspace it joined (for display).
+    pub workspace: String,
 }
 
 impl Config {
@@ -43,6 +63,9 @@ impl Config {
             signal_url,
             web_url,
             ca_cert: None,
+            account: None,
+            link_only: false,
+            enroll_token: None,
         }
     }
 
@@ -52,6 +75,15 @@ impl Config {
             bail!("key must be 32 bytes");
         }
         Ok(k)
+    }
+
+    /// "account" if server passes are accepted, else "link".
+    pub fn access(&self) -> &'static str {
+        if self.account.is_some() && !self.link_only {
+            "account"
+        } else {
+            "link"
+        }
     }
 
     pub fn connect_link(&self) -> String {

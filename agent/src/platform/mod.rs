@@ -81,6 +81,14 @@ pub trait Desktop: Send + Sync {
     fn set_clipboard_files(&self, paths: &[PathBuf]) -> Result<()>;
 }
 
+/// GStreamer elements `capture_source` uses here (`rdesk-agent check`).
+#[cfg(target_os = "linux")]
+pub const CAPTURE_ELEMENTS: &[&str] = &["ximagesrc"];
+#[cfg(windows)]
+pub const CAPTURE_ELEMENTS: &[&str] = &["d3d11screencapturesrc", "d3d11convert", "d3d11download"];
+#[cfg(not(any(target_os = "linux", windows)))]
+pub const CAPTURE_ELEMENTS: &[&str] = &[];
+
 /// A system program to run (xrandr, …). When the agent runs from the
 /// single-file bundle, the launcher pointed the library and plugin paths at
 /// the bundled runtime; system programs get the environment they'd normally

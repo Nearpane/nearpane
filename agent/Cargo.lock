@@ -1085,6 +1085,7 @@ dependencies = [
  "hmac",
  "png 0.17.16",
  "rand",
+ "ring",
  "rustls",
  "rustls-pki-types",
  "serde",

@@ -14,6 +14,8 @@ on:
 jobs:
   agent:
     runs-on: windows-latest
+    permissions:
+      contents: write # the nightly release
     env:
       # Older releases move off the download server; keep this current.
       GST_VERSION: '1.26.11'
@@ -69,3 +71,20 @@ jobs:
         with:
           name: rdesk-agent-windows-x86_64
           path: dist/rdesk-agent-windows-x86_64.zip
+
+      # Latest main build at a fixed address: the "nightly" release.
+      - name: Upload to the nightly release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          R="$GITHUB_REPOSITORY"
+          if gh release view nightly -R "$R" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$R/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh release create nightly -R "$R" --prerelease --target "$GITHUB_SHA" --title "Nightly" \
+              --notes "Latest successful build of main." ||
+              gh release view nightly -R "$R" >/dev/null # the Linux workflow may have created it meanwhile
+          fi
+          gh release upload nightly dist/rdesk-agent-windows-x86_64.zip -R "$R" --clobber

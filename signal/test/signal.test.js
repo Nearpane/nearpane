@@ -3,10 +3,13 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocket } from 'ws';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createPublicKey, verify } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import pg from 'pg';
 import { createRegistry, createSignalServer, iceServersFor } from '../server.js';
+import { openDb } from '../db.js';
 import {
   b64urlEncode,
   importDeviceKey,
@@ -19,11 +22,25 @@ import {
 const DEVICE = 'testdevice0001';
 const KEY = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
 const SECRET = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
+// A throwaway database; every run starts from an empty schema.
+const DB_URL = process.env.TEST_DATABASE_URL ?? 'postgres://rdesk@127.0.0.1:55432/rdesk_test';
 let srv;
 let base;
+let http;
+let db;
+
+async function resetDb() {
+  const c = new pg.Client({ connectionString: DB_URL });
+  await c.connect();
+  await c.query('drop schema public cascade; create schema public;');
+  await c.end();
+}
 
 before(async () => {
-  srv = createSignalServer({
+  await resetDb();
+  db = await openDb(DB_URL);
+  srv = await createSignalServer({
+    db,
     port: 0,
     host: '127.0.0.1',
     webRoot: new URL('../../web/', import.meta.url).pathname,
@@ -35,16 +52,18 @@ before(async () => {
   });
   await new Promise((r) => srv.http.listen(0, '127.0.0.1', r));
   base = `ws://127.0.0.1:${srv.http.address().port}`;
+  http = `http://127.0.0.1:${srv.http.address().port}`;
 });
 
-after(() => {
+after(async () => {
   for (const ws of srv.wss.clients) ws.terminate();
   srv.http.close();
+  await db.end();
 });
 
 /** Collects JSON messages and lets a test await the next one of a given type. */
-function connect(path) {
-  const ws = new WebSocket(base + path);
+function connect(path, headers = {}) {
+  const ws = new WebSocket(base + path, { headers });
   const queue = [];
   const waiters = [];
   ws.on('message', (d) => {
@@ -201,28 +220,173 @@ test('agents that do not register are dropped', async () => {
   assert.equal(await weak.closed, 4003);
 });
 
-test('claims survive a restart via the state file', async () => {
+test('claims live in the database; old state files are imported once', async () => {
+  const reg = createRegistry(db);
+  assert.ok(await reg.claim('dbdevice0001', SECRET));
+  assert.ok(await reg.claim('dbdevice0001', SECRET));
+  assert.equal(await reg.claim('dbdevice0001', 'x'.repeat(43)), false);
+
   const dir = mkdtempSync(join(tmpdir(), 'rdesk-'));
   try {
     const file = join(dir, 'devices.json');
-    const r1 = createRegistry(file);
-    assert.ok(r1.claim('dev1', SECRET));
-    await r1.flushed();
-    const r2 = createRegistry(file);
-    assert.equal(r2.size, 1);
-    assert.ok(r2.claim('dev1', SECRET));
-    assert.equal(r2.claim('dev1', 'x'.repeat(43)), false);
+    const { createHash } = await import('node:crypto');
+    const h = createHash('sha256').update(SECRET).digest('hex');
+    writeFileSync(file, JSON.stringify({ legacydevice01: { h, seen: Date.now() } }));
+    const s2 = await createSignalServer({ db, stateFile: file, webRoot: '/nonexistent', stunUrls: [], turnUrls: [] });
+    s2.http.close();
+    assert.ok(!existsSync(file) && existsSync(`${file}.imported`), 'file renamed after import');
+    assert.ok(await reg.claim('legacydevice01', SECRET));
+    assert.equal(await reg.claim('legacydevice01', 'y'.repeat(43)), false);
   } finally {
     rmSync(dir, { recursive: true });
   }
 });
 
-test('unused claims expire', () => {
-  let t = 0;
-  const r = createRegistry('', () => t);
-  assert.ok(r.claim('dev1', SECRET));
-  t += 179 * 24 * 3600 * 1000;
-  assert.equal(r.claim('dev1', 'y'.repeat(43)), false);
-  t += 2 * 24 * 3600 * 1000; // 181 days since the owner last registered
-  assert.ok(r.claim('dev1', 'y'.repeat(43)));
+test('unused claims expire, but never for desktops in a workspace', async () => {
+  const reg = createRegistry(db);
+  assert.ok(await reg.claim('olddevice0001', SECRET));
+  assert.ok(await reg.claim('olddevice0002', SECRET));
+  await db.query(`update devices set last_seen = now() - interval '181 days' where id in ('olddevice0001', 'olddevice0002')`);
+  const w = (await db.query(`insert into workspaces (name) values ('w') returning id`)).rows[0];
+  await db.query('update devices set workspace_id = $1 where id = $2', [w.id, 'olddevice0002']);
+  assert.ok(await reg.claim('olddevice0001', 'y'.repeat(43)), 'abandoned id is free again');
+  assert.equal(await reg.claim('olddevice0002', 'y'.repeat(43)), false, 'owned by a workspace');
+});
+
+// --- accounts, enrollment, passes -------------------------------------------
+
+async function api(method, path, body, cookie) {
+  const res = await fetch(http + path, {
+    method,
+    headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const setCookie = res.headers.get('set-cookie');
+  return { status: res.status, body: await res.json().catch(() => null), cookie: setCookie?.split(';')[0] };
+}
+
+async function signup(email) {
+  const r = await api('POST', '/api/signup', { email, password: 'correct horse battery' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  return r.cookie;
+}
+
+test('sign up, log in, log out', async () => {
+  const cookie = await signup('alice@example.com');
+  assert.match(cookie, /^rdesk_session=/);
+  assert.equal((await api('GET', '/api/me', null, cookie)).body.user.email, 'alice@example.com');
+  assert.equal((await api('POST', '/api/signup', { email: 'ALICE@example.com', password: 'another long one' })).status, 409);
+  assert.equal((await api('POST', '/api/signup', { email: 'bob@example.com', password: 'short' })).status, 400);
+  assert.equal((await api('POST', '/api/login', { email: 'alice@example.com', password: 'wrong password!' })).status, 401);
+  const again = await api('POST', '/api/login', { email: 'Alice@Example.com', password: 'correct horse battery' });
+  assert.equal(again.status, 200);
+  await api('POST', '/api/logout', {}, again.cookie);
+  assert.equal((await api('GET', '/api/me', null, again.cookie)).status, 401);
+  assert.equal((await api('GET', '/api/me', null, cookie)).status, 200, 'other sessions stay');
+});
+
+test('state-changing API calls must be same-origin JSON', async () => {
+  const cookie = await signup('csrf@example.com');
+  const form = await fetch(`${http}/api/enroll-tokens`, { method: 'POST', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: 'a=1' });
+  assert.equal(form.status, 415);
+  const cross = await fetch(`${http}/api/enroll-tokens`, { method: 'POST', headers: { cookie, 'content-type': 'application/json', origin: 'https://evil.example' }, body: '{}' });
+  assert.equal(cross.status, 403);
+});
+
+/** Agent that reports `access` right behind its register message, like the real one. */
+async function onlineAgent(id, access) {
+  const a = connect(`/ws/agent?id=${id}`);
+  await a.opened;
+  a.send({ type: 'register', secret: SECRET });
+  a.send({ type: 'status', info: { hostname: `host-${id}`, os: 'linux', access, screen: [1280, 800] } });
+  await a.next('registered');
+  return a;
+}
+
+test('a desktop joins an account with a one-time token and shows up with its status', async () => {
+  const cookie = await signup('owner@example.com');
+  const { token } = (await api('POST', '/api/enroll-tokens', {}, cookie)).body;
+  assert.match(token, /^rdt_/);
+
+  const agent = await onlineAgent('enrolldevice01', 'link');
+  agent.send({ type: 'enroll', token });
+  const enrolled = await agent.next('enrolled');
+  assert.equal(enrolled.workspace, 'owner@example.com');
+  assert.equal(enrolled.serverKey, srv.signing.publicKey);
+  await agent.next('settings');
+
+  // Tokens are single-use.
+  const other = await onlineAgent('enrolldevice02', 'link');
+  other.send({ type: 'enroll', token });
+  assert.equal((await other.next('error')).code, 'enroll');
+
+  agent.send({ type: 'status', active: true });
+  await new Promise((r) => setTimeout(r, 100));
+  const { devices } = (await api('GET', '/api/devices', null, cookie)).body;
+  assert.equal(devices.length, 1);
+  assert.equal(devices[0].id, 'enrolldevice01');
+  assert.equal(devices[0].name, 'host-enrolldevice01');
+  assert.equal(devices[0].online, true);
+  assert.equal(devices[0].active, true);
+  assert.deepEqual(devices[0].info.screen, [1280, 800]);
+
+  // Other users don't see it or get to change it.
+  const stranger = await signup('stranger@example.com');
+  assert.equal((await api('GET', '/api/devices', null, stranger)).body.devices.length, 0);
+  assert.equal((await api('PATCH', '/api/devices/enrolldevice01', { name: 'x' }, stranger)).status, 404);
+
+  // Settings are validated, stored and pushed to the agent.
+  const patched = await api('PATCH', '/api/devices/enrolldevice01', { name: 'Build box', settings: { fps: 45, bogus: 1, fileTransfer: 'yes' } }, cookie);
+  assert.equal(patched.body.device.name, 'Build box');
+  assert.deepEqual(patched.body.device.settings, { fps: 45 });
+  assert.deepEqual((await agent.next('settings')).settings, { fps: 45 });
+  const cleared = await api('PATCH', '/api/devices/enrolldevice01', { settings: { clipboard: false }, clear: ['fps', 'nope'] }, cookie);
+  assert.deepEqual(cleared.body.device.settings, { clipboard: false });
+  assert.deepEqual((await agent.next('settings')).settings, { clipboard: false });
+
+  // Removing it tells the agent.
+  assert.equal((await api('DELETE', '/api/devices/enrolldevice01', {}, cookie)).status, 200);
+  await agent.next('unenrolled');
+  assert.equal((await api('GET', '/api/devices', null, cookie)).body.devices.length, 0);
+  agent.ws.close();
+  other.ws.close();
+});
+
+test('members get a signed pass for desktops that accept them; others and link-only desktops do not', async () => {
+  const cookie = await signup('passes@example.com');
+  const { token } = (await api('POST', '/api/enroll-tokens', {}, cookie)).body;
+  const agent = await onlineAgent('passdevice001', 'account');
+  agent.send({ type: 'enroll', token });
+  await agent.next('enrolled');
+
+  const client = connect('/ws/client?id=passdevice001', { cookie });
+  const cfg = await client.next('config');
+  assert.ok(cfg.pass && cfg.sessionKey, 'logged-in member gets a pass');
+  const [body, sig] = cfg.pass.split('.');
+  const p = JSON.parse(Buffer.from(body, 'base64url'));
+  assert.equal(p.d, 'passdevice001');
+  assert.equal(p.s, cfg.sid);
+  assert.equal(p.k, cfg.sessionKey);
+  assert.equal(p.u, 'passes@example.com');
+  assert.ok(p.e > Date.now() / 1000);
+  const pub = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: srv.signing.publicKey }, format: 'jwk' });
+  assert.ok(verify(null, Buffer.from(`rdesk-pass-v1.${body}`), pub, Buffer.from(sig, 'base64url')), 'signature checks out with the pinned key');
+  client.ws.close();
+
+  // Anonymous browsers and other users get no pass.
+  const anon = connect('/ws/client?id=passdevice001');
+  assert.equal((await anon.next('config')).pass, undefined);
+  anon.ws.close();
+  const stranger = await signup('passstranger@example.com');
+  const s = connect('/ws/client?id=passdevice001', { cookie: stranger });
+  assert.equal((await s.next('config')).pass, undefined);
+  s.ws.close();
+
+  // Link-only: no pass even for members.
+  agent.send({ type: 'status', info: { access: 'link' } });
+  await new Promise((r) => setTimeout(r, 100));
+  const member = connect('/ws/client?id=passdevice001', { cookie });
+  assert.equal((await member.next('config')).pass, undefined);
+  member.ws.close();
+  agent.ws.close();
 });

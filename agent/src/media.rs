@@ -56,6 +56,29 @@ pub struct MediaOpts {
     pub allow_resize: bool,
 }
 
+/// Switches the dashboard can flip during a session (see `Agent::apply_settings`).
+pub struct Gates {
+    pub clipboard: std::sync::atomic::AtomicBool,
+    pub files: std::sync::atomic::AtomicBool,
+    pub resize: std::sync::atomic::AtomicBool,
+}
+
+impl Gates {
+    pub fn new(resize: bool) -> Self {
+        use std::sync::atomic::AtomicBool;
+        Self { clipboard: AtomicBool::new(true), files: AtomicBool::new(true), resize: AtomicBool::new(resize) }
+    }
+    pub fn clipboard(&self) -> bool {
+        self.clipboard.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn files(&self) -> bool {
+        self.files.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn resize(&self) -> bool {
+        self.resize.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Everything a peer needs to talk back to the rest of the agent.
 #[derive(Clone)]
 pub struct Links {
@@ -70,6 +93,7 @@ pub struct Links {
     pub active_file_dc: Arc<Mutex<Option<WebRTCDataChannel>>>,
     /// Current remote cursor shape message, sent when a channel opens.
     pub cursor: crate::cursor::Latest,
+    pub gates: Arc<Gates>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -580,13 +604,26 @@ fn create_dc(webrtc: &gst::Element, label: &str, opts: Option<gst::Structure>) -
 fn wire_file_channel(dc: &WebRTCDataChannel, sid: &str, links: &Links) {
     let transfers = Arc::new(Mutex::new(crate::files::Transfers::new(sid, links.clip.clone())));
     let t = transfers.clone();
+    let gates = links.gates.clone();
     dc.connect_on_message_string(move |dc, text| {
-        if let Some(v) = text.and_then(|t| serde_json::from_str::<Value>(t).ok()) {
-            t.lock().unwrap().on_text(dc, &v);
+        let Some(v) = text.and_then(|t| serde_json::from_str::<Value>(t).ok()) else { return };
+        if !gates.files() {
+            // Turned off in the dashboard: refuse, so the browser shows why.
+            let off = "file transfer is turned off for this desktop";
+            let reply = match v.get("t").and_then(Value::as_str) {
+                Some("put") => json!({ "t": "put-err", "id": v.get("id"), "error": off }),
+                Some("get") => json!({ "t": "file-err", "id": v.get("id").cloned().unwrap_or(json!(0)), "error": off }),
+                Some("paste-files") => json!({ "t": "paste-ready", "batch": v.get("batch"), "ok": false }),
+                _ => return,
+            };
+            dc.send_string(Some(&reply.to_string()));
+            return;
         }
+        t.lock().unwrap().on_text(dc, &v);
     });
+    let gates = links.gates.clone();
     dc.connect_on_message_data(move |dc, data| {
-        if let Some(data) = data {
+        if let Some(data) = data.filter(|_| gates.files()) {
             transfers.lock().unwrap().on_data(dc, data);
         }
     });
@@ -609,7 +646,7 @@ fn wire_data_channel(
     let pinger = pinger.clone();
     let links = links.clone();
     let desktop = opts.desktop.clone();
-    let allow_resize = opts.allow_resize;
+    let gates = links.gates.clone();
     dc.connect_on_message_string(move |_dc, text| {
         let Some(text) = text else { return };
         let Ok(v) = serde_json::from_str::<Value>(text) else { return };
@@ -619,6 +656,7 @@ fn wire_data_channel(
                     pinger.pong(ts);
                 }
             }
+            Some("clipimg" | "clip") if !gates.clipboard() => {}
             Some("clipimg") => {
                 // A pasted image arrives in chunks, in order on this channel.
                 // On the last one, decode it and wait (briefly) until it's in
@@ -647,7 +685,7 @@ fn wire_data_channel(
                 }
             }
             Some("resize") => {
-                if !allow_resize {
+                if !gates.resize() {
                     return;
                 }
                 let (Some(w), Some(h)) = (v.get("w").and_then(Value::as_u64), v.get("h").and_then(Value::as_u64)) else { return };

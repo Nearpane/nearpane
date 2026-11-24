@@ -46,9 +46,80 @@ pub fn verify(key: &[u8], label: &str, sid: &str, data: &str, mac_b64: &str) -> 
     }
 }
 
+/// A connect pass the server signed for a logged-in user (signal/passes.js).
+pub struct Pass {
+    /// HMAC key for this session's handshake, in place of the device key.
+    pub session_key: Vec<u8>,
+    /// Who it was issued to, for the log.
+    pub user: String,
+}
+
+/// How long past its expiry a pass is still taken (clock differences).
+const PASS_SKEW_S: u64 = 60;
+
+/// Check a pass: signed by `server_key` (raw Ed25519, base64url), for this
+/// device and session, and not expired.
+pub fn verify_pass(server_key: &str, pass: &str, device_id: &str, sid: &str, now_unix: u64) -> Result<Pass, &'static str> {
+    #[derive(serde::Deserialize)]
+    struct Body {
+        v: u32,
+        d: String,
+        s: String,
+        k: String,
+        e: u64,
+        #[serde(default)]
+        u: String,
+    }
+    let (body_b64, sig_b64) = pass.split_once('.').ok_or("malformed pass")?;
+    let key = unb64(server_key).ok_or("bad server key")?;
+    let sig = unb64(sig_b64).ok_or("malformed pass")?;
+    let signed = format!("rdesk-pass-v1.{body_b64}");
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &key)
+        .verify(signed.as_bytes(), &sig)
+        .map_err(|_| "bad signature")?;
+    let body: Body = serde_json::from_slice(&unb64(body_b64).ok_or("malformed pass")?).map_err(|_| "malformed pass")?;
+    if body.v != 1 {
+        return Err("unknown pass version");
+    }
+    if body.d != device_id || body.s != sid {
+        return Err("pass is for another device or session");
+    }
+    if body.e + PASS_SKEW_S < now_unix {
+        return Err("pass expired");
+    }
+    let session_key = unb64(&body.k).filter(|k| k.len() == 32).ok_or("malformed pass")?;
+    Ok(Pass { session_key, user: body.u })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passes_are_checked() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let rng = ring::rand::SystemRandom::new();
+        let kp = Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&rng).unwrap().as_ref()).unwrap();
+        let server_key = b64(kp.public_key().as_ref());
+        let make = |kp: &Ed25519KeyPair, d: &str, s: &str, e: u64| {
+            let body = b64(serde_json::json!({ "v": 1, "d": d, "s": s, "k": b64(&[9u8; 32]), "e": e, "u": "a@b.c" }).to_string().as_bytes());
+            format!("{body}.{}", b64(kp.sign(format!("rdesk-pass-v1.{body}").as_bytes()).as_ref()))
+        };
+        let now = 1_000_000;
+        let ok = verify_pass(&server_key, &make(&kp, "dev", "sid", now + 60), "dev", "sid", now).unwrap();
+        assert_eq!((ok.session_key, ok.user.as_str()), (vec![9u8; 32], "a@b.c"));
+        assert_eq!(verify_pass(&server_key, &make(&kp, "dev", "sid", now + 60), "other", "sid", now).err(), Some("pass is for another device or session"));
+        assert_eq!(verify_pass(&server_key, &make(&kp, "dev", "sid", now + 60), "dev", "sid2", now).err(), Some("pass is for another device or session"));
+        assert_eq!(verify_pass(&server_key, &make(&kp, "dev", "sid", now - 120), "dev", "sid", now).err(), Some("pass expired"));
+        let other = Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&rng).unwrap().as_ref()).unwrap();
+        assert_eq!(verify_pass(&server_key, &make(&other, "dev", "sid", now + 60), "dev", "sid", now).err(), Some("bad signature"));
+        // Tampering with the body breaks the signature.
+        let p = make(&kp, "dev", "sid", now + 60);
+        let (body, sig) = p.split_once('.').unwrap();
+        let mut forged = String::from_utf8(unb64(body).unwrap()).unwrap();
+        forged = forged.replace("a@b.c", "x@y.z");
+        assert_eq!(verify_pass(&server_key, &format!("{}.{sig}", b64(forged.as_bytes())), "dev", "sid", now).err(), Some("bad signature"));
+    }
 
     #[test]
     fn roundtrip_and_tamper() {

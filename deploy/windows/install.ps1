@@ -27,7 +27,9 @@ param(
     # Service URL, if the package was built without one (wss://rdesk.example.com).
     [string]$SignalUrl = '',
     # The service's own CA root certificate (PEM), trusted next to the public CAs.
-    [string]$CaFile = ''
+    [string]$CaFile = '',
+    # One-time token from the dashboard ("Add desktop"): joins that account.
+    [string]$Token = ''
 )
 $ErrorActionPreference = 'Stop'
 $Dest = Join-Path $env:LOCALAPPDATA 'Programs\rdesk'
@@ -67,11 +69,18 @@ if (-not (Test-Path $Config)) {
     $initArgs = @('--profile', $AgentProfile, 'init')
     if ($SignalUrl) { $initArgs += @('--signal-url', $SignalUrl) }
     if ($CaFile) { $initArgs += @('--ca-file', $CaFile) }
+    if ($Token) { $initArgs += @('--token', $Token) }
     & $Exe @initArgs | Out-Null
     if ($LASTEXITCODE) { throw "rdesk-agent init failed" }
-} elseif ($CaFile) {
-    & $Exe --profile $AgentProfile trust-ca $CaFile | Out-Null
-    if ($LASTEXITCODE) { throw "rdesk-agent trust-ca failed" }
+} else {
+    if ($CaFile) {
+        & $Exe --profile $AgentProfile trust-ca $CaFile | Out-Null
+        if ($LASTEXITCODE) { throw "rdesk-agent trust-ca failed" }
+    }
+    if ($Token) {
+        & $Exe --profile $AgentProfile enroll $Token | Out-Null
+        if ($LASTEXITCODE) { throw "rdesk-agent enroll failed" }
+    }
 }
 
 if ($IsAdmin) {

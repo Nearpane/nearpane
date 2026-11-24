@@ -33,7 +33,8 @@ function resolveLink() {
     if (fresh) sessionStorage.setItem(`rdesk.key.${fresh.deviceId}`, fresh.key);
     else if (slot && sessionStorage.getItem(slot)) return { deviceId: id, key: sessionStorage.getItem(slot) };
   } catch {}
-  return fresh;
+  // No key: a desktop opened from the dashboard; the server hands out a pass.
+  return fresh ?? (id ? { deviceId: id, key: null } : null);
 }
 
 if (!window.isSecureContext || !crypto.subtle) {
@@ -53,7 +54,8 @@ if (!link) {
 }
 // Keep the key out of history/screenshots of the address bar once read.
 history.replaceState(null, '', `/c/${link.deviceId}${location.search}`);
-const keyPromise = importDeviceKey(link.key).catch(() => null);
+// No key in the link: the session uses the server's pass (null here).
+const keyPromise = link.key ? importDeviceKey(link.key).catch(() => false) : Promise.resolve(null);
 
 let attempt = 0;
 let session = null;
@@ -61,7 +63,7 @@ let resizedThisSession = false;
 
 async function connect() {
   const key = await keyPromise;
-  if (!key) return setStatus('Invalid link', 'The key in this link is malformed.', true);
+  if (key === false) return setStatus('Invalid link', 'The key in this link is malformed.', true);
 
   session?.close();
   const s = (session = new Session(key));
@@ -71,6 +73,20 @@ async function connect() {
     console.warn('session ended:', e);
   }
   if (session !== s) return; // superseded
+  if (s.fatal === 'no access') {
+    // No key in the link and no pass from the server: log in, or this account
+    // can't open this desktop.
+    const me = await fetch('/api/me').catch(() => null);
+    if (me?.status === 401) {
+      location.href = `/login?next=${encodeURIComponent(`/c/${link.deviceId}`)}`;
+      return;
+    }
+    return setStatus(
+      'No access',
+      "Your account can't open this desktop from the dashboard (it isn't in your account, or it's set to link only). Use its full connect link.",
+      true,
+    );
+  }
   if (s.fatal) {
     // Don't keep retrying a remembered key the agent has rejected.
     try {
@@ -131,8 +147,19 @@ class Session {
         this.sid = msg.sid;
         this.iceServers = msg.iceServers;
         this.cnonce = randomNonce();
+        let pass;
+        if (!this.key) {
+          // Opened from the dashboard: the server vouches for us with a pass,
+          // and the handshake uses the session key it came with.
+          if (!msg.pass || !msg.sessionKey) {
+            this.fatal = 'no access';
+            return this.done('no access');
+          }
+          this.key = await importDeviceKey(msg.sessionKey);
+          pass = msg.pass;
+        }
         setStatus('Authenticating…');
-        this.send({ type: 'hello', cnonce: this.cnonce });
+        this.send({ type: 'hello', cnonce: this.cnonce, ...(pass ? { pass } : {}) });
         break;
       }
       case 'challenge': {
@@ -159,6 +186,9 @@ class Session {
         }
         break;
       case 'bye':
+        if (msg.reason === 'this desktop accepts only its connect link' || msg.reason === 'connect pass rejected') {
+          this.fatal = `${msg.reason[0].toUpperCase()}${msg.reason.slice(1)}. Open it with its full connect link (\`rdesk-agent link\` on that machine).`;
+        }
         if (msg.reason === 'authentication failed') this.fatal = 'Wrong key. Get a fresh link with `rdesk-agent link`.';
         if (msg.reason?.startsWith('too many')) this.fatal = msg.reason;
         return this.done(msg.reason || 'agent ended the session');

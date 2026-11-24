@@ -51,7 +51,7 @@ export DEBIAN_FRONTEND=noninteractive
 printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d; chmod 0755 /usr/sbin/policy-rc.d
 trap 'rm -f /usr/sbin/policy-rc.d' EXIT
 apt-get update -qq
-apt-get install -y -qq coturn nginx libnginx-mod-stream rsync curl gnupg >/dev/null
+apt-get install -y -qq coturn nginx libnginx-mod-stream postgresql rsync curl gnupg >/dev/null
 command -v node >/dev/null || { echo "install Node.js 20+ first" >&2; exit 1; }
 node -e 'process.exit(+process.versions.node.split(".")[0] >= 20 ? 0 : 1)' || { echo "Node.js 20+ required" >&2; exit 1; }
 
@@ -76,6 +76,14 @@ rsync -a --delete "$REPO/web/" /opt/rdesk/web/
 (cd /opt/rdesk/signal && npm ci --omit=dev --silent)
 chown -R root:root /opt/rdesk
 
+echo "==> Database (PostgreSQL)"
+systemctl enable --now postgresql >/dev/null
+# The service connects as the rdesk OS user over the Unix socket (peer auth).
+sudo -u postgres psql -qtAc "select 1 from pg_roles where rolname = 'rdesk'" | grep -q 1 ||
+  sudo -u postgres createuser rdesk
+sudo -u postgres psql -qtAc "select 1 from pg_database where datname = 'rdesk'" | grep -q 1 ||
+  sudo -u postgres createdb -O rdesk rdesk
+
 echo "==> Settings ($ENV_FILE)"
 install -d -m 0750 -g rdesk /etc/rdesk
 if [[ ! -f "$ENV_FILE" ]]; then
@@ -88,6 +96,8 @@ fi
 grep -q '^TURN_URLS=.*turns:' "$ENV_FILE" ||
   sed -i "s|^TURN_URLS=.*|$(fill "$HERE/signal.env.example" | grep '^TURN_URLS=')|" "$ENV_FILE"
 grep -q '^STATE_FILE=' "$ENV_FILE" || echo "STATE_FILE=/var/lib/rdesk/devices.json" >>"$ENV_FILE"
+grep -q '^DATABASE_URL=' "$ENV_FILE" || echo "DATABASE_URL=postgresql://rdesk@/rdesk?host=/var/run/postgresql" >>"$ENV_FILE"
+grep -q '^SIGNUP=' "$ENV_FILE" || echo "SIGNUP=open" >>"$ENV_FILE"
 echo "LAN=$LAN" >"$OPTIONS_FILE"
 SECRET="$(sed -n 's/^TURN_SECRET=//p' "$ENV_FILE")"
 
@@ -151,7 +161,7 @@ sleep 1
 curl -fsS "http://127.0.0.1:$(sed -n 's/^PORT=//p' "$ENV_FILE")/healthz" >/dev/null && echo "signal: ok"
 curl -fsS "${CURL_CA[@]}" -o /dev/null "https://$DOMAIN/healthz" && echo "https via 443: ok" || echo "warning: https://$DOMAIN/healthz failed" >&2
 echo
-echo "Done: https://$DOMAIN"
+echo "Done: https://$DOMAIN (dashboard: create your account there)"
 echo "Build agents for this service with:"
 echo "  RDESK_PROD_SIGNAL_URL=wss://$DOMAIN cargo build --release"
 if [[ "$LAN" == 1 ]]; then

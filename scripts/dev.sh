@@ -40,7 +40,8 @@ if up; then
   echo "==> Signal server already running on :$PORT (reusing)"
 else
   echo "==> Signal server on 127.0.0.1:$PORT"
-  (cd "$ROOT/signal" && HOST=127.0.0.1 PORT="$PORT" exec node server.js) &
+  [[ -n "${DATABASE_URL:-}" ]] || { echo "set DATABASE_URL to a PostgreSQL database for development (README, Develop locally)" >&2; exit 1; }
+  (cd "$ROOT/signal" && HOST=127.0.0.1 PORT="$PORT" DATABASE_URL="$DATABASE_URL" exec node server.js) &
   pids+=($!)
   for _ in $(seq 50); do up && break; sleep 0.1; done
   up || { echo "signal server did not start" >&2; exit 1; }

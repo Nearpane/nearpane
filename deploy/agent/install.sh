@@ -2,17 +2,24 @@
 # rdesk agent installer (Debian 12+/Ubuntu 22.04+).
 #
 #   sudo ./install.sh --user alice [--signal wss://rdesk.example.com] [--binary ./rdesk-agent] [--desktop] [--ca-file rdesk-ca.crt]
+#   sudo ./install.sh --uninstall --user alice
 #
+# The agent carries this script and runs it for `sudo rdesk-agent install …`
+# (same options, --binary set to itself), so users need only the one file.
+#
+# --user     defaults to the user who ran sudo.
 # --signal   service URL; only needed if the binary wasn't built with
 #            RDESK_PROD_SIGNAL_URL (release builds for the hosted service are).
 # --desktop  also installs a headless X server (dummy driver) + XFCE, for
 #            servers without a desktop. Omit it to share an existing X session.
 # --ca-file  the service's own CA root certificate, for a service on a private
 #            network (install-server.sh --lan); trusted next to the public CAs.
+# --token    one-time token from the dashboard ("Add desktop"): the desktop
+#            joins that account. Works on an existing install too.
 #
 # --binary: the single-file agent (packaging/linux/build-bundle.sh, which
 # carries its own GStreamer) or a plain `cargo build --release` binary (then
-# GStreamer comes from apt). There's no release hosting yet.
+# GStreamer comes from apt).
 set -euo pipefail
 
 USER_NAME=""
@@ -20,6 +27,8 @@ SIGNAL=""
 BINARY="./rdesk-agent"
 DESKTOP=0
 CA_FILE=""
+UNINSTALL=0
+TOKEN=""
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 while [[ $# -gt 0 ]]; do
@@ -29,14 +38,35 @@ while [[ $# -gt 0 ]]; do
     --binary) BINARY="$2"; shift 2 ;;
     --desktop) DESKTOP=1; shift ;;
     --ca-file) CA_FILE="$2"; shift 2 ;;
-    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    --uninstall) UNINSTALL=1; shift ;;
+    --token) TOKEN="$2"; shift 2 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
 [[ $EUID -eq 0 ]] || { echo "run as root (sudo)" >&2; exit 1; }
-[[ -n "$USER_NAME" ]] || { echo "--user is required" >&2; exit 2; }
-id "$USER_NAME" >/dev/null 2>&1 || { echo "no such user: $USER_NAME" >&2; exit 1; }
+if [[ -z "$USER_NAME" && -n "${SUDO_USER:-}" && "${SUDO_USER}" != root ]]; then
+  USER_NAME="$SUDO_USER"
+fi
+[[ -n "$USER_NAME" ]] || { echo "--user is required (the user whose desktop is shared)" >&2; exit 2; }
+id "$USER_NAME" >/dev/null 2>&1 || { echo "no such user: $USER_NAME (create it first: adduser $USER_NAME)" >&2; exit 1; }
+
+if [[ $UNINSTALL -eq 1 ]]; then
+  echo "==> Removing the rdesk agent for $USER_NAME"
+  systemctl disable --now "rdesk-agent@$USER_NAME.service" "rdesk-desktop@$USER_NAME.service" 2>/dev/null || true
+  rm -rf "/etc/systemd/system/rdesk-agent@$USER_NAME.service.d"
+  # The rest is shared; remove it once no other user's agent is installed.
+  if ! ls /etc/systemd/system/rdesk-agent@*.service.d >/dev/null 2>&1; then
+    systemctl disable --now rdesk-xorg.service 2>/dev/null || true
+    rm -f /etc/systemd/system/rdesk-agent@.service /etc/systemd/system/rdesk-desktop@.service \
+      /etc/systemd/system/rdesk-xorg.service /etc/X11/rdesk-dummy.conf /usr/local/bin/rdesk-agent
+  fi
+  systemctl daemon-reload
+  HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
+  echo "Done. The device id and key are kept in $HOME_DIR/.config/rdesk (delete it to forget them)."
+  exit 0
+fi
 [[ -x "$BINARY" ]] || { echo "agent binary not found: $BINARY" >&2; exit 1; }
 if [[ -n "$CA_FILE" ]]; then
   [[ -f "$CA_FILE" ]] || { echo "--ca-file: no such file: $CA_FILE (download it: curl -o rdesk-ca.crt http://<domain>/rdesk-ca.crt)" >&2; exit 1; }
@@ -86,9 +116,10 @@ if [[ -n "$CA_FILE" ]]; then
   CA_ARG=(--ca-file "$HOME_DIR/.config/rdesk/service-ca.crt")
 fi
 if [[ ! -f "$HOME_DIR/.config/rdesk/prod.json" ]]; then
-  "${AGENT[@]}" init ${SIGNAL:+--signal-url "$SIGNAL"} "${CA_ARG[@]}" >/dev/null
-elif [[ -n "$CA_FILE" ]]; then
-  "${AGENT[@]}" trust-ca "${CA_ARG[1]}" >/dev/null
+  "${AGENT[@]}" init ${SIGNAL:+--signal-url "$SIGNAL"} "${CA_ARG[@]}" ${TOKEN:+--token "$TOKEN"} >/dev/null
+else
+  [[ -z "$CA_FILE" ]] || "${AGENT[@]}" trust-ca "${CA_ARG[1]}" >/dev/null
+  [[ -z "$TOKEN" ]] || "${AGENT[@]}" enroll "$TOKEN" >/dev/null
 fi
 
 systemctl daemon-reload
@@ -99,7 +130,12 @@ systemctl enable "rdesk-agent@$USER_NAME.service" >/dev/null
 systemctl restart "rdesk-agent@$USER_NAME.service" # picks up a new binary or CA
 
 echo
-echo "Done. Open this link in your browser (keep it secret; it grants full access):"
+if [[ -n "$TOKEN" ]]; then
+  echo "Done. The desktop appears in your dashboard once the agent connects (a few seconds)."
+  echo "Its connect link also still works (keep it secret; it grants full access):"
+else
+  echo "Done. Open this link in your browser (keep it secret; it grants full access):"
+fi
 echo
 echo "  $("${AGENT[@]}" link)"
 echo

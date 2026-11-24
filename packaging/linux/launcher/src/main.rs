@@ -72,6 +72,8 @@ fn run() -> Result<(), String> {
         .env("GST_REGISTRY_FORK", "no")
         .env("GIO_MODULE_DIR", lib.join("gio/modules"))
         .env("RDESK_RUNTIME_DIR", &dir)
+        // This file, for `rdesk-agent install` to copy (not the unpacked agent).
+        .env("RDESK_BUNDLE", &exe)
         // So the agent can start system tools (xrandr, …) with their own
         // libraries rather than the bundled ones.
         .env("RDESK_SYSTEM_LD_LIBRARY_PATH", system_ld_path)

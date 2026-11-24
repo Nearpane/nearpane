@@ -2,8 +2,9 @@
 # Installed by install-server.sh; settings in /etc/rdesk/signal.env.
 [Unit]
 Description=rdesk signal server
-After=network-online.target
+After=network-online.target postgresql.service
 Wants=network-online.target
+Requires=postgresql.service
 
 [Service]
 User=rdesk
@@ -13,7 +14,7 @@ EnvironmentFile=/etc/rdesk/signal.env
 Environment=NODE_ENV=production
 ExecStart=/usr/bin/node server.js
 Restart=always
-# /var/lib/rdesk: device ownership claims (STATE_FILE).
+# /var/lib/rdesk: the old device ownership file (STATE_FILE), imported once.
 StateDirectory=rdesk
 StateDirectoryMode=0700
 RestartSec=2
