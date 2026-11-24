@@ -191,8 +191,12 @@ fn staged(dir: &Path) -> Vec<(u64, PathBuf)> {
 /// counting this as one more start of it. Builds that kept failing are moved
 /// aside (to `.bad-<build>`).
 pub fn choose_staged(dir: &Path) -> Option<(u64, PathBuf)> {
+    choose_staged_over(dir, build())
+}
+
+fn choose_staged_over(dir: &Path, own: u64) -> Option<(u64, PathBuf)> {
     for (b, exe) in staged(dir) {
-        if b <= build() {
+        if b <= own {
             return None;
         }
         let home = exe.parent()?.to_path_buf();
@@ -492,14 +496,15 @@ mod tests {
         assert_eq!(staged(&dir).iter().map(|s| s.0).collect::<Vec<_>>(), [1_800_000_000, 1_700_000_000]);
         assert_eq!(fs::read(dir.join("1800000000").join(EXE)).unwrap(), b"new");
 
-        // Local test builds are build 0, so every staged build is newer.
-        let (b, _) = choose_staged(&dir).unwrap();
+        // As build 1 (CI test builds carry a real build number, so not build()).
+        assert!(choose_staged_over(&dir, 1_800_000_000).is_none(), "nothing newer than itself");
+        let (b, _) = choose_staged_over(&dir, 1).unwrap();
         assert_eq!(b, 1_800_000_000);
         for _ in 1..MAX_TRIES {
-            choose_staged(&dir).unwrap();
+            choose_staged_over(&dir, 1).unwrap();
         }
         // Never marked good after MAX_TRIES starts: set aside, the older one is next.
-        assert_eq!(choose_staged(&dir).unwrap().0, 1_700_000_000);
+        assert_eq!(choose_staged_over(&dir, 1).unwrap().0, 1_700_000_000);
         assert!(dir.join(".bad-1800000000").is_dir());
 
         fs::write(&file, b"older").unwrap();

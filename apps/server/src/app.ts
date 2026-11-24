@@ -14,7 +14,7 @@ export async function createApp(cfg: Config = loadConfig(), opts: { logger?: fal
   app.use(security);
   app.useBodyParser('json', { limit: '16kb' });
   // Client addresses and https detection from Caddy's X-Forwarded-* headers.
-  if (cfg.trustProxy) app.set('trust proxy', 'loopback');
+  if (cfg.trustProxy) app.set('trust proxy', cfg.trustProxy);
   app.disable('x-powered-by');
   // Agent updates (updates/updates.service.ts): plain files, never the web app's
   // index.html for a missing one. Always revalidated, so a new release shows up

@@ -1,0 +1,54 @@
+# Builds the server image (Dockerfile) and checks it starts against a fresh
+# PostgreSQL: migrations apply, /healthz answers, the web app is served.
+name: docker
+
+on:
+  push:
+    branches: [main]
+    paths: ['apps/**', 'packages/**', 'pnpm-lock.yaml', 'Dockerfile', '.dockerignore', 'deploy/docker/**', 'deploy/server/rdesk-updates-sync.mjs', '.github/workflows/docker.yml']
+  pull_request:
+    paths: ['apps/**', 'packages/**', 'pnpm-lock.yaml', 'Dockerfile', '.dockerignore', 'deploy/docker/**', '.github/workflows/docker.yml']
+  workflow_dispatch:
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: rdesk-server:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start against PostgreSQL
+        run: |
+          docker network create rdesk
+          docker run -d --name db --network rdesk -e POSTGRES_USER=rdesk -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=rdesk postgres:17-alpine
+          docker run -d --name server --network rdesk -p 8080:8080 \
+            -e DATABASE_URL=postgresql://rdesk:ci@db:5432/rdesk -e TRUST_PROXY=uniquelocal rdesk-server:ci
+          for i in $(seq 60); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 2; done
+          echo
+          docker logs server 2>&1 | head -5
+
+      - name: Check
+        run: |
+          curl -fsS http://127.0.0.1:8080/healthz
+          curl -fsS http://127.0.0.1:8080/ | grep -q '<div id="root">'
+          curl -fsS -o /dev/null http://127.0.0.1:8080/help
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/updates/none.json)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
+            -d '{"email":"ci@example.com","password":"a long enough password"}' http://127.0.0.1:8080/api/signup)" = 200
+          docker logs server 2>&1 | grep -q 'Applying migration'
+          docker inspect --format '{{.Config.User}}' rdesk-server:ci | grep -qx node
+          echo "image: $(docker image inspect rdesk-server:ci --format '{{.Size}}' | numfmt --to=iec)"
+
+      - name: Logs on failure
+        if: failure()
+        run: docker logs server || true

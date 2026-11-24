@@ -1,0 +1,122 @@
+# The whole hosted service with Docker: PostgreSQL, the rdesk server, Caddy
+# (HTTPS from Let's Encrypt) and, optionally, a TURN relay and agent updates.
+#
+#   cp .env.example .env    # then fill it in
+#   docker compose up -d --build
+#   docker compose --profile turn --profile updates up -d --build   # with both extras
+#
+# Needs a DNS record for DOMAIN pointing at this host and ports 80 and 443 open
+# (plus 3478 tcp+udp and 49152-65535/udp for TURN).
+
+name: rdesk
+
+x-server-build: &server-build
+  context: ../..
+  dockerfile: Dockerfile
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: rdesk
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_DB: rdesk
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rdesk -d rdesk"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  server:
+    build: *server-build
+    image: rdesk-server
+    environment:
+      DATABASE_URL: postgresql://rdesk:${DB_PASSWORD}@db:5432/rdesk
+      # Caddy reaches it over the compose network (a private address).
+      TRUST_PROXY: uniquelocal
+      SIGNUP: ${SIGNUP:-open}
+      STUN_URLS: ${STUN_URLS:-stun:stun.l.google.com:19302}
+      TURN_URLS: ${TURN_URLS:-}
+      TURN_SECRET: ${TURN_SECRET:-}
+    volumes:
+      - updates:/updates:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - server
+    restart: unless-stopped
+
+  # TURN relay for viewers whose network blocks direct UDP. Host networking:
+  # it hands out relay ports from a large UDP range. Set TURN_SECRET and
+  # TURN_URLS in .env.
+  turn:
+    image: coturn/coturn:4.6
+    profiles: [turn]
+    network_mode: host
+    command:
+      - -n
+      - --log-file=stdout
+      - --listening-port=3478
+      - --min-port=49152
+      - --max-port=65535
+      - --fingerprint
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET:?set TURN_SECRET in .env}
+      - --realm=${DOMAIN}
+      - --total-quota=300
+      - --stale-nonce=600
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --no-multicast-peers
+      # Never relay into private networks (this host's or its neighbours').
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=::1
+      - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+    restart: unless-stopped
+
+  # Agent updates: copies the newest signed build from a GitHub release every
+  # 15 minutes into the volume the server offers at /updates/ (agents check the
+  # signatures themselves). Set UPDATES_REPO (and GITHUB_TOKEN if private).
+  updates:
+    build: *server-build
+    image: rdesk-server
+    profiles: [updates]
+    entrypoint: []
+    command: ["sh", "-c", "while :; do node /app/bin/rdesk-updates-sync.mjs || true; sleep 900; done"]
+    environment:
+      UPDATES_REPO: ${UPDATES_REPO:?set UPDATES_REPO in .env}
+      UPDATES_TAG: ${UPDATES_TAG:-nightly}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      UPDATES_DIR: /updates
+    volumes:
+      - updates:/updates
+    restart: unless-stopped
+
+volumes:
+  db:
+  updates:
+  caddy-data:
+  caddy-config:

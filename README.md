@@ -154,6 +154,28 @@ Then build the agent that end users install:
 cd agent && RDESK_PROD_SIGNAL_URL=wss://rdesk.example.com cargo build --release
 ```
 
+### With Docker
+
+Another way to run the hosted service: PostgreSQL, the server (one image: API,
+signaling, web app), and Caddy for HTTPS, all with Docker Compose:
+
+```bash
+cd deploy/docker
+cp .env.example .env        # set DOMAIN and DB_PASSWORD (and the TURN/updates lines if used)
+docker compose up -d --build
+docker compose --profile turn --profile updates up -d --build   # plus TURN and agent updates
+```
+
+- **Ports:** 80 and 443, plus 3478 tcp/udp and 49152–65535/udp for TURN.
+- **Migrations:** the image applies database migrations every time it starts.
+- **Data:** kept in the `db`, `updates` and `caddy-data` volumes.
+- **Updating:** `git pull`, then `docker compose up -d --build` again.
+
+The image alone (`docker build -t rdesk-server .`) needs only `DATABASE_URL`.
+It serves plain HTTP on 8080, so put a TLS proxy in front, and set
+`TRUST_PROXY` to that proxy's address range (`uniquelocal` for a private
+network). TURN over TLS on 443 is only part of the `install-server.sh` setup.
+
 ## Accounts and the dashboard
 
 The server has accounts (email + password) and a dashboard at `/`: each user

@@ -1,0 +1,10 @@
+# Only what the Dockerfile builds from: the pnpm workspace and deploy files.
+.git
+**/node_modules
+**/dist
+agent
+packaging
+bench
+apps/server/src/generated
+apps/web/tsconfig.tsbuildinfo
+deploy/docker/.env

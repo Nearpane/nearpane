@@ -13,8 +13,10 @@ export interface Config {
   turnSecret: string;
   /** Lifetime of TURN credentials, seconds. */
   turnTtl: number;
-  /** Trust X-Forwarded-For (behind Caddy). */
-  trustProxy: boolean;
+  /** Which proxies' X-Forwarded-* headers to trust (Express "trust proxy"):
+   * TRUST_PROXY=1 means Caddy on this machine; "uniquelocal" a proxy on a
+   * private network (Docker). false: none. */
+  trustProxy: string | false;
   databaseUrl: string;
   /** open: anyone may create an account; closed: no new sign-ups. */
   signup: 'open' | 'closed';
@@ -37,7 +39,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     turnUrls: list(env.TURN_URLS),
     turnSecret: env.TURN_SECRET ?? '',
     turnTtl: Number(env.TURN_TTL ?? 6 * 3600),
-    trustProxy: env.TRUST_PROXY === '1',
+    trustProxy: !env.TRUST_PROXY || env.TRUST_PROXY === '0' ? false : env.TRUST_PROXY === '1' ? 'loopback' : env.TRUST_PROXY,
     databaseUrl: env.DATABASE_URL ?? '',
     signup: env.SIGNUP === 'closed' ? 'closed' : 'open',
     stateFile: env.STATE_FILE ?? '',
