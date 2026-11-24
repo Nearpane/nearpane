@@ -22,7 +22,7 @@ export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   private async startSession(req: Request, res: Response, user: SessionUser) {
-    const token = await this.auth.createSession(user.id);
+    const token = await this.auth.createSession(user.id, { ip: req.ip, userAgent: req.headers['user-agent'] });
     res.cookie(SESSION_COOKIE, token, {
       httpOnly: true,
       sameSite: 'lax',

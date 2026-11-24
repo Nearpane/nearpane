@@ -18,8 +18,10 @@ import { hashPassword, verifyPassword } from './passwords.js';
 
 export const SESSION_COOKIE = 'rdesk_session';
 export const SESSION_DAYS = 30;
-const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
-const MIN_PASSWORD = 10;
+export const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
+export const MIN_PASSWORD = 10;
+/** How stale a session's last-used time may get before a request refreshes it. */
+const TOUCH_MS = 5 * 60_000;
 const LOGIN_WINDOW_MS = 15 * 60_000;
 const LOGIN_MAX_FAILURES = 10; // per IP per window
 
@@ -75,10 +77,16 @@ export class AuthService {
     return { id: user.id, email: user.email };
   }
 
-  async createSession(userId: string): Promise<string> {
+  async createSession(userId: string, from: { ip?: string; userAgent?: string } = {}): Promise<string> {
     const token = randomBytes(32).toString('base64url');
     await this.db.session.create({
-      data: { tokenHash: sha256(token), userId, expiresAt: new Date(Date.now() + SESSION_DAYS * 86_400_000) },
+      data: {
+        tokenHash: sha256(token),
+        userId,
+        expiresAt: new Date(Date.now() + SESSION_DAYS * 86_400_000),
+        ip: (from.ip ?? '').slice(0, 64),
+        userAgent: (from.userAgent ?? '').slice(0, 300),
+      },
     });
     return token;
   }
@@ -90,11 +98,16 @@ export class AuthService {
   /** The user a session cookie belongs to, or null. */
   async userForToken(token: string | undefined): Promise<SessionUser | null> {
     if (!token || token.length > 100) return null;
+    const tokenHash = sha256(token);
     const s = await this.db.session.findUnique({
-      where: { tokenHash: sha256(token) },
-      select: { expiresAt: true, user: { select: { id: true, email: true } } },
+      where: { tokenHash },
+      select: { expiresAt: true, lastUsedAt: true, user: { select: { id: true, email: true } } },
     });
-    return s && s.expiresAt > new Date() ? s.user : null;
+    if (!s || s.expiresAt <= new Date()) return null;
+    if (Date.now() - s.lastUsedAt.getTime() > TOUCH_MS) {
+      this.db.session.update({ where: { tokenHash }, data: { lastUsedAt: new Date() } }).catch(() => {});
+    }
+    return s.user;
   }
 
   async workspaces(userId: string) {

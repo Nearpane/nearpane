@@ -7,10 +7,11 @@
 //   DELETE /api/workspaces/:id/invites/:inviteId    revoke            admin+
 //   PATCH  /api/workspaces/:id/members/:userId      {role}            admin+ (owners for owners)
 //   DELETE /api/workspaces/:id/members/:userId      remove, or leave (yourself)
+//   GET    /api/workspaces/:id/activity?before=     activity log, newest first (members)
 //   GET    /api/invites/:token                      what the invite is for
 //   POST   /api/invites/:token/accept               join (must be the invited email)
 
-import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import type { SessionUser } from '../auth/auth.service.js';
 import { CurrentUser, SessionGuard } from '../auth/session.guard.js';
 import { WorkspacesService } from './workspaces.service.js';
@@ -24,6 +25,11 @@ const token = (t: string) => {
 @UseGuards(SessionGuard)
 export class WorkspacesController {
   constructor(private readonly ws: WorkspacesService) {}
+
+  @Get('workspaces/:id/activity')
+  async activity(@CurrentUser() u: SessionUser, @Param('id') id: string, @Query('before') before?: string) {
+    return { activity: await this.ws.activityLog(u.id, id, typeof before === 'string' ? before : undefined) };
+  }
 
   @Get('workspaces')
   async list(@CurrentUser() u: SessionUser) {

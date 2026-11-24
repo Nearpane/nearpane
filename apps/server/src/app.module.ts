@@ -2,11 +2,15 @@ import { Controller, type DynamicModule, Get, Module } from '@nestjs/common';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { AccountController } from './auth/account.controller.js';
+import { AccountService } from './auth/account.service.js';
 import { AuthController } from './auth/auth.controller.js';
 import { AuthService } from './auth/auth.service.js';
 import { SessionGuard } from './auth/session.guard.js';
 import { CONFIG, type Config } from './config.js';
-import { DevicesController } from './devices/devices.controller.js';
+import { ActivityService } from './activity/activity.service.js';
+import { DevicesController, SharesController } from './devices/devices.controller.js';
+import { SharesService } from './devices/shares.service.js';
 import { DevicesService } from './devices/devices.service.js';
 import { PrismaService } from './prisma.service.js';
 import { AgentHub } from './signaling/agent-hub.js';
@@ -38,7 +42,7 @@ export class AppModule {
     return {
       module: AppModule,
       imports: web,
-      controllers: [HealthController, AuthController, DevicesController, WorkspacesController],
+      controllers: [HealthController, AuthController, AccountController, DevicesController, SharesController, WorkspacesController],
       providers: [
         { provide: CONFIG, useValue: cfg },
         PrismaService,
@@ -51,6 +55,9 @@ export class AppModule {
         DevicesService,
         SignalingService,
         UpdatesService,
+        ActivityService,
+        SharesService,
+        AccountService,
       ],
     };
   }

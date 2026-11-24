@@ -544,3 +544,200 @@ test('updates: release files are served, behind desktops are flagged, admins can
   await new Promise((r) => setTimeout(r, 50));
   assert.equal((await api('POST', '/api/devices/updatedevice01/update', {}, alice)).status, 409, 'offline');
 });
+
+// --- dashboard: history, sessions, sharing, actions, account -------------------
+
+/** A team with an online desktop that accepts passes; returns the owner's cookie and the agent. */
+async function teamDesktop(email: string, id: string) {
+  const cookie = await signup(email);
+  const team = (await api('POST', '/api/workspaces', { name: `Team ${id}` }, cookie)).body.workspace;
+  const { token } = (await api('POST', '/api/enroll-tokens', { workspaceId: team.id }, cookie)).body;
+  const agent = await onlineAgent(id, 'account');
+  agent.send({ type: 'enroll', token });
+  await agent.next('enrolled');
+  await agent.next('settings');
+  return { cookie, team, agent };
+}
+
+/** Browser joins; the (fake) agent lets it in by sending an offer. */
+async function viewer(id: string, agent: Awaited<ReturnType<typeof onlineAgent>>, headers: Record<string, string> = {}, query = '') {
+  const c = connect(`/ws/client?id=${id}${query}`, { 'user-agent': 'TestBrowser/1.0', ...headers });
+  const cfgMsg = await c.next('config');
+  c.send({ type: 'hello', cnonce: 'n', ...(cfgMsg.pass ? { pass: cfgMsg.pass } : {}) });
+  const joined = await agent.next('client-joined');
+  await agent.next('hello');
+  agent.send({ type: 'offer', sid: joined.sid, sdp: 'v=0', mac: 'x' });
+  await c.next('offer');
+  return { ...c, sid: cfgMsg.sid as string, pass: cfgMsg.pass as string | undefined };
+}
+
+const wait = (ms = 100) => new Promise((r) => setTimeout(r, ms));
+
+test('history: sessions are recorded, listed live, and admins can disconnect them', async () => {
+  const { cookie, agent } = await teamDesktop('history@example.com', 'histdevice001');
+  const v = await viewer('histdevice001', agent, { cookie });
+  await wait();
+  let d = (await api('GET', '/api/devices/histdevice001', null, cookie)).body.device;
+  assert.equal(d.viewers.length, 1);
+  assert.equal(d.viewers[0].email, 'history@example.com');
+  assert.equal(d.viewers[0].via, 'pass');
+  assert.ok(d.onlineSince);
+
+  const del = await api('DELETE', `/api/devices/histdevice001/sessions/${v.sid}`, {}, cookie);
+  assert.equal(del.status, 200);
+  assert.equal((await v.next('bye')).reason, 'disconnected by history@example.com');
+  assert.equal(await v.closed, 4005);
+  assert.equal((await agent.next('client-left')).sid, v.sid);
+  await wait();
+  d = (await api('GET', '/api/devices/histdevice001', null, cookie)).body.device;
+  assert.equal(d.viewers.length, 0);
+
+  const anon = await viewer('histdevice001', agent);
+  anon.ws.close();
+  await wait(200);
+  const { connections } = (await api('GET', '/api/devices/histdevice001/connections', null, cookie)).body;
+  assert.equal(connections.length, 2);
+  assert.equal(connections[0].via, 'link');
+  assert.equal(connections[0].email, null);
+  assert.equal(connections[0].endReason, 'closed');
+  assert.equal(connections[1].email, 'history@example.com');
+  assert.equal(connections[1].endReason, 'disconnected by history@example.com');
+  assert.equal(connections[1].userAgent, 'TestBrowser/1.0');
+  assert.ok(connections[1].endedAt);
+
+  const stranger = await signup('historystranger@example.com');
+  assert.equal((await api('GET', '/api/devices/histdevice001/connections', null, stranger)).status, 404);
+  agent.ws.close();
+});
+
+test('share links: no account needed, only while valid, revoking ends their sessions', async () => {
+  const { cookie, agent } = await teamDesktop('sharer@example.com', 'sharedevice01');
+  assert.equal((await api('POST', '/api/devices/sharedevice01/shares', { label: 'Support', hours: 3 }, cookie)).status, 400);
+  const { share } = (await api('POST', '/api/devices/sharedevice01/shares', { label: 'Support call', hours: 1 }, cookie)).body;
+  assert.match(share.token, /^rds_/);
+
+  const described = await api('GET', `/api/shares/${share.token}`);
+  assert.equal(described.status, 200);
+  assert.equal(described.body.share.deviceId, 'sharedevice01');
+  assert.equal((await api('GET', '/api/shares/rds_nope')).status, 404);
+
+  const v = await viewer('sharedevice01', agent, {}, `&share=${share.token}`);
+  assert.ok(v.pass, 'a share link gets a pass without logging in');
+  assert.equal(JSON.parse(Buffer.from(v.pass!.split('.')[0], 'base64url').toString()).u, 'share link "Support call"');
+  await wait();
+  const listed = (await api('GET', '/api/devices/sharedevice01/shares', null, cookie)).body.shares;
+  assert.equal(listed[0].viewing, 1);
+
+  // Someone else's share token for another desktop doesn't work here.
+  const wrong = connect(`/ws/client?id=histdevice999&share=${share.token}`);
+  assert.equal((await wrong.next('error')).code, 'offline');
+
+  assert.equal((await api('DELETE', `/api/devices/sharedevice01/shares/${listed[0].id}`, {}, cookie)).status, 200);
+  assert.equal((await v.next('bye')).reason, 'the share link was revoked');
+  await v.closed;
+  assert.equal((await api('GET', `/api/shares/${share.token}`)).status, 404);
+  const after = connect(`/ws/client?id=sharedevice01&share=${share.token}`);
+  assert.equal((await after.next('error')).code, 'share');
+  await wait(200);
+  const { connections } = (await api('GET', '/api/devices/sharedevice01/connections', null, cookie)).body;
+  assert.equal(connections[0].via, 'share');
+  assert.equal(connections[0].share, 'Support call');
+
+  agent.send({ type: 'status', info: { access: 'link' } });
+  await wait();
+  assert.equal((await api('POST', '/api/devices/sharedevice01/shares', { label: 'x', hours: 1 }, cookie)).status, 409, 'link-only desktops');
+  agent.ws.close();
+});
+
+test('activity log, tags, thumbnails and remote actions', async () => {
+  const { cookie, team, agent } = await teamDesktop('actor@example.com', 'actdevice0001');
+  agent.send({ type: 'status', info: { hostname: 'box', access: 'account', actions: ['message', 'lock'], system: { cpu: 'Test CPU', cores: 8, memTotal: 16e9, bogus: 1 } } });
+  await wait();
+
+  const tagged = await api('PATCH', '/api/devices/actdevice0001', { tags: [' Build ', 'build', 'Linux Boxes', 7], name: 'Build box' }, cookie);
+  assert.deepEqual(tagged.body.device.tags, ['build', 'linux-boxes']);
+  assert.equal(tagged.body.device.info.system.cpu, 'Test CPU');
+  assert.equal(tagged.body.device.info.system.bogus, undefined);
+
+  // Previews: ignored until the setting is on.
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest')]).toString('base64');
+  agent.send({ type: 'thumbnail', png });
+  await wait();
+  assert.equal((await fetch(`${http}/api/devices/actdevice0001/thumbnail`, { headers: { cookie } })).status, 404);
+  await api('PATCH', '/api/devices/actdevice0001', { settings: { thumbnails: true } }, cookie);
+  await agent.next('settings');
+  agent.send({ type: 'thumbnail', png });
+  await wait();
+  const thumb = await fetch(`${http}/api/devices/actdevice0001/thumbnail`, { headers: { cookie } });
+  assert.equal(thumb.headers.get('content-type'), 'image/png');
+  assert.ok((await api('GET', '/api/devices/actdevice0001', null, cookie)).body.device.thumbnailAt);
+
+  // Actions: the agent answers; unsupported ones are refused up front.
+  const pending = api('POST', '/api/devices/actdevice0001/actions', { action: 'message', text: 'Back in 5' }, cookie);
+  const req = await agent.next('action');
+  assert.equal(req.action, 'message');
+  assert.equal(req.text, 'Back in 5');
+  assert.equal(req.from, 'actor@example.com');
+  agent.send({ type: 'action-result', id: req.id, ok: true });
+  assert.equal((await pending).status, 200);
+  const failing = api('POST', '/api/devices/actdevice0001/actions', { action: 'lock' }, cookie);
+  const req2 = await agent.next('action');
+  agent.send({ type: 'action-result', id: req2.id, ok: false, error: 'no screen locker' });
+  const f = await failing;
+  assert.equal(f.status, 409);
+  assert.equal(f.body.error, 'no screen locker');
+  assert.equal((await api('POST', '/api/devices/actdevice0001/actions', { action: 'reboot' }, cookie)).status, 409);
+  assert.equal((await api('POST', '/api/devices/actdevice0001/actions', { action: 'format-disk' }, cookie)).status, 400);
+
+  const { activity } = (await api('GET', `/api/workspaces/${team.id}/activity`, null, cookie)).body;
+  const kinds = activity.map((a: { kind: string }) => a.kind);
+  for (const k of ['device.added', 'device.renamed', 'device.tags', 'device.settings', 'device.action']) assert.ok(kinds.includes(k), k);
+  assert.equal(activity[0].kind, 'device.action');
+  assert.equal(activity[0].data.error, 'no screen locker');
+  assert.equal(activity[0].actor, 'actor@example.com');
+  assert.equal(activity[0].device.name, 'Build box');
+  const older = (await api('GET', `/api/workspaces/${team.id}/activity?before=${activity[1].id}`, null, cookie)).body.activity;
+  assert.equal(older[0].id, activity[2].id);
+  agent.ws.close();
+});
+
+test('account: sessions, password and email changes, deleting the account', async () => {
+  const first = await signup('account@example.com');
+  const second = (await api('POST', '/api/login', { email: 'account@example.com', password: 'correct horse battery' })).cookie!;
+  const { sessions } = (await api('GET', '/api/me/sessions', null, first)).body;
+  assert.equal(sessions.length, 2);
+  assert.equal(sessions.filter((s: { current: boolean }) => s.current).length, 1);
+
+  assert.equal((await api('POST', '/api/me/password', { current: 'wrong password!', password: 'a brand new password' }, first)).status, 401);
+  assert.equal((await api('POST', '/api/me/password', { current: 'correct horse battery', password: 'short' }, first)).status, 400);
+  const changed = await api('POST', '/api/me/password', { current: 'correct horse battery', password: 'a brand new password' }, first);
+  assert.equal(changed.body.signedOut, 1);
+  assert.equal((await api('GET', '/api/me', null, second)).status, 401, 'other browsers are signed out');
+  assert.equal((await api('POST', '/api/login', { email: 'account@example.com', password: 'a brand new password' })).status, 200);
+
+  const others = (await api('GET', '/api/me/sessions', null, first)).body.sessions.filter((s: { current: boolean }) => !s.current);
+  assert.equal((await api('DELETE', `/api/me/sessions/${others[0].id}`, {}, first)).status, 200);
+
+  await signup('taken@example.com');
+  assert.equal((await api('POST', '/api/me/email', { password: 'a brand new password', email: 'taken@example.com' }, first)).status, 409);
+  const moved = await api('POST', '/api/me/email', { password: 'a brand new password', email: 'Renamed@Example.com' }, first);
+  assert.equal(moved.body.user.email, 'renamed@example.com');
+  const me = (await api('GET', '/api/me', null, first)).body;
+  assert.equal(me.user.email, 'renamed@example.com');
+  assert.equal(me.workspaces.find((w: { personal: boolean }) => w.personal).name, 'renamed@example.com');
+
+  // Last owner of a team with others in it: refused until they hand it over.
+  const team = (await api('POST', '/api/workspaces', { name: 'Keepers' }, first)).body.workspace;
+  const buddy = await signup('buddy@example.com');
+  const inv = (await api('POST', `/api/workspaces/${team.id}/invites`, { email: 'buddy@example.com', role: 'member' }, first)).body;
+  await api('POST', `/api/invites/${inv.token}/accept`, {}, buddy);
+  assert.equal((await api('POST', '/api/me/delete', { password: 'a brand new password' }, first)).status, 409);
+  const buddyId = (await api('GET', `/api/workspaces/${team.id}/members`, null, first)).body.members.find((m: { email: string }) => m.email === 'buddy@example.com').userId;
+  await api('PATCH', `/api/workspaces/${team.id}/members/${buddyId}`, { role: 'owner' }, first);
+  assert.equal((await api('POST', '/api/me/delete', { password: 'wrong password!' }, first)).status, 401);
+  assert.equal((await api('POST', '/api/me/delete', { password: 'a brand new password' }, first)).status, 200);
+  assert.equal((await api('GET', '/api/me', null, first)).status, 401);
+  assert.equal((await api('GET', `/api/workspaces/${team.id}/members`, null, buddy)).body.members.length, 1, 'the team stays with its new owner');
+  const log = (await api('GET', `/api/workspaces/${team.id}/activity`, null, buddy)).body.activity.map((a: { kind: string }) => a.kind);
+  assert.deepEqual(log.slice(0, 3), ['member.role', 'member.joined', 'member.invited']);
+});

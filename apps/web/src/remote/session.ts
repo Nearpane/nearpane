@@ -49,6 +49,8 @@ export class RemoteController {
     /** Device key from the link, or null to use a server pass. */
     private readonly linkKey: string | null,
     readonly view: RemoteView,
+    /** A share link's token (/s/<token>): the server gives a pass for it. */
+    readonly shareToken: string | null = null,
   ) {
     this.cursor = createRemoteCursor(view.video, view.cursorImg);
     this.transfers = createTransferUi(view.transfers);
@@ -122,6 +124,13 @@ export class RemoteController {
       console.warn('session ended:', e);
     }
     if (this.session !== s || this.stopped) return; // superseded
+    if (s.fatal === 'no access' && this.shareToken) {
+      return this.view.onStatus({
+        text: 'No access',
+        detail: 'This desktop accepts only its own connect link now, so share links don’t work. Ask whoever sent it.',
+        error: true,
+      });
+    }
     if (s.fatal === 'no access') {
       // No key in the link and no pass from the server: log in, or this
       // account can't open this desktop.
@@ -219,7 +228,8 @@ class Session {
       };
       this.ctl.view.onStatus({ text: 'Connecting…' });
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      this.ws = new WebSocket(`${proto}://${location.host}/ws/client?id=${encodeURIComponent(this.ctl.deviceId)}`);
+      const share = this.ctl.shareToken ? `&share=${encodeURIComponent(this.ctl.shareToken)}` : '';
+      this.ws = new WebSocket(`${proto}://${location.host}/ws/client?id=${encodeURIComponent(this.ctl.deviceId)}${share}`);
       this.ws.onmessage = (ev) => this.onSignal(JSON.parse(ev.data)).catch((e) => this.done(String(e)));
       this.ws.onclose = () => this.done('connection to server closed');
       this.ws.onerror = () => this.done('cannot reach server');
@@ -280,9 +290,16 @@ class Session {
         }
         if (msg.reason === 'authentication failed') this.fatal = 'Wrong key. Get a fresh link with `rdesk-agent link`.';
         if (msg.reason?.startsWith('too many')) this.fatal = msg.reason;
+        // Ended from the dashboard: don't reconnect on our own.
+        if (msg.reason?.startsWith('disconnected by ')) this.fatal = `${msg.reason[0].toUpperCase()}${msg.reason.slice(1)}.`;
+        if (msg.reason === 'the share link was revoked') this.fatal = 'The share link was revoked.';
         return this.done(msg.reason || 'agent ended the session');
       case 'error':
         if (msg.code === 'offline') return this.done('Agent is offline. Is rdesk-agent running?');
+        if (msg.code === 'share') {
+          this.fatal = 'This share link has expired or was revoked. Ask for a new one.';
+          return this.done('share link');
+        }
         return this.done(msg.message || 'server error');
     }
   }

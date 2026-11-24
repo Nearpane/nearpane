@@ -29,10 +29,16 @@ function resolveKey(deviceId: string): string | null {
   }
 }
 
+/** /c/<device>[#k=key]: from the dashboard (a pass) or a connect link (the key). */
 export default function Remote() {
   const { deviceId = '' } = useParams();
+  return <RemoteScreen deviceId={deviceId} />;
+}
+
+/** The remote screen. `shareToken`: opened from a share link (/s/<token>). */
+export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string; shareToken?: string | null }) {
   const validId = /^[A-Za-z0-9_-]{8,64}$/.test(deviceId);
-  const key = useMemo(() => (validId ? resolveKey(deviceId) : null), [deviceId, validId]);
+  const key = useMemo(() => (validId && !shareToken ? resolveKey(deviceId) : null), [deviceId, validId, shareToken]);
   const secure = window.isSecureContext && !!crypto.subtle;
 
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -52,8 +58,8 @@ export default function Remote() {
 
   // Keep the key out of history and screenshots of the address bar.
   useEffect(() => {
-    if (validId && location.hash) history.replaceState(null, '', `/c/${deviceId}${location.search}`);
-  }, [deviceId, validId]);
+    if (validId && !shareToken && location.hash) history.replaceState(null, '', `/c/${deviceId}${location.search}`);
+  }, [deviceId, validId, shareToken]);
 
   useEffect(() => {
     if (!validId || !secure) return;
@@ -73,14 +79,14 @@ export default function Remote() {
           // storage blocked
         }
       },
-    });
+    }, shareToken);
     ctlRef.current = ctl;
     ctl.start();
     return () => {
       ctl.stop();
       ctlRef.current = null;
     };
-  }, [deviceId, key, validId, secure]);
+  }, [deviceId, key, validId, secure, shareToken]);
 
   useEffect(() => makeDraggable(toolbarRef.current!, gripRef.current!), []);
 

@@ -37,6 +37,9 @@ export interface DeviceInfo {
   /** A newer version waiting for the viewer to leave, or why the last check failed. */
   update?: { ready?: string; error?: string };
   screen?: [number, number];
+  /** Remote actions the agent can do. */
+  actions?: string[];
+  system?: SystemInfo;
   access?: 'account' | 'link';
 }
 
@@ -49,7 +52,67 @@ export type Settings = Partial<{
   clipboard: boolean;
   fileTransfer: boolean;
   autoUpdate: boolean;
+  thumbnails: boolean;
 }>;
+
+export interface SystemInfo {
+  osName?: string;
+  osVersion?: string;
+  kernel?: string;
+  cpu?: string;
+  cores?: number;
+  memTotal?: number;
+  memUsed?: number;
+  diskTotal?: number;
+  diskFree?: number;
+  uptime?: number;
+  ips?: string[];
+  user?: string;
+}
+
+/** Someone viewing a desktop right now. */
+export interface Viewer {
+  sid: string;
+  email: string | null;
+  via: 'pass' | 'link' | 'share' | null;
+  share: string | null;
+  ip: string;
+  userAgent: string;
+  since: string;
+}
+
+/** A past or current session with a desktop. */
+export interface Connection {
+  id: string;
+  via: 'pass' | 'link' | 'share';
+  email: string | null;
+  share: string | null;
+  ip: string;
+  userAgent: string;
+  startedAt: string;
+  endedAt: string | null;
+  endReason: string | null;
+}
+
+export interface Share {
+  id: string;
+  label: string;
+  createdAt: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  createdBy: string | null;
+  sessions: number;
+  viewing: number;
+}
+
+export interface Activity {
+  id: string;
+  kind: string;
+  actor: string | null;
+  device: { id: string; name: string } | null;
+  data: Record<string, unknown>;
+  at: string;
+}
 
 export interface Release {
   version: string;
@@ -80,6 +143,12 @@ export interface Device {
   lastSeen: string;
   online: boolean;
   active: boolean;
+  tags: string[];
+  thumbnailAt: string | null;
+  onlineSince: string | null;
+  /** The agent's public address, as the server sees it. */
+  agentIp: string | null;
+  viewers: Viewer[];
   /** The release the server offers this desktop, and whether it runs an older one. */
   update: { latest: Release | null; available: boolean };
 }

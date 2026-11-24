@@ -11,6 +11,7 @@ import { BadRequestException, ConflictException, ForbiddenException, GoneExcepti
 import { randomBytes } from 'node:crypto';
 import { sha256 } from '../auth/auth.service.js';
 import { PrismaService } from '../prisma.service.js';
+import { ActivityService } from '../activity/activity.service.js';
 import { AgentHub } from '../signaling/agent-hub.js';
 
 export type Role = 'owner' | 'admin' | 'member';
@@ -26,6 +27,7 @@ export class WorkspacesService {
   constructor(
     private readonly db: PrismaService,
     private readonly hub: AgentHub,
+    private readonly activity: ActivityService,
   ) {}
 
   /** The user's role in a workspace, or null if they aren't in it. */
@@ -83,6 +85,7 @@ export class WorkspacesService {
     const name = typeof nameIn === 'string' ? nameIn.trim().slice(0, 80) : '';
     if (!name) throw new BadRequestException('Give the team a name');
     await this.db.workspace.update({ where: { id }, data: { name } });
+    await this.activity.record(id, userId, 'workspace.renamed', null, { name });
   }
 
   /** Delete a team. Its desktops leave the account (their links keep working). */
@@ -131,13 +134,16 @@ export class WorkspacesService {
     const inv = await this.db.invite.create({
       data: { tokenHash: sha256(token), workspaceId: id, email, role, createdBy: userId, expiresAt: new Date(Date.now() + INVITE_DAYS * 86_400_000) },
     });
+    await this.activity.record(id, userId, 'member.invited', null, { email, role });
     return { token, id: inv.id, email, role, expiresAt: inv.expiresAt };
   }
 
   async revokeInvite(userId: string, id: string, inviteId: string) {
     await this.require(userId, id, 'admin');
     if (!UUID_RE.test(inviteId)) throw new NotFoundException('No such invite');
+    const inv = await this.db.invite.findFirst({ where: { id: inviteId, workspaceId: id, acceptedAt: null }, select: { email: true } });
     await this.db.invite.deleteMany({ where: { id: inviteId, workspaceId: id, acceptedAt: null } });
+    if (inv) await this.activity.record(id, userId, 'invite.revoked', null, { email: inv.email });
   }
 
   private async findInvite(token: string) {
@@ -173,6 +179,7 @@ export class WorkspacesService {
       const existing = await tx.membership.findUnique({ where: { workspaceId_userId: { workspaceId: inv.workspaceId, userId: user.id } } });
       if (!existing) await tx.membership.create({ data: { workspaceId: inv.workspaceId, userId: user.id, role: inv.role } });
     });
+    await this.activity.record(inv.workspaceId, user.id, 'member.joined', null, { email: user.email, role: inv.role });
     return { workspaceId: inv.workspaceId, name: inv.workspace.name };
   }
 
@@ -192,7 +199,12 @@ export class WorkspacesService {
     if (current === 'owner' && role !== 'owner' && (await this.owners(id)) <= 1) {
       throw new BadRequestException('A team needs at least one owner; make someone else owner first');
     }
-    await this.db.membership.update({ where: { workspaceId_userId: { workspaceId: id, userId: targetId } }, data: { role } });
+    const target = await this.db.membership.update({
+      where: { workspaceId_userId: { workspaceId: id, userId: targetId } },
+      data: { role },
+      select: { user: { select: { email: true } } },
+    });
+    await this.activity.record(id, actorId, 'member.role', null, { email: target.user.email, from: current, role });
   }
 
   /** Remove a member, or leave (target = yourself). */
@@ -206,6 +218,16 @@ export class WorkspacesService {
     if (current === 'owner' && (await this.owners(id)) <= 1) {
       throw new BadRequestException(self ? 'You are the last owner; make someone else owner first, or delete the team' : 'A team needs at least one owner');
     }
-    await this.db.membership.delete({ where: { workspaceId_userId: { workspaceId: id, userId: targetId } } });
+    const gone = await this.db.membership.delete({
+      where: { workspaceId_userId: { workspaceId: id, userId: targetId } },
+      select: { user: { select: { email: true } } },
+    });
+    await this.activity.record(id, actorId, self ? 'member.left' : 'member.removed', null, { email: gone.user.email });
+  }
+
+  /** The workspace's activity log (any member may read it). */
+  async activityLog(userId: string, id: string, before?: string) {
+    await this.require(userId, id, 'member');
+    return this.activity.list(id, before && /^\d{1,18}$/.test(before) ? BigInt(before) : undefined);
   }
 }

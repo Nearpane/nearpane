@@ -1,7 +1,6 @@
-import { Check, ChevronsUpDown, CircleHelp, LogOut, Monitor, Plus, Settings2, Users } from 'lucide-react';
+import { Check, ChevronsUpDown, CircleHelp, CircleUser, History, LogOut, Monitor, Plus, Users } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -14,26 +13,13 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { ApiError, api, canManage, type Device, type User, type Workspace, versionText } from '@/lib/api';
+import { ApiError, api, canManage, type Device, type User, type Workspace } from '@/lib/api';
 import AddDesktopDialog from './AddDesktopDialog';
+import DeviceBrowser from './DeviceBrowser';
 import SettingsDialog from './SettingsDialog';
 
 const REFRESH_MS = 5000;
 const CURRENT_KEY = 'rdesk.workspace';
-
-function ago(iso: string) {
-  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-  if (s < 60) return 'just now';
-  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-  return `${Math.floor(s / 86400)} d ago`;
-}
-
-function status(d: Device) {
-  if (!d.online) return { dot: 'bg-muted-foreground/50', text: `Offline · seen ${ago(d.lastSeen)}` };
-  if (d.active) return { dot: 'bg-amber-400', text: 'In use' };
-  return { dot: 'bg-emerald-400', text: 'Online' };
-}
 
 const wsLabel = (w: Workspace) => (w.personal ? 'Personal' : w.name);
 
@@ -207,15 +193,28 @@ export default function Dashboard() {
           </DropdownMenuContent>
         </DropdownMenu>
         <span className="flex-1" />
-        <span className="hidden text-sm text-muted-foreground sm:inline">{user.email}</span>
         <Button variant="ghost" size="sm" asChild>
           <Link to="/help">
-            <CircleHelp /> Help
+            <CircleHelp /> <span className="hidden sm:inline">Help</span>
           </Link>
         </Button>
-        <Button variant="ghost" size="sm" onClick={logout}>
-          <LogOut /> Log out
-        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="sm" className="max-w-56">
+              <CircleUser /> <span className="hidden truncate sm:inline">{user.email}</span>
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuLabel className="truncate">{user.email}</DropdownMenuLabel>
+            <DropdownMenuItem onSelect={() => navigate('/account')}>
+              <CircleUser /> Account
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={logout}>
+              <LogOut /> Log out
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </header>
 
       <main className="mx-auto max-w-4xl px-5 py-6">
@@ -229,6 +228,11 @@ export default function Dashboard() {
             )}
           </div>
           <div className="flex gap-2">
+            <Button variant="outline" asChild>
+              <Link to={`/activity/${current.id}`}>
+                <History /> Activity
+              </Link>
+            </Button>
             {!current.personal && (
               <Button variant="outline" asChild>
                 <Link to={`/teams/${current.id}`}>
@@ -267,67 +271,7 @@ export default function Dashboard() {
           </Card>
         )}
 
-        <ul className="grid gap-2.5">
-          {devices?.map((d) => {
-            const st = status(d);
-            const linkOnly = d.info.access === 'link';
-            const meta = [
-              st.text,
-              d.info.hostname && d.info.hostname !== d.name ? d.info.hostname : null,
-              d.info.desktop || d.info.os,
-              d.info.screen ? `${d.info.screen[0]}×${d.info.screen[1]}` : null,
-              versionText(d.info),
-            ].filter(Boolean);
-            return (
-              <li key={d.id}>
-                <Card className="py-3.5">
-                  <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                        <span className={`size-2.5 shrink-0 rounded-full ${st.dot}`} aria-hidden />
-                        <span className="max-w-[calc(100%-1.25rem)] truncate font-medium">{d.name}</span>
-                        {d.info.update?.ready ? (
-                          <Badge variant="secondary" title="Downloaded; it switches once nobody is connected">
-                            Update ready
-                          </Badge>
-                        ) : (
-                          d.update?.available && (
-                            <Badge variant="secondary" title={`${versionText(d.update.latest!)} is available (Settings: Update now)`}>
-                              Update available
-                            </Badge>
-                          )
-                        )}
-                        {linkOnly && (
-                          <Badge variant="outline" title="Set to link only on that machine: only its connect link works">
-                            Link only
-                          </Badge>
-                        )}
-                      </div>
-                      <div className="mt-1 flex flex-wrap gap-x-3.5 gap-y-0.5 pl-5 text-xs text-muted-foreground">
-                        {meta.map((m) => (
-                          <span key={m}>{m}</span>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 pl-5 sm:pl-0">
-                      <Button variant="ghost" size="sm" onClick={() => setEditing(d)}>
-                        <Settings2 /> {canManage(d.role) ? 'Settings' : 'Details'}
-                      </Button>
-                      <Button
-                        size="sm"
-                        disabled={!d.online || linkOnly}
-                        title={linkOnly ? 'Link only: open it with its connect link' : d.online ? undefined : 'Offline'}
-                        onClick={() => window.open(`/c/${d.id}`, `rdesk-${d.id}`)}
-                      >
-                        Connect
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              </li>
-            );
-          })}
-        </ul>
+        {devices && devices.length > 0 && <DeviceBrowser devices={devices} onSettings={setEditing} />}
       </main>
 
       <AddDesktopDialog open={adding} onOpenChange={setAdding} joined={joined} workspaceId={current.id} />

@@ -1,0 +1,157 @@
+//! Remote actions from the dashboard (admins only; the server checks):
+//! show a message, lock the screen, restart the agent, restart the computer.
+//! `available` lists what this platform and install can do, so the dashboard
+//! only offers those.
+
+use anyhow::{bail, Result};
+
+pub const MESSAGE: &str = "message";
+pub const LOCK: &str = "lock";
+pub const RESTART_AGENT: &str = "restart-agent";
+pub const REBOOT: &str = "reboot";
+
+/// What this agent can do.
+pub fn available() -> Vec<&'static str> {
+    let mut a = vec![MESSAGE, LOCK];
+    // Restarting means exiting; only when something starts us again.
+    if crate::update::supervised() {
+        a.push(RESTART_AGENT);
+    }
+    // Linux agents run as the desktop user, who can't restart the machine.
+    if cfg!(windows) && crate::update::supervised() {
+        a.push(REBOOT);
+    }
+    a
+}
+
+/// Run an action (blocking). `from` is who asked, for the message title.
+/// RESTART_AGENT is handled by the caller (it has to answer first).
+pub fn run(action: &str, text: &str, from: &str) -> Result<()> {
+    match action {
+        MESSAGE => message(from, text),
+        LOCK => lock(),
+        REBOOT => reboot(from),
+        _ => bail!("this agent can't do {action:?}"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn message(from: &str, text: &str) -> Result<()> {
+    use crate::platform::system_command;
+    let title = format!("Message from {from}");
+    // A desktop notification needs the user's session bus; under systemd the
+    // agent isn't in the session, but the bus lives at a known place.
+    let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+        .ok()
+        .or_else(|| uid().map(|u| format!("unix:path=/run/user/{u}/bus")).filter(|a| std::path::Path::new(&a[10..]).exists()));
+    let mut notify = system_command("notify-send");
+    notify.args(["--urgency=critical", "--app-name=rdesk", &title, text]);
+    if let Some(bus) = &bus {
+        notify.env("DBUS_SESSION_BUS_ADDRESS", bus);
+    }
+    if notify.output().is_ok_and(|o| o.status.success()) {
+        return Ok(());
+    }
+    // No notification daemon: a dialog, left open until dismissed.
+    for (program, args) in [
+        ("zenity", vec!["--info".to_string(), format!("--title={title}"), format!("--text={text}"), "--no-markup".into()]),
+        ("xmessage", vec!["-center".into(), format!("{title}:\n\n{text}")]),
+    ] {
+        if system_command(program).args(&args).spawn().is_ok() {
+            return Ok(());
+        }
+    }
+    bail!("no way to show a message on this desktop (install libnotify-bin, zenity or x11-utils)")
+}
+
+#[cfg(target_os = "linux")]
+fn uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").ok().map(|m| m.uid())
+}
+
+#[cfg(target_os = "linux")]
+fn lock() -> Result<()> {
+    use crate::platform::system_command;
+    let ok = |cmd: &mut std::process::Command| cmd.output().is_ok_and(|o| o.status.success());
+    // The login session showing our display: lock exactly that one. (A bare
+    // `loginctl lock-session` from a service picks the user's main graphical
+    // session, which may be another desktop.)
+    let display = std::env::var("DISPLAY").unwrap_or_default();
+    if let Some(id) = session_for_display(&display) {
+        if ok(system_command("loginctl").args(["lock-session", &id])) {
+            return Ok(());
+        }
+    }
+    // Lockers that work on the display they're started on.
+    let lockers: [&[&str]; 5] = [
+        &["light-locker-command", "--lock"],
+        &["xflock4"],
+        &["xdg-screensaver", "lock"],
+        &["gnome-screensaver-command", "--lock"],
+        &["xscreensaver-command", "-lock"],
+    ];
+    for cmd in lockers {
+        if ok(system_command(cmd[0]).args(&cmd[1..])) {
+            return Ok(());
+        }
+    }
+    bail!("no screen locker answered on display {display} (install light-locker or xscreensaver)")
+}
+
+/// The logind session (of this user) whose X display is `display`.
+#[cfg(target_os = "linux")]
+fn session_for_display(display: &str) -> Option<String> {
+    use crate::platform::system_command;
+    let base = |d: &str| d.split('.').next().unwrap_or(d).to_string(); // ":0.0" -> ":0"
+    let want = base(display);
+    let list = system_command("loginctl").args(["list-sessions", "--no-legend"]).output().ok()?;
+    let me = uid()?.to_string();
+    String::from_utf8_lossy(&list.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            Some((f.next()?.to_string(), f.next()?.to_string()))
+        })
+        .filter(|(_, uid)| *uid == me)
+        .map(|(id, _)| id)
+        .find(|id| {
+            system_command("loginctl")
+                .args(["show-session", id, "-p", "Display", "--value"])
+                .output()
+                .is_ok_and(|o| base(String::from_utf8_lossy(&o.stdout).trim()) == want)
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn reboot(_from: &str) -> Result<()> {
+    bail!("the Linux agent runs without the rights to restart the computer")
+}
+
+#[cfg(windows)]
+fn message(from: &str, text: &str) -> Result<()> {
+    crate::platform::windows::session::show_message(&format!("Message from {from}"), text)
+}
+
+#[cfg(windows)]
+fn lock() -> Result<()> {
+    crate::platform::windows::session::lock()
+}
+
+#[cfg(windows)]
+fn reboot(from: &str) -> Result<()> {
+    crate::platform::windows::session::reboot(&format!("Restart requested by {from} (rdesk)"))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn message(_: &str, _: &str) -> Result<()> {
+    bail!("not supported on this platform")
+}
+#[cfg(not(any(target_os = "linux", windows)))]
+fn lock() -> Result<()> {
+    bail!("not supported on this platform")
+}
+#[cfg(not(any(target_os = "linux", windows)))]
+fn reboot(_: &str) -> Result<()> {
+    bail!("not supported on this platform")
+}

@@ -12,6 +12,8 @@ export const SETTINGS: Record<string, (v: unknown) => boolean> = {
   fileTransfer: (v) => typeof v === 'boolean',
   /** Install updates on its own (default on); "Update now" works either way. */
   autoUpdate: (v) => typeof v === 'boolean',
+  /** Send a small screen preview every minute for the dashboard (default off). */
+  thumbnails: (v) => typeof v === 'boolean',
 };
 
 export type Settings = Record<string, number | boolean>;

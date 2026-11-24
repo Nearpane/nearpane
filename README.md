@@ -215,6 +215,33 @@ Who can connect is chosen per desktop, on that machine:
 The connect link works in both modes, and desktops in no account work exactly
 as before (link only).
 
+**The dashboard**:
+- **Overview:** online, in-use and offline counts; search by name, host,
+  address or tag; filters; tags; and a grid view with a small screen preview
+  per desktop. Previews are off by default. With "Screen preview" on in a
+  desktop's settings, the agent sends a 320-pixel PNG every minute while
+  nobody is connected.
+- **Desktop page** (`/desktops/<id>`):
+  - *Overview:* OS, CPU, memory, disk, uptime, local and public addresses,
+    and who is signed in, reported by the agent.
+  - *Sessions:* who is connected now, with **Disconnect** for admins, and
+    the history: who (account, connect link or share link), from which
+    browser and address, when and how long.
+  - *Sharing:* share links.
+  - *Actions:* send a message to the person at the desktop, lock the
+    screen, restart the agent, or restart the computer (Windows only; the
+    Linux agent runs without those rights). The agent reports which of these
+    it can do.
+- **Share links** (`/s/<token>`): let someone without an account view one
+  desktop for 1 hour to 7 days. Only for desktops that accept passes; revoking
+  a link ends its sessions at once.
+- **Activity** (`/activity/<workspace>`): everything changed in a workspace
+  (desktops added, renamed, moved, set up or removed; members; share links;
+  actions). It and the session history are kept for 180 days.
+- **Account** (`/account`): signed-in browsers (sign out one or all others),
+  change password (signs out the others), change email, delete the account.
+  Deleting is refused while you are the last owner of a team others are in.
+
 
 ## Single-file agent (Linux)
 

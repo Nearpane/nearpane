@@ -142,3 +142,96 @@ pub fn send_sas() {
         }
     }
 }
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// The user signed in at the console (DOMAIN\name is shortened to name).
+pub fn console_user() -> Option<String> {
+    use windows_sys::Win32::System::RemoteDesktop::{WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName};
+    // SAFETY: the buffer is freed below; failures return None.
+    unsafe {
+        let mut buf: windows_sys::core::PWSTR = std::ptr::null_mut();
+        let mut bytes = 0u32;
+        if WTSQuerySessionInformationW(std::ptr::null_mut(), WTSGetActiveConsoleSessionId(), WTSUserName, &mut buf, &mut bytes) == 0 || buf.is_null() {
+            return None;
+        }
+        let len = (0..).take_while(|&i| *buf.add(i) != 0).count();
+        let name = String::from_utf16_lossy(std::slice::from_raw_parts(buf, len));
+        WTSFreeMemory(buf.cast());
+        Some(name).filter(|n| !n.is_empty())
+    }
+}
+
+/// A message box in the console session (returns without waiting for it).
+pub fn show_message(title: &str, text: &str) -> anyhow::Result<()> {
+    use windows_sys::Win32::System::RemoteDesktop::WTSSendMessageW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST};
+    let (t, m): (Vec<u16>, Vec<u16>) = (title.encode_utf16().collect(), text.encode_utf16().collect());
+    let mut response = 0;
+    // SAFETY: lengths are in bytes, as WTSSendMessageW wants; nothing is kept.
+    let ok = unsafe {
+        WTSSendMessageW(
+            std::ptr::null_mut(),
+            WTSGetActiveConsoleSessionId(),
+            t.as_ptr(),
+            (t.len() * 2) as u32,
+            m.as_ptr(),
+            (m.len() * 2) as u32,
+            MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST,
+            0,
+            &mut response,
+            0,
+        )
+    };
+    if ok == 0 {
+        anyhow::bail!("showing the message failed: {}", std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Lock the console session: LockWorkStation from its desktop, else disconnect
+/// the session (which shows the lock screen too).
+pub fn lock() -> anyhow::Result<()> {
+    use windows_sys::Win32::System::RemoteDesktop::WTSDisconnectSession;
+    use windows_sys::Win32::System::Shutdown::LockWorkStation;
+    // SAFETY: no arguments / plain session id.
+    unsafe {
+        if LockWorkStation() != 0 || WTSDisconnectSession(std::ptr::null_mut(), WTSGetActiveConsoleSessionId(), 0) != 0 {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("locking failed: {}", std::io::Error::last_os_error())
+}
+
+/// Restart the computer in 10 seconds, closing apps (SYSTEM only).
+pub fn reboot(message: &str) -> anyhow::Result<()> {
+    use windows_sys::Win32::Foundation::LUID;
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Shutdown::{InitiateSystemShutdownExW, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    // SAFETY: the token handle is closed; structures are fully initialised.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token) == 0 {
+            anyhow::bail!("OpenProcessToken: {}", std::io::Error::last_os_error());
+        }
+        let mut luid = LUID { LowPart: 0, HighPart: 0 };
+        let name = wide("SeShutdownPrivilege");
+        let looked_up = LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut luid);
+        let tp = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }] };
+        let adjusted = looked_up != 0 && AdjustTokenPrivileges(token, 0, &tp, 0, std::ptr::null_mut(), std::ptr::null_mut()) != 0;
+        CloseHandle(token);
+        if !adjusted {
+            anyhow::bail!("can't get the shutdown privilege: {}", std::io::Error::last_os_error());
+        }
+        let msg = wide(message);
+        if InitiateSystemShutdownExW(std::ptr::null(), msg.as_ptr(), 10, 1, 1, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED) == 0 {
+            anyhow::bail!("restart failed: {}", std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}

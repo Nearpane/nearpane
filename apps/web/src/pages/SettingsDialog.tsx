@@ -20,6 +20,7 @@ const FLAGS = [
   { key: 'clipboard', label: 'Clipboard sync' },
   { key: 'fileTransfer', label: 'File transfer' },
   { key: 'autoUpdate', label: 'Install updates automatically' },
+  { key: 'thumbnails', label: 'Screen preview on the dashboard (every minute)' },
 ] as const;
 
 type NumKey = (typeof NUMBERS)[number]['key'];
@@ -39,7 +40,14 @@ export default function SettingsDialog({
 }) {
   const [name, setName] = useState('');
   const [nums, setNums] = useState<Record<NumKey, string>>({ fps: '', bitrateKbps: '', fastFps: '', fastBitrateKbps: '' });
-  const [flags, setFlags] = useState<Record<FlagKey, boolean>>({ allowResize: true, clipboard: true, fileTransfer: true, autoUpdate: true });
+  const [flags, setFlags] = useState<Record<FlagKey, boolean>>({
+    allowResize: true,
+    clipboard: true,
+    fileTransfer: true,
+    autoUpdate: true,
+    thumbnails: false,
+  });
+  const [tags, setTags] = useState('');
   const [error, setError] = useState('');
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [target, setTarget] = useState('');
@@ -59,7 +67,9 @@ export default function SettingsDialog({
       clipboard: s.clipboard ?? true,
       fileTransfer: s.fileTransfer ?? true,
       autoUpdate: s.autoUpdate ?? true,
+      thumbnails: s.thumbnails ?? false,
     });
+    setTags(device.tags.join(', '));
     setError('');
     setConfirmRemove(false);
     setTarget(device.workspace.id);
@@ -78,7 +88,7 @@ export default function SettingsDialog({
       } else settings[key] = Number(nums[key]);
     }
     try {
-      await api('PATCH', `/api/devices/${device!.id}`, { name, settings, clear });
+      await api('PATCH', `/api/devices/${device!.id}`, { name, settings, clear, tags: tags.split(',') });
       if (target && target !== device!.workspace.id) await api('POST', `/api/devices/${device!.id}/move`, { workspaceId: target });
       onSaved();
     } catch (err) {
@@ -129,6 +139,11 @@ export default function SettingsDialog({
           <div className="grid gap-2">
             <Label htmlFor="s-name">Name</Label>
             <Input id="s-name" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="s-tags">Tags</Label>
+            <Input id="s-tags" placeholder="e.g. office, build" value={tags} onChange={(e) => setTags(e.target.value)} />
           </div>
 
           {manage && moveTo.length > 1 && (

@@ -6,6 +6,7 @@
 // Until a macOS backend exists, the input events etc. go unread there.
 #![cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 
+mod actions;
 mod auth;
 mod clipboard;
 mod config;
@@ -14,6 +15,7 @@ mod display;
 mod files;
 mod input;
 mod install;
+mod machine;
 mod media;
 mod platform;
 mod rate;
@@ -351,6 +353,11 @@ fn main() -> Result<()> {
             }
             #[cfg(not(windows))]
             let _ = no_console;
+            // System tools the agent starts (notify-send, screen lockers) need it too.
+            #[cfg(target_os = "linux")]
+            if let Some(d) = &display {
+                std::env::set_var("DISPLAY", d);
+            }
             let cfg = Config::load(&path)?;
             let opts = MediaOpts {
                 desktop: platform::open(display)?,
@@ -430,6 +437,11 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts) -> Result<()> 
     );
     let (upd_tx, mut upd_rx) = mpsc::unbounded_channel();
     let mut upd = Updates::new();
+    // Messages from background tasks (action results, previews) for the server;
+    // they wait here while the agent is reconnecting.
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+    let shared = Arc::new(Shared::default());
+    spawn_previews(opts.desktop.clone(), shared.clone(), out_tx.clone());
     spawn_updater(cfg.clone(), upd_tx, upd.now.clone(), upd.auto.clone());
     // A staged build that has run this long isn't crash-looping (update.rs).
     tokio::spawn(async {
@@ -454,8 +466,10 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts) -> Result<()> 
             cfg: &mut cfg,
             cfg_path: &cfg_path,
             upd: &mut upd,
+            shared: shared.clone(),
+            out: out_tx.clone(),
         };
-        let result = connection(&mut agent, ws_rx, ctl_rx, &mut upd_rx).await;
+        let result = connection(&mut agent, ws_rx, ctl_rx, &mut upd_rx, &mut out_rx).await;
         current_opts = agent.opts.clone();
         match result {
             Ok(()) => tracing::warn!("signaling connection closed"),
@@ -475,6 +489,7 @@ async fn connection(
     mut ws_rx: mpsc::UnboundedReceiver<Value>,
     mut ctl_rx: mpsc::UnboundedReceiver<Ctl>,
     upd_rx: &mut mpsc::UnboundedReceiver<Result<update::Outcome, String>>,
+    out_rx: &mut mpsc::UnboundedReceiver<Value>,
 ) -> Result<()> {
     let tls = tls::connector(agent.cfg.ca_cert.as_deref()).context("CA certificate in the config")?;
     let (ws, _) = tokio_tungstenite::connect_async_tls_with_config(agent.cfg.agent_ws_url(), None, false, tls)
@@ -488,6 +503,9 @@ async fn connection(
         agent.send(json!({ "type": "enroll", "token": token }));
     }
     let mut keepalive = tokio::time::interval(Duration::from_secs(25));
+    // Memory, disk and uptime change; report them now and then.
+    let mut system = tokio::time::interval(Duration::from_secs(300));
+    system.tick().await; // the first tick is immediate; status was just sent
     loop {
         tokio::select! {
             msg = stream.next() => match msg {
@@ -499,10 +517,48 @@ async fn connection(
             Some(v) = ws_rx.recv() => sink.send(Message::Text(v.to_string())).await?,
             Some(c) = ctl_rx.recv() => agent.handle_ctl(c),
             Some(r) = upd_rx.recv() => agent.update_result(r),
+            Some(v) = out_rx.recv() => sink.send(Message::Text(v.to_string())).await?,
+            _ = system.tick() => agent.report_status(),
             // Writing regularly also flushes queued pongs to the server's pings.
             _ = keepalive.tick() => sink.send(Message::Text(json!({ "type": "keepalive" }).to_string())).await?,
         }
     }
+}
+
+/// State background tasks share with the main loop.
+#[derive(Default)]
+struct Shared {
+    /// The "thumbnails" setting: send a screen preview every minute.
+    previews: AtomicBool,
+    /// A browser is streaming (no previews then: capture is busy).
+    viewing: AtomicBool,
+    /// Take a preview now (the setting was just turned on).
+    preview_now: tokio::sync::Notify,
+}
+
+/// Every minute while previews are on and nobody is viewing: capture a small
+/// PNG of the screen for the dashboard.
+fn spawn_previews(desktop: Arc<dyn platform::Desktop>, shared: Arc<Shared>, out: mpsc::UnboundedSender<Value>) {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                _ = shared.preview_now.notified() => {}
+            }
+            if !shared.previews.load(Relaxed) || shared.viewing.load(Relaxed) {
+                continue;
+            }
+            let desktop = desktop.clone();
+            match tokio::task::spawn_blocking(move || machine::preview(desktop.as_ref())).await {
+                Ok(Ok(png)) => {
+                    use base64::Engine;
+                    let _ = out.send(json!({ "type": "thumbnail", "png": base64::engine::general_purpose::STANDARD.encode(png) }));
+                }
+                Ok(Err(e)) => tracing::debug!("screen preview: {e:#}"),
+                Err(e) => tracing::debug!("screen preview: {e}"),
+            }
+        }
+    });
 }
 
 /// Update state that outlives signaling connections.
@@ -607,6 +663,9 @@ struct Agent<'a> {
     cfg: &'a mut Config,
     cfg_path: &'a std::path::Path,
     upd: &'a mut Updates,
+    shared: Arc<Shared>,
+    /// For answers sent from background tasks.
+    out: mpsc::UnboundedSender<Value>,
 }
 
 impl Agent<'_> {
@@ -627,6 +686,7 @@ impl Agent<'_> {
                 let _ = self.links.input.send(input::InputEvent::Reset);
                 tracing::info!("[{sid}] session ended");
                 self.send(json!({ "type": "status", "active": false }));
+                self.shared.viewing.store(false, Relaxed);
                 self.restart_if_ready();
             }
         }
@@ -650,6 +710,8 @@ impl Agent<'_> {
             },
             "screen": screen,
             "access": self.cfg.access(),
+            "actions": actions::available(),
+            "system": machine::snapshot(),
         }}));
     }
 
@@ -674,6 +736,11 @@ impl Agent<'_> {
         self.links.gates.clipboard.store(flag("clipboard").unwrap_or(true), Relaxed);
         self.links.gates.files.store(flag("fileTransfer").unwrap_or(true), Relaxed);
         self.upd.auto.store(flag("autoUpdate").unwrap_or(true), Relaxed);
+        let previews = flag("thumbnails").unwrap_or(false);
+        if previews && !self.shared.previews.swap(true, Relaxed) {
+            self.shared.preview_now.notify_one();
+        }
+        self.shared.previews.store(previews, Relaxed);
         tracing::info!(
             "settings: {} fps / {} kbps ({} fps / {} kbps on a LAN), resize {}, clipboard {}, files {}",
             self.opts.fps,
@@ -684,6 +751,35 @@ impl Agent<'_> {
             self.links.gates.clipboard(),
             self.links.gates.files()
         );
+    }
+
+    /// A remote action from the dashboard; the answer goes back with its id.
+    fn action(&mut self, v: &Value) {
+        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        let (id, action, text, from) = (s("id"), s("action"), s("text"), s("from"));
+        tracing::info!("dashboard action {action:?} from {from}");
+        let reply = move |ok: bool, error: Option<String>| json!({ "type": "action-result", "id": id, "ok": ok, "error": error });
+        if !actions::available().contains(&action.as_str()) {
+            return self.send(reply(false, Some(format!("this agent can't do {action:?}"))));
+        }
+        if action == actions::RESTART_AGENT {
+            // Answer first, then go; the supervisor starts us again.
+            self.send(reply(true, None));
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                tracing::info!("restarting, as asked from the dashboard");
+                std::process::exit(update::EXIT_FOR_UPDATE);
+            });
+            return;
+        }
+        let out = self.out.clone();
+        tokio::task::spawn_blocking(move || {
+            let r = actions::run(&action, &text, &from);
+            if let Err(e) = &r {
+                tracing::warn!("action {action:?}: {e:#}");
+            }
+            let _ = out.send(reply(r.is_ok(), r.err().map(|e| format!("{e:#}"))));
+        });
     }
 
     fn update_result(&mut self, r: Result<update::Outcome, String>) {
@@ -778,6 +874,7 @@ impl Agent<'_> {
                 tracing::info!("update check requested from the dashboard");
                 self.upd.now.notify_one();
             }
+            "action" => self.action(&v),
             "error" if s("code") == "enroll" => {
                 tracing::error!("enrollment failed: {}", s("message"));
                 self.cfg.enroll_token = None;
@@ -850,6 +947,7 @@ impl Agent<'_> {
                         tracing::info!("[{sid}] authenticated; streaming");
                         self.sessions.get_mut(&sid).unwrap().state = State::Active(peer);
                         self.send(json!({ "type": "status", "active": true }));
+                        self.shared.viewing.store(true, Relaxed);
                     }
                     Err(e) => {
                         tracing::error!("[{sid}] could not start stream: {e:#}");

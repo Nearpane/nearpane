@@ -21,9 +21,11 @@ import type { Duplex } from 'node:stream';
 import { type RawData, type WebSocket, WebSocketServer } from 'ws';
 import { AuthService, parseCookies, SESSION_COOKIE, sha256 } from '../auth/auth.service.js';
 import { CONFIG, type Config } from '../config.js';
+import { ActivityService } from '../activity/activity.service.js';
 import { DevicesService } from '../devices/devices.service.js';
 import { PrismaService } from '../prisma.service.js';
-import { AgentHub, type AgentEntry, cleanInfo } from './agent-hub.js';
+import { SharesService } from '../devices/shares.service.js';
+import { AgentHub, type AgentEntry, cleanInfo, type Viewer } from './agent-hub.js';
 import { PassService } from './passes.js';
 import { DEVICE_ID_RE, DeviceRegistry } from './registry.js';
 
@@ -34,6 +36,8 @@ const RATE_WINDOW_MS = 60_000;
 const RATE_MAX = 60; // websocket upgrades per IP per window
 const SECRET_RE = /^[A-Za-z0-9_-]{32,128}$/;
 const REGISTER_TIMEOUT_MS = 10_000;
+const MAX_THUMBNAIL_B64 = 200 * 1024;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 type Msg = { type: string; [k: string]: unknown };
 type Live = WebSocket & { isAlive?: boolean };
@@ -79,6 +83,8 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
     private readonly passes: PassService,
     private readonly auth: AuthService,
     private readonly devices: DevicesService,
+    private readonly shares: SharesService,
+    private readonly activity: ActivityService,
   ) {}
 
   onApplicationBootstrap() {
@@ -132,7 +138,7 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
     this.wss.handleUpgrade(req, socket, head, (ws: Live) => {
       ws.isAlive = true;
       ws.on('pong', () => (ws.isAlive = true));
-      if (m[1] === 'agent') this.onAgent(ws, id);
+      if (m[1] === 'agent') this.onAgent(ws, id, this.clientIp(req));
       else
         this.onClient(ws, id, req).catch((e) => {
           this.log.error(`client for ${id}: ${e}`);
@@ -143,7 +149,7 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
 
   // The agent's first message must be {type: 'register', secret}. Messages it
   // sends right behind it (status, enroll) wait until the claim is checked.
-  private onAgent(ws: WebSocket, id: string) {
+  private onAgent(ws: WebSocket, id: string, ip: string) {
     const timer = setTimeout(() => ws.close(4003, 'register first'), REGISTER_TIMEOUT_MS);
     const early: RawData[] = [];
     const hold = (data: RawData) => {
@@ -171,11 +177,11 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
         return;
       }
       ws.off('message', hold);
-      this.registered(ws, id, early).catch((e) => this.log.error(`agent ${id}: ${e}`));
+      this.registered(ws, id, ip, early).catch((e) => this.log.error(`agent ${id}: ${e}`));
     });
   }
 
-  private async registered(ws: WebSocket, id: string, early: RawData[]) {
+  private async registered(ws: WebSocket, id: string, ip: string, early: RawData[]) {
     const prev = this.hub.agents.get(id);
     if (prev) {
       // Latest registration wins (agent restarts leave half-dead sockets);
@@ -183,14 +189,15 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
       for (const c of prev.clients.values()) c.close(4001, 'agent replaced');
       prev.ws.close(4000, 'replaced');
     }
-    const entry: AgentEntry = { ws, clients: new Map(), info: {}, active: false };
+    const entry: AgentEntry = { ws, clients: new Map(), viewers: new Map(), info: {}, active: false, connectedAt: new Date(), ip };
     this.hub.agents.set(id, entry);
 
     // Listen before any await: the agent may send right after `registered`.
     const onMessage = (data: RawData) => {
       const msg = parse(data);
       if (!msg) return;
-      if (msg.type === 'status' || msg.type === 'enroll') {
+      if (msg.type === 'action-result') return this.hub.answered(msg.id, msg.ok, msg.error);
+      if (msg.type === 'status' || msg.type === 'enroll' || msg.type === 'thumbnail') {
         this.control(ws, id, entry, msg).catch((e) => this.log.error(`agent ${id} ${msg.type}: ${e}`));
         return;
       }
@@ -198,6 +205,8 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
       const client = entry.clients.get(msg.sid);
       if (!client) return;
       const { sid: _sid, ...rest } = msg;
+      // The agent sends its offer only after the browser authenticated.
+      if (msg.type === 'offer') this.streaming(id, entry.viewers.get(msg.sid));
       send(client, rest);
       if (msg.type === 'bye') client.close(1000, 'bye');
     };
@@ -206,6 +215,7 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
 
     ws.on('close', () => {
       if (this.hub.agents.get(id) === entry) this.hub.agents.delete(id);
+      for (const v of entry.viewers.values()) v.endReason ??= 'desktop went offline';
       for (const c of entry.clients.values()) c.close(4002, 'agent offline');
       this.db.device.update({ where: { id }, data: { lastSeen: new Date() } }).catch(() => {});
     });
@@ -217,6 +227,15 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
 
   /** Messages from an agent to the server itself (not relayed). */
   private async control(ws: WebSocket, id: string, entry: AgentEntry, msg: Msg) {
+    if (msg.type === 'thumbnail') {
+      // A PNG of the screen, only kept for desktops whose settings ask for it.
+      const png = typeof msg.png === 'string' && msg.png.length <= MAX_THUMBNAIL_B64 ? Buffer.from(msg.png, 'base64') : null;
+      if (!png || !png.subarray(0, 8).equals(PNG_MAGIC)) return;
+      const dev = await this.db.device.findUnique({ where: { id }, select: { settings: true, workspaceId: true } });
+      if (!dev?.workspaceId || !(dev.settings as { thumbnails?: boolean }).thumbnails) return;
+      await this.db.device.update({ where: { id }, data: { thumbnail: png, thumbnailAt: new Date() } });
+      return;
+    }
     if (msg.type === 'status') {
       if (typeof msg.active === 'boolean') entry.active = msg.active;
       if (msg.info && typeof msg.info === 'object') {
@@ -241,13 +260,15 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
       const used = await tx.enrollToken.updateMany({ where: { tokenHash, usedAt: null }, data: { usedAt: new Date(), deviceId: id } });
       if (used.count !== 1) return null;
       await tx.device.update({ where: { id }, data: { workspaceId: t.workspaceId } });
-      return tx.workspace.findUnique({ where: { id: t.workspaceId }, select: { name: true } });
+      const w = await tx.workspace.findUnique({ where: { id: t.workspaceId }, select: { name: true } });
+      return w && { ...w, id: t.workspaceId, by: t.createdBy };
     });
     if (!workspace) {
       send(ws, { type: 'error', code: 'enroll', message: 'This token is invalid, used or expired; create a new one in the dashboard' });
       return;
     }
     send(ws, { type: 'enrolled', serverKey: this.passes.publicKey, workspace: workspace.name });
+    await this.activity.record(workspace.id, workspace.by, 'device.added', id, { name: entry.info.hostname ?? id });
     const dev = await this.db.device.findUnique({ where: { id }, select: { settings: true } });
     send(ws, { type: 'settings', settings: dev?.settings ?? {} });
   }
@@ -261,17 +282,38 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
     }
     const sid = randomUUID();
     const iceServers = iceServersFor(sid, this.cfg);
-    // Logged-in members of the desktop's workspace get a pass, if the desktop
-    // accepts them (access "account"); otherwise only the link's key works.
+    const user = await this.auth.userForToken(parseCookies(req.headers.cookie)[SESSION_COOKIE]).catch(() => null);
+    const shareToken = new URL(req.url ?? '/', 'http://localhost').searchParams.get('share');
+    const share = shareToken ? await this.shares.resolve(shareToken) : null;
+    if (shareToken && share?.deviceId !== id) {
+      send(ws, { type: 'error', code: 'share', message: 'This share link has expired or was revoked' });
+      ws.close(4006, 'share');
+      return;
+    }
+    // Logged-in members of the desktop's workspace, and holders of a share
+    // link, get a pass if the desktop accepts them (access "account");
+    // otherwise only the link's key works.
     let pass: { pass: string; sessionKey: string } | undefined;
     if (agent.info.access === 'account') {
-      const user = await this.auth.userForToken(parseCookies(req.headers.cookie)[SESSION_COOKIE]).catch(() => null);
-      if (user && (await this.devices.canAccess(user.id, id))) pass = this.passes.issue({ deviceId: id, sid, email: user.email });
+      if (share) pass = this.passes.issue({ deviceId: id, sid, email: `share link "${share.label}"` });
+      else if (user && (await this.devices.canAccess(user.id, id))) pass = this.passes.issue({ deviceId: id, sid, email: user.email });
     }
     if (ws.readyState !== ws.OPEN || this.hub.agents.get(id) !== agent) {
       ws.close(4002, 'agent offline');
       return;
     }
+    const viewer: Viewer = {
+      sid,
+      userId: user?.id,
+      email: user?.email,
+      via: null,
+      shareId: share?.id,
+      shareLabel: share?.label,
+      ip: this.clientIp(req),
+      userAgent: String(req.headers['user-agent'] ?? '').slice(0, 300),
+      joinedAt: new Date(),
+    };
+    agent.viewers.set(sid, viewer);
     agent.clients.set(sid, ws);
     send(ws, { type: 'config', sid, iceServers, ...(pass ?? {}) });
     send(agent.ws, { type: 'client-joined', sid, iceServers });
@@ -279,14 +321,42 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
     ws.on('message', (data) => {
       const msg = parse(data);
       if (!msg || !FROM_CLIENT.has(msg.type)) return;
+      if (msg.type === 'hello' && !viewer.via) viewer.via = msg.pass ? (share ? 'share' : 'pass') : 'link';
       send(agent.ws, { ...msg, sid });
     });
 
     ws.on('close', () => {
       if (agent.clients.get(sid) === ws) {
         agent.clients.delete(sid);
+        agent.viewers.delete(sid);
         send(agent.ws, { type: 'client-left', sid });
       }
+      if (viewer.recorded) {
+        const endedAt = new Date();
+        viewer.recorded
+          .then(() => this.db.connection.update({ where: { id: sid }, data: { endedAt, endReason: viewer.endReason ?? 'closed' } }))
+          .catch((e) => this.log.warn(`connection ${sid} end: ${e}`));
+      }
     });
+  }
+
+  /** The agent let a browser in: start its history row. */
+  private streaming(deviceId: string, v: Viewer | undefined) {
+    if (!v || v.streamingSince) return;
+    v.streamingSince = new Date();
+    v.recorded = this.db.connection
+      .create({
+        data: {
+          id: v.sid,
+          deviceId,
+          userId: v.userId ?? null,
+          via: v.via ?? 'link',
+          shareId: v.shareId ?? null,
+          ip: v.ip,
+          userAgent: v.userAgent,
+          startedAt: v.streamingSince,
+        },
+      })
+      .catch((e) => this.log.warn(`connection ${v.sid}: ${e}`));
   }
 }
