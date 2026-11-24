@@ -85,12 +85,28 @@ if command -v gst-inspect-1.0 >/dev/null; then
     GST_PLUGIN_SYSTEM_PATH_1_0="$STAGE/lib/gstreamer-1.0" GST_PLUGIN_PATH_1_0= GST_REGISTRY_1_0="$REG" GST_REGISTRY_FORK=no \
       LD_LIBRARY_PATH="$STAGE/lib" gst-inspect-1.0 --exists "$e" || {
       echo "bundle lacks element $e (add its plugin to PLUGINS, or see why a plugin didn't load:)" >&2
-      for so in "$STAGE"/lib/gstreamer-1.0/*.so; do
-        LD_LIBRARY_PATH="$STAGE/lib" ldd "$so" | grep "not found" | sed "s|^|  $(basename "$so"): |" >&2
-      done
-      GST_DEBUG=GST_PLUGIN_LOADING:3,GST_REGISTRY:3 GST_PLUGIN_SYSTEM_PATH_1_0="$STAGE/lib/gstreamer-1.0" GST_PLUGIN_PATH_1_0= \
-        GST_REGISTRY_1_0="$(mktemp -u)" GST_REGISTRY_FORK=no LD_LIBRARY_PATH="$STAGE/lib" gst-inspect-1.0 "$e" 2>&1 |
-        grep -iE "warn|error|fail|cannot" | head -20 >&2
+      {
+        for so in "$STAGE"/lib/gstreamer-1.0/*.so; do
+          LD_LIBRARY_PATH="$STAGE/lib" ldd "$so" | grep "not found" | sed "s|^|  missing for $(basename "$so"): |"
+        done
+        echo "--- system GStreamer, outside the bundle:"
+        gst-inspect-1.0 "$e" 2>&1 | head -4
+        echo "--- which staged plugin provides it (system view):"
+        gst-inspect-1.0 "$e" 2>/dev/null | sed -n 's/^ *Filename *//p'
+        for so in "$STAGE"/lib/gstreamer-1.0/*.so; do
+          cmp -s "$so" "$PLUGIN_DIR/$(basename "$so")" || echo "  differs from original: $(basename "$so")"
+        done
+        echo "--- each staged plugin on its own, in the bundle environment:"
+        for so in "$STAGE"/lib/gstreamer-1.0/*.so; do
+          printf '  %s: ' "$(basename "$so")"
+          GST_PLUGIN_SYSTEM_PATH_1_0="$STAGE/lib/gstreamer-1.0" GST_PLUGIN_PATH_1_0= GST_REGISTRY_1_0="$(mktemp -u)" \
+            GST_REGISTRY_FORK=no LD_LIBRARY_PATH="$STAGE/lib" gst-inspect-1.0 "$so" 2>&1 | grep -m1 -E "^ *Name|rror|ould not|ailed" || echo "(no output)"
+        done
+        echo "--- plugin loading log (fresh registry, bundle environment):"
+        GST_DEBUG=GST_PLUGIN_LOADING:5 GST_DEBUG_NO_COLOR=1 GST_PLUGIN_SYSTEM_PATH_1_0="$STAGE/lib/gstreamer-1.0" GST_PLUGIN_PATH_1_0= \
+          GST_REGISTRY_1_0="$(mktemp -u)" GST_REGISTRY_FORK=no LD_LIBRARY_PATH="$STAGE/lib" gst-inspect-1.0 "$e" 2>&1 |
+          grep -viE "plugin .* loaded|is cached" | tail -40
+      } >&2 || true # diagnostics only; never stop before printing them all
       rm -f "$REG"
       exit 1
     }
