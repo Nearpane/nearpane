@@ -81,6 +81,12 @@ export class RemoteController {
     this.session?.maybeFit(true);
   }
 
+  /** Ctrl+Alt+Del on the remote (browsers can't send it as keys). */
+  sendSas() {
+    this.session?.sendInput({ t: 'sas' });
+    this.view.video.focus();
+  }
+
   /** The window was resized: refit once it settles. */
   windowResized() {
     this.resizedThisSession = false;
@@ -371,6 +377,11 @@ class Session {
     const png = new Blob(img.parts, { type: 'image/png' });
     img.parts = [];
     return png;
+  }
+
+  sendInput(msg: object) {
+    const dc = this.channels.input;
+    if (dc && dc.readyState === 'open') dc.send(JSON.stringify(msg));
   }
 
   /** Ask the agent to match the remote screen to this window (once per session). */

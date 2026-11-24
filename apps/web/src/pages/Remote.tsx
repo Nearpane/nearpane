@@ -1,4 +1,4 @@
-import { BarChart3, Expand, GripVertical, Maximize, Upload } from 'lucide-react';
+import { BarChart3, Expand, GripVertical, Keyboard, Maximize, Upload } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router';
 import { parseConnectLocation } from '@rdesk/protocol';
@@ -206,6 +206,9 @@ export default function Remote() {
         </Button>
         <Button variant="ghost" size="icon" title="Resize remote screen to this window" onClick={() => ctlRef.current?.fit()}>
           <Expand />
+        </Button>
+        <Button variant="ghost" size="icon" title="Send Ctrl+Alt+Del (Windows: lock screen, sign-in, Task Manager)" onClick={() => ctlRef.current?.sendSas()}>
+          <Keyboard />
         </Button>
         <Button variant="ghost" size="icon" title="Upload files to ~/Downloads on the remote (or drop them anywhere)" onClick={() => fileRef.current?.click()}>
           <Upload />

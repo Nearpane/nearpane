@@ -397,3 +397,91 @@ test('the pass vector the Rust agent is tested against still verifies', async ()
   const [body] = pass.pass.split('.');
   assert.deepEqual(Object.keys(JSON.parse(Buffer.from(body, 'base64url').toString())), ['v', 'd', 's', 'k', 'e', 'u']);
 });
+
+// --- teams ------------------------------------------------------------------
+
+test('teams: invite links, roles, and who may do what', async () => {
+  const owner = await signup('teamowner@example.com');
+  const bob = await signup('bob@example.com');
+  const eve = await signup('eve@example.com');
+
+  const team = (await api('POST', '/api/workspaces', { name: 'Ops' }, owner)).body.workspace;
+  assert.equal(team.role, 'owner');
+  assert.equal((await api('GET', '/api/workspaces', null, owner)).body.workspaces.length, 2, 'personal + team');
+
+  // Invite Bob as a member; only Bob's account can accept, and only once.
+  const inv = (await api('POST', `/api/workspaces/${team.id}/invites`, { email: 'Bob@Example.com', role: 'member' }, owner)).body;
+  assert.match(inv.token, /^rdi_/);
+  assert.equal((await api('GET', `/api/invites/${inv.token}`, null, eve)).body.forYou, false);
+  assert.equal((await api('POST', `/api/invites/${inv.token}/accept`, {}, eve)).status, 403);
+  assert.equal((await api('POST', `/api/invites/${inv.token}/accept`, {}, bob)).status, 200);
+  assert.equal((await api('POST', `/api/invites/${inv.token}/accept`, {}, bob)).status, 410, 'single use');
+  assert.equal((await api('POST', `/api/workspaces/${team.id}/invites`, { email: 'bob@example.com' }, owner)).status, 409, 'already in');
+  assert.equal((await api('GET', '/api/invites/rdi_doesnotexist0000000000000', null, bob)).status, 404);
+
+  const m = (await api('GET', `/api/workspaces/${team.id}/members`, null, bob)).body;
+  assert.equal(m.role, 'member');
+  assert.deepEqual(m.members.map((x: any) => [x.email, x.role]), [['teamowner@example.com', 'owner'], ['bob@example.com', 'member']]);
+  assert.deepEqual(m.invites, [], 'members do not see pending invites');
+  assert.equal((await api('GET', `/api/workspaces/${team.id}/members`, null, eve)).status, 404, 'outsiders get nothing');
+
+  // A desktop in the team: members see it and get passes, but can't manage it.
+  const { token } = (await api('POST', '/api/enroll-tokens', { workspaceId: team.id }, owner)).body;
+  assert.equal((await api('POST', '/api/enroll-tokens', { workspaceId: team.id }, bob)).status, 403, 'members cannot add desktops');
+  const agent = await onlineAgent('teamdevice001', 'account');
+  agent.send({ type: 'enroll', token });
+  assert.equal((await agent.next('enrolled')).workspace, 'Ops');
+  const bobView = (await api('GET', `/api/devices?workspace=${team.id}`, null, bob)).body.devices;
+  assert.equal(bobView.length, 1);
+  assert.equal(bobView[0].role, 'member');
+  const c = connect('/ws/client?id=teamdevice001', { cookie: bob });
+  assert.ok((await c.next('config')).pass, 'team members get a pass');
+  c.ws.close();
+  assert.equal((await api('PATCH', '/api/devices/teamdevice001', { name: 'x' }, bob)).status, 403);
+  assert.equal((await api('DELETE', '/api/devices/teamdevice001', {}, bob)).status, 403);
+  assert.equal((await api('GET', '/api/devices', null, eve)).body.devices.length, 0);
+
+  // Promote Bob to admin: now he manages desktops and members, but not owners.
+  const bobId = m.members[1].userId;
+  const ownerId = m.members[0].userId;
+  assert.equal((await api('PATCH', `/api/workspaces/${team.id}/members/${bobId}`, { role: 'admin' }, owner)).status, 200);
+  assert.equal((await api('PATCH', '/api/devices/teamdevice001', { name: 'Shared box' }, bob)).status, 200);
+  assert.equal((await api('PATCH', `/api/workspaces/${team.id}/members/${ownerId}`, { role: 'member' }, bob)).status, 403);
+  assert.equal((await api('PATCH', `/api/workspaces/${team.id}/members/${bobId}`, { role: 'owner' }, bob)).status, 403);
+  const inv2 = (await api('POST', `/api/workspaces/${team.id}/invites`, { email: 'eve@example.com', role: 'admin' }, bob)).body;
+  assert.equal((await api('GET', `/api/workspaces/${team.id}/members`, null, bob)).body.invites.length, 1, 'admins see invites');
+  assert.equal((await api('DELETE', `/api/workspaces/${team.id}/invites/${inv2.id}`, {}, bob)).status, 200);
+  assert.equal((await api('POST', `/api/invites/${inv2.token}/accept`, {}, eve)).status, 404, 'revoked');
+
+  // The last owner can't leave or be demoted; members can leave.
+  assert.equal((await api('DELETE', `/api/workspaces/${team.id}/members/${ownerId}`, {}, owner)).status, 400);
+  assert.equal((await api('PATCH', `/api/workspaces/${team.id}/members/${ownerId}`, { role: 'admin' }, owner)).status, 400);
+  assert.equal((await api('DELETE', `/api/workspaces/${team.id}/members/${bobId}`, {}, bob)).status, 200, 'leave');
+  assert.equal((await api('GET', '/api/devices', null, bob)).body.devices.length, 0, 'gone with the team');
+
+  // Personal workspaces have no invites; deleting a team releases its desktops.
+  const personal = (await api('GET', '/api/workspaces', null, owner)).body.workspaces.find((w: any) => w.personal);
+  assert.equal((await api('POST', `/api/workspaces/${personal.id}/invites`, { email: 'x@example.com' }, owner)).status, 400);
+  assert.equal((await api('DELETE', `/api/workspaces/${personal.id}`, {}, owner)).status, 400);
+  assert.equal((await api('DELETE', `/api/workspaces/${team.id}`, {}, owner)).status, 200);
+  await agent.next('unenrolled');
+  agent.ws.close();
+});
+
+test('teams: desktops move between workspaces you administer', async () => {
+  const alice = await signup('mover@example.com');
+  const other = await signup('othermover@example.com');
+  const team = (await api('POST', '/api/workspaces', { name: 'Movers' }, alice)).body.workspace;
+  const foreign = (await api('POST', '/api/workspaces', { name: 'Not yours' }, other)).body.workspace;
+  const { token } = (await api('POST', '/api/enroll-tokens', {}, alice)).body;
+  const agent = await onlineAgent('movedevice001', 'account');
+  agent.send({ type: 'enroll', token });
+  await agent.next('enrolled');
+
+  assert.equal((await api('POST', '/api/devices/movedevice001/move', { workspaceId: foreign.id }, alice)).status, 404);
+  const moved = await api('POST', '/api/devices/movedevice001/move', { workspaceId: team.id }, alice);
+  assert.equal(moved.status, 200);
+  assert.equal(moved.body.device.workspace.name, 'Movers');
+  assert.equal((await api('GET', `/api/devices?workspace=${team.id}`, null, alice)).body.devices.length, 1);
+  agent.ws.close();
+});

@@ -26,6 +26,10 @@ pub enum InputEvent {
     /// Release everything (sent on blur and on session end).
     #[serde(rename = "reset")]
     Reset,
+    /// Ctrl+Alt+Del (Windows: the secure attention sequence, which a browser
+    /// can't send as keys).
+    #[serde(rename = "sas")]
+    Sas,
 }
 
 #[cfg(test)]
@@ -40,5 +44,7 @@ mod tests {
         assert!(matches!(e, InputEvent::KeyDown { .. }));
         let e: InputEvent = serde_json::from_str(r#"{"t":"reset"}"#).unwrap();
         assert!(matches!(e, InputEvent::Reset));
+        let e: InputEvent = serde_json::from_str(r#"{"t":"sas"}"#).unwrap();
+        assert!(matches!(e, InputEvent::Sas));
     }
 }

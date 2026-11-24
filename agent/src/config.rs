@@ -98,6 +98,15 @@ impl Config {
         if profile.is_empty() || !profile.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
             bail!("profile must be lowercase letters, digits and '-': {profile:?}");
         }
+        // The Windows service keeps its settings machine-wide; commands run by
+        // an administrator (link, enroll, access, …) find them there.
+        #[cfg(windows)]
+        {
+            let machine = crate::platform::windows::service::data_dir().join(format!("{profile}.json"));
+            if machine.exists() {
+                return Ok(machine);
+            }
+        }
         Ok(crate::platform::dirs::config()?.join("rdesk").join(format!("{profile}.json")))
     }
 

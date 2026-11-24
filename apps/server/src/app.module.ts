@@ -13,6 +13,8 @@ import { AgentHub } from './signaling/agent-hub.js';
 import { PassService } from './signaling/passes.js';
 import { DeviceRegistry } from './signaling/registry.js';
 import { SignalingService } from './signaling/signaling.service.js';
+import { WorkspacesController } from './workspaces/workspaces.controller.js';
+import { WorkspacesService } from './workspaces/workspaces.service.js';
 
 @Controller()
 class HealthController {
@@ -35,7 +37,7 @@ export class AppModule {
     return {
       module: AppModule,
       imports: web,
-      controllers: [HealthController, AuthController, DevicesController],
+      controllers: [HealthController, AuthController, DevicesController, WorkspacesController],
       providers: [
         { provide: CONFIG, useValue: cfg },
         PrismaService,
@@ -44,6 +46,7 @@ export class AppModule {
         AgentHub,
         DeviceRegistry,
         PassService,
+        WorkspacesService,
         DevicesService,
         SignalingService,
       ],

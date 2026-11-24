@@ -76,6 +76,9 @@ echo "    $(ls "$STAGE/lib" | grep -c '\.so') libraries, ${#PLUGINS[@]} plugins"
 
 # Every element the pipeline and webrtcbin create must come from the staged
 # plugins alone (webrtcbin builds some internally, e.g. appsrc for data channels).
+# Not `gst-inspect-1.0 --exists`: on GStreamer 1.22 (Debian 12) it reports
+# libnice's nicesrc missing although the plain lookup finds it (apparently a
+# version check: libnice's plugin is versioned 0.1.x, not 1.x).
 ELEMENTS="queue capsfilter ximagesrc videoconvert x264enc h264parse rtph264pay webrtcbin
   appsrc appsink nicesrc nicesink dtlssrtpenc dtlssrtpdec srtpenc srtpdec sctpenc sctpdec
   rtpbin rtpfunnel rtprtxsend rtpstorage rtpulpfecenc rtpredenc"
@@ -83,7 +86,7 @@ if command -v gst-inspect-1.0 >/dev/null; then
   REG="$(mktemp -u)"
   for e in $ELEMENTS; do
     GST_PLUGIN_SYSTEM_PATH_1_0="$STAGE/lib/gstreamer-1.0" GST_PLUGIN_PATH_1_0= GST_REGISTRY_1_0="$REG" GST_REGISTRY_FORK=no \
-      LD_LIBRARY_PATH="$STAGE/lib" gst-inspect-1.0 --exists "$e" || {
+      LD_LIBRARY_PATH="$STAGE/lib" gst-inspect-1.0 "$e" >/dev/null 2>&1 || {
       echo "bundle lacks element $e (add its plugin to PLUGINS, or see why a plugin didn't load:)" >&2
       {
         for so in "$STAGE"/lib/gstreamer-1.0/*.so; do

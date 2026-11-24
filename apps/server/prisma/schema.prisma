@@ -21,6 +21,7 @@ model User {
   memberships  Membership[]
   sessions     Session[]
   enrollTokens EnrollToken[]
+  invites      Invite[]
 
   @@map("users")
 }
@@ -33,6 +34,7 @@ model Workspace {
   members      Membership[]
   devices      Device[]
   enrollTokens EnrollToken[]
+  invites      Invite[]
 
   @@map("workspaces")
 }
@@ -98,4 +100,26 @@ model ServerSecret {
   value String
 
   @@map("server_secrets")
+}
+
+/// An invitation to a team workspace, sent as a link. Only the account with
+/// this email can accept it, once.
+model Invite {
+  id          String    @id @default(uuid()) @db.Uuid
+  /// SHA-256 of the link's token.
+  tokenHash   Bytes     @unique @map("token_hash")
+  workspaceId String    @map("workspace_id") @db.Uuid
+  /// Lowercased.
+  email       String
+  /// admin | member
+  role        String
+  createdBy   String?   @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz
+  acceptedAt  DateTime? @map("accepted_at") @db.Timestamptz
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  creator     User?     @relation(fields: [createdBy], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId])
+  @@map("invites")
 }

@@ -1,29 +1,28 @@
 <#
-Install rdesk-agent for the signed-in Windows user. Run it from the unzipped
-package folder, in PowerShell (as Administrator for full control, see below):
+Install rdesk-agent as a Windows service. Run it from the unzipped package
+folder, in PowerShell as Administrator (or run `rdesk-agent.exe install`):
 
-  powershell -ExecutionPolicy Bypass -File .\install.ps1
+  powershell -ExecutionPolicy Bypass -File .\install.ps1 -Token rdt_...
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
   # a service on a private network with its own CA (install-server.sh --lan):
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -CaFile .\rdesk-ca.crt
 
 What it does:
-  - copies the agent to %LOCALAPPDATA%\Programs\rdesk
-  - creates the device id and key (%APPDATA%\rdesk\prod.json) on first install
-  - registers a logon task "rdesk-agent" that starts the agent whenever this
-    user signs in (and restarts it if it stops), then starts it now
+  - copies the agent to %ProgramFiles%\rdesk
+  - keeps the device id, key and account in %ProgramData%\rdesk\prod.json
+    (readable by SYSTEM and Administrators only), creating them on first
+    install, or taking them over from an earlier per-user install
+  - registers the service "rdesk-agent" (starts with Windows, restarts if it
+    stops), which runs the agent as SYSTEM in the console session: the login
+    and lock screens, UAC prompts and every signed-in user's desktop are
+    reachable, and Ctrl+Alt+Del works (the SoftwareSASGeneration policy)
   - prints the connect link
 
-The agent has to run inside the user's desktop session, so it is a logon
-task rather than a service. For an unattended machine, set up automatic
-sign-in for this user. Run as Administrator, the task gets the user's full
-token, so the agent can also control elevated windows (Task Manager,
-installers); otherwise Windows blocks input to them.
-Logs: %LOCALAPPDATA%\rdesk\agent.log
+Logs: %ProgramData%\rdesk\agent.log and service.log
 #>
+#Requires -RunAsAdministrator
 param(
     [switch]$Uninstall,
-    [string]$AgentProfile = 'prod',
     # Service URL, if the package was built without one (wss://rdesk.example.com).
     [string]$SignalUrl = '',
     # The service's own CA root certificate (PEM), trusted next to the public CAs.
@@ -32,25 +31,31 @@ param(
     [string]$Token = ''
 )
 $ErrorActionPreference = 'Stop'
-$Dest = Join-Path $env:LOCALAPPDATA 'Programs\rdesk'
+$Service = 'rdesk-agent'
+$Dest = Join-Path $env:ProgramFiles 'rdesk'
 $Exe = Join-Path $Dest 'rdesk-agent.exe'
-$Log = Join-Path $env:LOCALAPPDATA 'rdesk\agent.log'
-$Task = 'rdesk-agent'
-$Me = [Security.Principal.WindowsIdentity]::GetCurrent()
-$IsAdmin = ([Security.Principal.WindowsPrincipal]$Me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$Data = Join-Path $env:ProgramData 'rdesk'
+$Config = Join-Path $Data 'prod.json'
 
 function Stop-Agent {
-    if (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $Task }
-    Get-Process rdesk-agent -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | Stop-Process -Force
-    Start-Sleep -Milliseconds 500
+    if (Get-Service $Service -ErrorAction SilentlyContinue) {
+        Stop-Service $Service -Force -ErrorAction SilentlyContinue
+    }
+    # The per-user logon task of earlier versions.
+    if (Get-ScheduledTask -TaskName $Service -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $Service -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $Service -Confirm:$false
+    }
+    Get-Process rdesk-agent -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 800
 }
 
 if ($Uninstall) {
     Stop-Agent
-    if (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $Task -Confirm:$false }
-    if ($IsAdmin) { Remove-NetFirewallRule -DisplayName 'rdesk-agent' -ErrorAction SilentlyContinue }
+    if (Get-Service $Service -ErrorAction SilentlyContinue) { sc.exe delete $Service | Out-Null }
+    Remove-NetFirewallRule -DisplayName 'rdesk-agent' -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $Dest -ErrorAction SilentlyContinue
-    Write-Host "Removed. Device id and key are kept in $env:APPDATA\rdesk (delete it to forget them)."
+    Write-Host "Removed. The device id and key are kept in $Data (delete it to forget them)."
     return
 }
 
@@ -63,10 +68,22 @@ if ((Resolve-Path $PSScriptRoot).Path -ne (Resolve-Path $Dest).Path) {
     Copy-Item -Recurse -Force (Join-Path $PSScriptRoot '*') $Dest
 }
 
-if ($CaFile) { $CaFile = (Resolve-Path $CaFile).Path }
-$Config = Join-Path $env:APPDATA "rdesk\$AgentProfile.json"
+# Settings: only SYSTEM and Administrators may read them (they hold the key).
+New-Item -ItemType Directory -Force $Data | Out-Null
+icacls $Data /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 if (-not (Test-Path $Config)) {
-    $initArgs = @('--profile', $AgentProfile, 'init')
+    # Keep the device, key and account of an earlier per-user install.
+    $old = Get-ChildItem -Path 'C:\Users\*\AppData\Roaming\rdesk\prod.json' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($old) {
+        Copy-Item $old.FullName $Config
+        Write-Host "Took over the device id and key from $($old.FullName)"
+    }
+}
+
+if ($CaFile) { $CaFile = (Resolve-Path $CaFile).Path }
+if (-not (Test-Path $Config)) {
+    $initArgs = @('--config', $Config, 'init')
     if ($SignalUrl) { $initArgs += @('--signal-url', $SignalUrl) }
     if ($CaFile) { $initArgs += @('--ca-file', $CaFile) }
     if ($Token) { $initArgs += @('--token', $Token) }
@@ -74,37 +91,37 @@ if (-not (Test-Path $Config)) {
     if ($LASTEXITCODE) { throw "rdesk-agent init failed" }
 } else {
     if ($CaFile) {
-        & $Exe --profile $AgentProfile trust-ca $CaFile | Out-Null
+        & $Exe --config $Config trust-ca $CaFile | Out-Null
         if ($LASTEXITCODE) { throw "rdesk-agent trust-ca failed" }
     }
     if ($Token) {
-        & $Exe --profile $AgentProfile enroll $Token | Out-Null
+        & $Exe --config $Config enroll $Token | Out-Null
         if ($LASTEXITCODE) { throw "rdesk-agent enroll failed" }
     }
 }
 
-if ($IsAdmin) {
-    # WebRTC listens on UDP for the browser's direct connection; allow it
-    # up front instead of Windows asking on the first session.
-    Remove-NetFirewallRule -DisplayName 'rdesk-agent' -ErrorAction SilentlyContinue
-    New-NetFirewallRule -DisplayName 'rdesk-agent' -Program $Exe -Direction Inbound -Protocol UDP -Action Allow | Out-Null
+# WebRTC listens on UDP for the browser's direct connection; allow it up front.
+Remove-NetFirewallRule -DisplayName 'rdesk-agent' -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName 'rdesk-agent' -Program $Exe -Direction Inbound -Protocol UDP -Action Allow | Out-Null
+
+# Let services send Ctrl+Alt+Del (1 = services, 3 = services and Ease of Access).
+$policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+New-ItemProperty -Path $policy -Name SoftwareSASGeneration -PropertyType DWord -Value 3 -Force | Out-Null
+
+$bin = "`"$Exe`" --log-file `"$(Join-Path $Data 'service.log')`" service"
+if (Get-Service $Service -ErrorAction SilentlyContinue) {
+    sc.exe config $Service binPath= $bin start= auto | Out-Null
+} else {
+    New-Service -Name $Service -BinaryPathName $bin -DisplayName 'rdesk agent' -StartupType Automatic `
+        -Description 'Remote desktop agent: shares this computer''s screen with the browsers you allow.' | Out-Null
 }
+# Restart after 5 s if it stops (counter resets daily).
+sc.exe failure $Service reset= 86400 actions= restart/5000/restart/5000/restart/30000 | Out-Null
+Start-Service $Service
 
-$action = New-ScheduledTaskAction -Execute $Exe -WorkingDirectory $Dest `
-    -Argument "--profile $AgentProfile --log-file `"$Log`" run --no-console"
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $Me.Name
-$level = if ($IsAdmin) { 'Highest' } else { 'Limited' }
-$principal = New-ScheduledTaskPrincipal -UserId $Me.Name -LogonType Interactive -RunLevel $level
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
-    -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName $Task -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-Start-ScheduledTask -TaskName $Task
-
-Write-Host "Installed to $Dest; starts at every sign-in of $($Me.Name)."
-if (-not $IsAdmin) { Write-Host "Not run as Administrator: elevated windows won't accept remote input." }
-Write-Host "Logs: $Log"
+Write-Host "Installed to $Dest as the service '$Service' (starts with Windows)."
+Write-Host "Logs: $Data\agent.log, $Data\service.log"
 Write-Host ""
 Write-Host "Connect link (keep it secret, it grants full access):"
 Write-Host ""
-& $Exe --profile $AgentProfile link
+& $Exe --config $Config link

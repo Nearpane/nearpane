@@ -134,7 +134,14 @@ enum Cmd {
         /// Windows: close the console window (for the logon task; use with --log-file).
         #[arg(long)]
         no_console: bool,
+        /// Windows: started by the service in the console session (follows
+        /// desktop switches by exiting; the service restarts it).
+        #[arg(long, hide = true)]
+        session_child: bool,
     },
+    /// Windows: the service entry point (started by the Service Control Manager).
+    #[command(hide = true)]
+    Service,
 }
 
 const DEFAULT_PROFILE: &str = if cfg!(debug_assertions) { "dev" } else { "prod" };
@@ -275,7 +282,19 @@ fn main() -> Result<()> {
             cfg.save(&path)?;
             println!("New key saved; old links no longer work. Restart the agent, then use:\n\n  {}\n", cfg.connect_link());
         }
-        Cmd::Run { display, encoder, fps, bitrate_kbps, fast_fps, fast_bitrate_kbps, no_resize, no_console } => {
+        Cmd::Service => {
+            #[cfg(windows)]
+            platform::windows::service::run()?;
+            #[cfg(not(windows))]
+            anyhow::bail!("`service` is the Windows service entry point; on Linux use `install`");
+        }
+        Cmd::Run { display, encoder, fps, bitrate_kbps, fast_fps, fast_bitrate_kbps, no_resize, no_console, session_child } => {
+            #[cfg(windows)]
+            if session_child {
+                platform::windows::session::start_session_child();
+            }
+            #[cfg(not(windows))]
+            let _ = session_child;
             #[cfg(windows)]
             if no_console {
                 // SAFETY: detaching from our console has no preconditions; the

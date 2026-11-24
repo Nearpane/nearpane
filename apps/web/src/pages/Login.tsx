@@ -6,9 +6,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { api } from '@/lib/api';
 
-/** Where to go after logging in: back to a connect page that sent us here, else the dashboard. */
+/** Where to go after logging in: back to a connect page or invite that sent us here, else the dashboard. */
 function safeNext(next: string | null) {
-  return next && /^\/c\/[A-Za-z0-9_-]{8,64}$/.test(next) ? next : '/';
+  return next && /^\/(c\/[A-Za-z0-9_-]{8,64}|invite\/rdi_[A-Za-z0-9_-]{20,64})$/.test(next) ? next : '/';
 }
 
 export default function Login() {

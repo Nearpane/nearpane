@@ -3,8 +3,9 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { api, type Device, type Settings } from '@/lib/api';
+import { api, canManage, type Device, type Settings, type Workspace } from '@/lib/api';
 
 const NUMBERS = [
   { key: 'fps', label: 'Frame rate', min: 5, max: 60, step: 1, placeholder: '30' },
@@ -24,10 +25,13 @@ type FlagKey = (typeof FLAGS)[number]['key'];
 
 export default function SettingsDialog({
   device,
+  workspaces,
   onClose,
   onSaved,
 }: {
   device: Device | null;
+  /** Yours; desktops can move to the ones you administer. */
+  workspaces: Workspace[];
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -36,6 +40,7 @@ export default function SettingsDialog({
   const [flags, setFlags] = useState<Record<FlagKey, boolean>>({ allowResize: true, clipboard: true, fileTransfer: true });
   const [error, setError] = useState('');
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [target, setTarget] = useState('');
 
   useEffect(() => {
     if (!device) return;
@@ -50,6 +55,7 @@ export default function SettingsDialog({
     setFlags({ allowResize: s.allowResize ?? true, clipboard: s.clipboard ?? true, fileTransfer: s.fileTransfer ?? true });
     setError('');
     setConfirmRemove(false);
+    setTarget(device.workspace.id);
   }, [device]);
 
   if (!device) return null;
@@ -66,6 +72,7 @@ export default function SettingsDialog({
     }
     try {
       await api('PATCH', `/api/devices/${device!.id}`, { name, settings, clear });
+      if (target && target !== device!.workspace.id) await api('POST', `/api/devices/${device!.id}/move`, { workspaceId: target });
       onSaved();
     } catch (err) {
       setError((err as Error).message);
@@ -82,13 +89,17 @@ export default function SettingsDialog({
   }
 
   const linkOnly = device.info.access === 'link';
+  const manage = canManage(device.role);
+  const moveTo = workspaces.filter((w) => canManage(w.role));
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <form onSubmit={save} className="grid gap-4">
           <DialogHeader>
-            <DialogTitle>Settings · {device.name}</DialogTitle>
+            <DialogTitle>
+              {manage ? 'Settings' : 'Details'} · {device.name}
+            </DialogTitle>
             <DialogDescription>
               {linkOnly
                 ? 'Access: link only (set on that machine). The dashboard shows its status but cannot connect.'
@@ -96,10 +107,31 @@ export default function SettingsDialog({
             </DialogDescription>
           </DialogHeader>
 
+          {!manage && <p className="text-sm text-muted-foreground">You can see and connect to this desktop; admins and owners of its team change its settings.</p>}
+
+          <fieldset disabled={!manage} className="contents">
           <div className="grid gap-2">
             <Label htmlFor="s-name">Name</Label>
             <Input id="s-name" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
           </div>
+
+          {manage && moveTo.length > 1 && (
+            <div className="grid gap-2">
+              <Label>Workspace</Label>
+              <Select value={target} onValueChange={setTarget}>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {moveTo.map((w) => (
+                    <SelectItem key={w.id} value={w.id}>
+                      {w.personal ? 'Personal' : w.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
 
           <fieldset className="grid gap-3 rounded-lg border p-3">
             <legend className="px-1 text-xs text-muted-foreground">Video</legend>
@@ -135,6 +167,7 @@ export default function SettingsDialog({
             ))}
             <p className="text-xs text-muted-foreground">These apply right away.</p>
           </fieldset>
+          </fieldset>
 
           {error && (
             <p role="alert" className="text-sm text-destructive">
@@ -142,6 +175,7 @@ export default function SettingsDialog({
             </p>
           )}
 
+          {manage ? (
           <DialogFooter className="items-center gap-2 sm:justify-between">
             {confirmRemove ? (
               <span className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -162,6 +196,13 @@ export default function SettingsDialog({
               <Button type="submit">Save</Button>
             </div>
           </DialogFooter>
+          ) : (
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={onClose}>
+                Close
+              </Button>
+            </DialogFooter>
+          )}
         </form>
       </DialogContent>
     </Dialog>

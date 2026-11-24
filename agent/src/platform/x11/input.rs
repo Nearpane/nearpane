@@ -73,6 +73,16 @@ fn run(conn: impl Connection, screen: usize, rx: Receiver<InputEvent>) -> Result
                     fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0)?;
                 }
             }
+            InputEvent::Sas => {
+                // No secure attention sequence on X11: just press the keys.
+                let keys: Vec<u8> = ["ControlLeft", "AltLeft", "Delete"].iter().filter_map(|c| x_keycode(c)).collect();
+                for &kc in &keys {
+                    fake(xproto::KEY_PRESS_EVENT, kc, 0, 0)?;
+                }
+                for &kc in keys.iter().rev() {
+                    fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0)?;
+                }
+            }
             InputEvent::Reset => {
                 for kc in keys_down.drain() {
                     fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0)?;

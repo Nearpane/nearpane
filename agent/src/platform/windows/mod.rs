@@ -19,6 +19,8 @@ use crate::input::InputEvent;
 mod cursor;
 mod display;
 mod input;
+pub mod service;
+pub mod session;
 pub(super) use super::windows_pure as pure;
 
 pub struct WindowsDesktop;

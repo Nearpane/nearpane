@@ -37,11 +37,14 @@ export default function AddDesktopDialog({
   open,
   onOpenChange,
   joined,
+  workspaceId,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** A desktop that joined since the dialog opened. */
   joined?: Device;
+  /** Where the new desktop goes. */
+  workspaceId: string;
 }) {
   const [token, setToken] = useState('');
   const [error, setError] = useState('');
@@ -50,10 +53,10 @@ export default function AddDesktopDialog({
     if (!open) return;
     setToken('');
     setError('');
-    api<{ token: string }>('POST', '/api/enroll-tokens', {})
+    api<{ token: string }>('POST', '/api/enroll-tokens', { workspaceId })
       .then((r) => setToken(r.token))
       .catch((e) => setError((e as Error).message));
-  }, [open]);
+  }, [open, workspaceId]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -94,7 +97,7 @@ export default function AddDesktopDialog({
           Server on a private network (installed with <code>--lan</code>)? Add <code>--ca-file rdesk-ca.crt</code>.
         </p>
         {joined ? (
-          <p className="text-sm text-emerald-400">✓ {joined.name} joined your account.</p>
+          <p className="text-sm text-emerald-400">✓ {joined.name} joined this workspace.</p>
         ) : (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <span className="size-2 animate-pulse rounded-full bg-primary" /> Waiting for the desktop to connect…

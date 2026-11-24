@@ -1,8 +1,9 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { sha256 } from '../auth/auth.service.js';
 import { PrismaService } from '../prisma.service.js';
 import { AgentHub, type AgentInfo } from '../signaling/agent-hub.js';
+import { atLeast, type Role, WorkspacesService } from '../workspaces/workspaces.service.js';
 import { cleanSettings, SETTINGS, type Settings } from './settings.js';
 
 const ENROLL_TOKEN_MINUTES = 60;
@@ -12,28 +13,32 @@ export class DevicesService {
   constructor(
     private readonly db: PrismaService,
     private readonly hub: AgentHub,
+    private readonly workspaces: WorkspacesService,
   ) {}
 
-  /** Desktops in the user's workspaces, with live status. */
-  async list(userId: string) {
+  /** Desktops in the user's workspaces (or one of them), with live status and the user's role there. */
+  async list(userId: string, workspaceId?: string) {
     const rows = await this.db.device.findMany({
-      where: { workspace: { members: { some: { userId } } } },
+      where: { workspace: { members: { some: { userId } } }, ...(workspaceId ? { workspaceId } : {}) },
       select: {
         id: true,
         name: true,
         info: true,
         settings: true,
         lastSeen: true,
-        workspace: { select: { id: true, name: true } },
+        workspace: { select: { id: true, name: true, members: { where: { userId }, select: { role: true } } } },
       },
     });
     return rows
       .map((d) => {
         const info = d.info as AgentInfo;
+        const { members, ...workspace } = d.workspace!;
         return {
           id: d.id,
           name: d.name || info.hostname || d.id,
-          workspace: d.workspace!,
+          workspace,
+          /** Your role where the desktop is: members connect, admins and owners also manage it. */
+          role: members[0].role as Role,
           info,
           settings: d.settings as Settings,
           lastSeen: d.lastSeen,
@@ -48,12 +53,17 @@ export class DevicesService {
     return n > 0;
   }
 
-  private async mustAccess(userId: string, deviceId: string) {
-    if (!(await this.canAccess(userId, deviceId))) throw new NotFoundException('No such desktop');
+  /** The device's workspace, if the user may manage it there (admin+); 404/403 otherwise. */
+  private async mustManage(userId: string, deviceId: string) {
+    const d = await this.db.device.findUnique({ where: { id: deviceId }, select: { workspaceId: true } });
+    const role = d?.workspaceId ? await this.workspaces.role(userId, d.workspaceId) : null;
+    if (!role) throw new NotFoundException('No such desktop');
+    if (!atLeast(role, 'admin')) throw new ForbiddenException('Only admins and owners can change desktops');
+    return d!.workspaceId!;
   }
 
   async update(userId: string, id: string, body: { name?: unknown; settings?: unknown; clear?: unknown }) {
-    await this.mustAccess(userId, id);
+    await this.mustManage(userId, id);
     if (typeof body.name === 'string') {
       await this.db.device.update({ where: { id }, data: { name: body.name.trim().slice(0, 80) || null } });
     }
@@ -70,23 +80,29 @@ export class DevicesService {
     return (await this.list(userId)).find((d) => d.id === id);
   }
 
+  /** Move a desktop to another workspace (admin in both). */
+  async move(userId: string, id: string, target: unknown) {
+    const from = await this.mustManage(userId, id);
+    if (typeof target !== 'string') throw new BadRequestException('Which workspace?');
+    if (target === from) return (await this.list(userId)).find((d) => d.id === id);
+    await this.workspaces.require(userId, target, 'admin');
+    await this.db.device.update({ where: { id }, data: { workspaceId: target } });
+    return (await this.list(userId)).find((d) => d.id === id);
+  }
+
   /** Take it out of the workspace; the agent goes back to link only. */
   async remove(userId: string, id: string) {
-    await this.mustAccess(userId, id);
+    await this.mustManage(userId, id);
     await this.db.device.update({ where: { id }, data: { workspaceId: null, name: null, settings: {} } });
     this.hub.notify(id, { type: 'unenrolled' });
   }
 
   /** One-time token for `rdesk-agent install --token`. */
   async createEnrollToken(userId: string, workspaceId?: string) {
-    // Default: the user's personal workspace. Teams will pass workspaceId.
-    if (workspaceId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(workspaceId)) {
-      throw new ForbiddenException('You cannot add desktops to that workspace');
-    }
-    const m = await this.db.membership.findFirst({
-      where: { userId, role: { in: ['owner', 'admin'] }, ...(workspaceId ? { workspaceId } : {}) },
-      orderBy: { workspace: { personal: 'desc' } },
-    });
+    // Default: the user's personal workspace.
+    const m = workspaceId
+      ? (await this.workspaces.role(userId, workspaceId)) && (await this.db.membership.findFirst({ where: { userId, workspaceId, role: { in: ['owner', 'admin'] } } }))
+      : await this.db.membership.findFirst({ where: { userId, workspace: { personal: true } } });
     if (!m) throw new ForbiddenException('You cannot add desktops to that workspace');
     const token = `rdt_${randomBytes(24).toString('base64url')}`;
     const t = await this.db.enrollToken.create({

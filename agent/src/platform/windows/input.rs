@@ -76,6 +76,10 @@ fn run(rx: Receiver<InputEvent>) {
                 }
                 None => true,
             },
+            InputEvent::Sas => {
+                super::session::send_sas();
+                true
+            }
             InputEvent::Reset => {
                 let mut events: Vec<INPUT> = keys_down.drain().map(|k| keyboard(k, true)).collect();
                 events.extend(buttons_down.drain().filter_map(|b| button(b, false)).map(|(f, d)| mouse(0, 0, d, f)));

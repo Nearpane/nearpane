@@ -162,9 +162,18 @@ OS, resolution, agent version), connects with one click, and changes
 settings (frame rate and bitrate caps, LAN caps, resizing, clipboard, file
 transfer) that the agent applies without a restart (video settings from the
 next connection). Data lives in PostgreSQL (`DATABASE_URL`;
-`install-server.sh` sets up a local one). Every user gets a personal
-workspace that owns their desktops, so teams later are more members in a
-workspace. `SIGNUP=closed` stops new sign-ups.
+`install-server.sh` sets up a local one). `SIGNUP=closed` stops new sign-ups.
+
+**Workspaces and teams.** Desktops belong to a workspace: everyone has a
+personal one, and can create teams (the switcher at the top of the
+dashboard). Roles: *owner* (everything, including deleting the team and
+changing owners), *admin* (members except owners; adding, configuring, moving
+and removing desktops), *member* (see and connect to the team's desktops).
+People join through an invite link the dashboard creates for an email address
+(valid 7 days, once, only for the account with that email; there is no mail
+sending yet, so you pass the link on). A team keeps at least one owner.
+Deleting a team takes its desktops out of the account; their connect links keep
+working.
 
 Adding a desktop: **Add desktop** shows an install command with a one-time
 token (valid an hour); `rdesk-agent install --token …` (or `rdesk-agent
@@ -255,17 +264,25 @@ packaging\windows\build-package.ps1
 ```
 
 Needs Rust (MSVC), the GStreamer 1.22+ MSVC x86_64 runtime and devel installers
-(complete), and pkg-config. On the Windows machine, unzip and run (as
-Administrator, so the agent can also control elevated windows):
+(complete), and pkg-config. On the Windows machine, unzip and run in an
+Administrator PowerShell:
 
 ```powershell
-.\rdesk-agent.exe install        # runs install.ps1 next to it; uninstall to remove
+.\rdesk-agent.exe install --token rdt_…   # runs install.ps1 next to it; uninstall to remove
 ```
 
-It installs to `%LOCALAPPDATA%\Programs\rdesk`, creates the device id and key,
-registers a logon task that runs the agent in the user's session, and prints the
-link. Logs: `%LOCALAPPDATA%\rdesk\agent.log`. For unattended machines, enable
-automatic sign-in for that user. Windows 10 1703+ / Server 2019+.
+It installs to `%ProgramFiles%\rdesk` and registers the **service**
+`rdesk-agent` (starts with Windows). Services can't see any desktop, so the
+service runs the agent as SYSTEM inside the console session, on whichever
+desktop has the input, and restarts it when that changes: the login and lock
+screens, UAC prompts, switching users, and RDP taking the session away (the
+console then shows the login screen) are all reachable, and the toolbar's
+Ctrl+Alt+Del button sends the real secure attention sequence (the installer
+sets the `SoftwareSASGeneration` policy). Each desktop switch reconnects the
+browser (a second or two). Settings: `%ProgramData%\rdesk\prod.json`, readable by
+SYSTEM and Administrators only (an earlier per-user install's device id and key
+are taken over). Uploads go to the signed-in user's Downloads. Logs:
+`%ProgramData%\rdesk\agent.log` and `service.log`. Windows 10 1703+ / Server 2019+.
 
 ## Measuring latency
 
@@ -338,10 +355,12 @@ and jitter-buffer delay.
   sequence number, files on the clipboard as `CF_HDROP` (arboard). Resizing picks
   the largest display mode the driver offers that fits the browser window (VMs
   offer many, physical monitors few); it isn't saved, so signing out restores
-  the configured resolution. Not covered yet: the secure desktop (UAC prompts,
-  lock screen, Ctrl+Alt+Del), which needs a SYSTEM service launching the agent
-  into the active session; multiple monitors. Type-checked and unit-tested on
-  Linux only so far; the Windows build and package come from CI.
+  the configured resolution. The secure desktop (UAC, lock and login screens,
+  Ctrl+Alt+Del) is reached through the service (see "Windows agent"); whether
+  Desktop Duplication captures the Winlogon desktop on every GPU/driver is
+  still to be confirmed on real machines. Not covered yet: multiple monitors.
+  Built and tested on Windows by CI; the service mode is not yet tried on a
+  real machine.
 - X errors inside GStreamer's Xlib-based capture are logged instead of
   exiting the agent (Xlib's default), so a hiccup while capture restarts on a
   resize can't end every session.

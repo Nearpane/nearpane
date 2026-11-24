@@ -25,7 +25,7 @@ use crate::input::InputEvent;
 
 pub mod dirs;
 #[cfg(windows)]
-mod windows;
+pub mod windows;
 // The Windows backend's platform-independent parts, built everywhere so
 // their tests run on any OS.
 #[cfg(any(windows, test))]

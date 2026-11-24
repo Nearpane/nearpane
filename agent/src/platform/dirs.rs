@@ -24,19 +24,42 @@ pub fn config() -> Result<PathBuf> {
     env_dir("XDG_CONFIG_HOME").or_else(|_| Ok(home()?.join(".config")))
 }
 
-/// Base for disposable files (the agent adds `rdesk/`).
+/// Base for disposable files (the agent adds `rdesk/`). For the Windows
+/// service's SYSTEM agent: the signed-in user's, so files pasted to the remote
+/// clipboard are ones Explorer (running as that user) can read.
 pub fn cache() -> Result<PathBuf> {
-    if cfg!(windows) {
-        return env_dir("LOCALAPPDATA");
+    #[cfg(windows)]
+    {
+        use super::windows::session;
+        if session::is_session_child() {
+            if let Some(p) = session::user_folder(&session::FOLDERID_LocalAppData) {
+                return Ok(p);
+            }
+        }
+        env_dir("LOCALAPPDATA")
     }
-    if cfg!(target_os = "macos") {
-        return Ok(home()?.join("Library/Caches"));
+    #[cfg(not(windows))]
+    {
+        if cfg!(target_os = "macos") {
+            return Ok(home()?.join("Library/Caches"));
+        }
+        env_dir("XDG_CACHE_HOME").or_else(|_| Ok(home()?.join(".cache")))
     }
-    env_dir("XDG_CACHE_HOME").or_else(|_| Ok(home()?.join(".cache")))
 }
 
-/// Where uploads from the browser land.
+/// Where uploads from the browser land: the user's Downloads (on Windows the
+/// signed-in user's, also for the service's SYSTEM agent).
 pub fn downloads() -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        use super::windows::session;
+        if let Some(p) = session::user_folder(&session::FOLDERID_Downloads) {
+            return Ok(p);
+        }
+        if session::is_session_child() {
+            anyhow::bail!("nobody is signed in on this computer, so there's no Downloads folder to put files in");
+        }
+    }
     Ok(home()?.join("Downloads"))
 }
 
