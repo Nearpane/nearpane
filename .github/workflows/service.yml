@@ -1,0 +1,37 @@
+# The rdesk service (NestJS) and web app (React): build both, and run the
+# server tests against a real PostgreSQL.
+name: service
+
+on:
+  push:
+    branches: [main]
+    paths: ['apps/**', 'packages/**', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.github/workflows/service.yml']
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: rdesk
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: rdesk_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U rdesk" --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: pnpm
+        run: npm install -g "pnpm@$(node -p "require('./package.json').packageManager.split('@')[1]")"
+      - run: pnpm install --frozen-lockfile
+      - name: Build (server + web)
+        run: pnpm -r build
+      - name: Server tests
+        run: pnpm --filter @rdesk/server test
+        env:
+          TEST_DATABASE_URL: postgres://rdesk@127.0.0.1:5432/rdesk_test

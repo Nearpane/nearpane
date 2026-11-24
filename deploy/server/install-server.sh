@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Install or update the hosted rdesk service (signal server, web client, TLS,
-# TURN) on a dedicated server. Run from a checkout of this repository:
+# Install or update the hosted rdesk service (NestJS server, React web app,
+# PostgreSQL, TLS, TURN) on a dedicated server. Run from a checkout of this repository:
 #
 #   sudo deploy/server/install-server.sh --domain rdesk.example.com
 #
-# Needs: Debian 12+/Ubuntu 22.04+, Node.js 20+, DNS A records for the domain
+# Needs: Debian 12+/Ubuntu 22.04+, Node.js 22+, DNS A records for the domain
 # and for turn.<domain> pointing at this server, and open ports 80/443 tcp,
 # 3478 tcp+udp, 5349 tcp and 49152-65535/udp. Re-running updates the code and
 # keeps the secrets (and --lan).
@@ -51,9 +51,9 @@ export DEBIAN_FRONTEND=noninteractive
 printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d; chmod 0755 /usr/sbin/policy-rc.d
 trap 'rm -f /usr/sbin/policy-rc.d' EXIT
 apt-get update -qq
-apt-get install -y -qq coturn nginx libnginx-mod-stream postgresql rsync curl gnupg >/dev/null
-command -v node >/dev/null || { echo "install Node.js 20+ first" >&2; exit 1; }
-node -e 'process.exit(+process.versions.node.split(".")[0] >= 20 ? 0 : 1)' || { echo "Node.js 20+ required" >&2; exit 1; }
+apt-get install -y -qq coturn nginx libnginx-mod-stream postgresql rsync curl gnupg openssl >/dev/null
+command -v node >/dev/null || { echo "install Node.js 22+ first" >&2; exit 1; }
+node -e 'process.exit(+process.versions.node.split(".")[0] >= 22 ? 0 : 1)' || { echo "Node.js 22+ required" >&2; exit 1; }
 
 # Caddy 2.7+ (PROXY protocol support). Distribution packages can be older, so
 # use Caddy's own repository (https://caddyserver.com/docs/install).
@@ -68,37 +68,69 @@ fi
 
 rm -f /usr/sbin/policy-rc.d
 
-echo "==> Service user and code (/opt/rdesk)"
+echo "==> Service user (rdesk)"
 id rdesk >/dev/null 2>&1 || useradd --system --home /opt/rdesk --shell /usr/sbin/nologin rdesk
 install -d -m 0755 /opt/rdesk
-rsync -a --delete --exclude node_modules --exclude test "$REPO/signal/" /opt/rdesk/signal/
-rsync -a --delete "$REPO/web/" /opt/rdesk/web/
-(cd /opt/rdesk/signal && npm ci --omit=dev --silent)
-chown -R root:root /opt/rdesk
-
-echo "==> Database (PostgreSQL)"
-systemctl enable --now postgresql >/dev/null
-# The service connects as the rdesk OS user over the Unix socket (peer auth).
-sudo -u postgres psql -qtAc "select 1 from pg_roles where rolname = 'rdesk'" | grep -q 1 ||
-  sudo -u postgres createuser rdesk
-sudo -u postgres psql -qtAc "select 1 from pg_database where datname = 'rdesk'" | grep -q 1 ||
-  sudo -u postgres createdb -O rdesk rdesk
 
 echo "==> Settings ($ENV_FILE)"
 install -d -m 0750 -g rdesk /etc/rdesk
 if [[ ! -f "$ENV_FILE" ]]; then
   SECRET="$(openssl rand -hex 32)"
   fill -e "s/^TURN_SECRET=.*/TURN_SECRET=$SECRET/" "$HERE/signal.env.example" >"$ENV_FILE"
-  echo "WEB_ROOT=/opt/rdesk/web" >>"$ENV_FILE"
   chmod 0640 "$ENV_FILE"; chgrp rdesk "$ENV_FILE"
 fi
 # Settings added after a first install.
 grep -q '^TURN_URLS=.*turns:' "$ENV_FILE" ||
   sed -i "s|^TURN_URLS=.*|$(fill "$HERE/signal.env.example" | grep '^TURN_URLS=')|" "$ENV_FILE"
 grep -q '^STATE_FILE=' "$ENV_FILE" || echo "STATE_FILE=/var/lib/rdesk/devices.json" >>"$ENV_FILE"
-grep -q '^DATABASE_URL=' "$ENV_FILE" || echo "DATABASE_URL=postgresql://rdesk@/rdesk?host=/var/run/postgresql" >>"$ENV_FILE"
 grep -q '^SIGNUP=' "$ENV_FILE" || echo "SIGNUP=open" >>"$ENV_FILE"
+sed -i '/^WEB_ROOT=/d' "$ENV_FILE" && echo "WEB_ROOT=/opt/rdesk/web" >>"$ENV_FILE"
+# The database password lives only in this file (root:rdesk 0640).
+if ! grep -q '^DATABASE_URL=postgresql://rdesk:' "$ENV_FILE"; then
+  sed -i '/^DATABASE_URL=/d' "$ENV_FILE"
+  echo "DATABASE_URL=postgresql://rdesk:$(openssl rand -hex 24)@127.0.0.1:5432/rdesk" >>"$ENV_FILE"
+fi
+DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' "$ENV_FILE")"
+DB_PASSWORD="$(sed -E 's|^postgresql://rdesk:([^@]+)@.*|\1|' <<<"$DATABASE_URL")"
 echo "LAN=$LAN" >"$OPTIONS_FILE"
+
+echo "==> Database (PostgreSQL)"
+systemctl enable --now postgresql >/dev/null
+sudo -u postgres psql -qtAc "select 1 from pg_roles where rolname = 'rdesk'" | grep -q 1 ||
+  sudo -u postgres createuser rdesk
+sudo -u postgres psql -q -v pw="$DB_PASSWORD" -c "alter role rdesk with login password :'pw'" >/dev/null
+sudo -u postgres psql -qtAc "select 1 from pg_database where datname = 'rdesk'" | grep -q 1 ||
+  sudo -u postgres createdb -O rdesk rdesk
+
+echo "==> Build (pnpm: NestJS server + React web app)"
+# A clean copy of the checkout, built as root, so the checkout itself stays untouched.
+BUILD=/opt/rdesk/build
+install -d -m 0755 "$BUILD"
+rsync -a --delete --exclude .git --exclude node_modules --exclude target --exclude dist \
+  --exclude 'apps/server/src/generated' "$REPO/" "$BUILD/"
+command -v pnpm >/dev/null || corepack enable pnpm 2>/dev/null || npm install -g --silent "pnpm@$(sed -n 's/.*"packageManager": "pnpm@\([^"]*\)".*/\1/p' "$BUILD/package.json")"
+(cd "$BUILD" && CI=1 pnpm install --frozen-lockfile --reporter=silent && pnpm -r build >/dev/null)
+
+echo "==> Database schema (Prisma migrations)"
+if ! out="$(cd "$BUILD/apps/server" && DATABASE_URL="$DATABASE_URL" pnpm exec prisma migrate deploy 2>&1)"; then
+  echo "$out" >&2
+  echo "database migration failed" >&2
+  exit 1
+fi
+grep -E 'Applying migration|No pending migrations|applied' <<<"$out" | sed 's/^/    /' || true
+
+echo "==> Install (/opt/rdesk/server, /opt/rdesk/web)"
+rm -rf /opt/rdesk/server.new
+(cd "$BUILD" && pnpm --filter @rdesk/server deploy --prod --legacy /opt/rdesk/server.new >/dev/null)
+rm -rf /opt/rdesk/server.old
+[[ ! -d /opt/rdesk/server ]] || mv /opt/rdesk/server /opt/rdesk/server.old
+mv /opt/rdesk/server.new /opt/rdesk/server
+rm -rf /opt/rdesk/server.old
+rsync -a --delete "$BUILD/apps/web/dist/" /opt/rdesk/web/
+# From before the NestJS/React rewrite.
+rm -rf /opt/rdesk/signal
+chown -R root:root /opt/rdesk/server /opt/rdesk/web
+
 SECRET="$(sed -n 's/^TURN_SECRET=//p' "$ENV_FILE")"
 
 echo "==> TLS (Caddy on 8443, behind nginx on 443)"
@@ -151,14 +183,14 @@ sed -i 's/^#\?TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn 2
 systemctl enable --now coturn >/dev/null
 systemctl restart coturn
 
-echo "==> Signal server"
+echo "==> rdesk service"
 install -m 0644 "$HERE/rdesk-signal.service" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now rdesk-signal >/dev/null
 systemctl restart rdesk-signal
 
 sleep 1
-curl -fsS "http://127.0.0.1:$(sed -n 's/^PORT=//p' "$ENV_FILE")/healthz" >/dev/null && echo "signal: ok"
+curl -fsS "http://127.0.0.1:$(sed -n 's/^PORT=//p' "$ENV_FILE")/healthz" >/dev/null && echo "service: ok"
 curl -fsS "${CURL_CA[@]}" -o /dev/null "https://$DOMAIN/healthz" && echo "https via 443: ok" || echo "warning: https://$DOMAIN/healthz failed" >&2
 echo
 echo "Done: https://$DOMAIN (dashboard: create your account there)"

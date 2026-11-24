@@ -1,0 +1,292 @@
+// Signaling: routes connection-setup messages between one agent (on the
+// user's machine) and the browsers that want to reach it.
+//
+//   /ws/agent?id=<device>   the agent; first message {type:'register', secret}
+//   /ws/client?id=<device>  a browser
+//
+// In link mode the device key lives only after `#` in the link and every
+// security-relevant message is MACed end to end, so this relay can drop
+// traffic but cannot impersonate either side. Logged-in members of a
+// desktop's workspace additionally get a signed pass (passes.ts) if the
+// desktop accepts them. It also hands out short-lived TURN credentials.
+//
+// Not a Nest @WebSocketGateway: the wire format is our own {type, ...}
+// messages on two paths, so this attaches to the HTTP server's upgrades directly.
+
+import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { HttpAdapterHost } from '@nestjs/core';
+import type { IncomingMessage, Server } from 'node:http';
+import { createHmac, randomUUID } from 'node:crypto';
+import type { Duplex } from 'node:stream';
+import { type RawData, type WebSocket, WebSocketServer } from 'ws';
+import { AuthService, parseCookies, SESSION_COOKIE, sha256 } from '../auth/auth.service.js';
+import { CONFIG, type Config } from '../config.js';
+import { DevicesService } from '../devices/devices.service.js';
+import { PrismaService } from '../prisma.service.js';
+import { AgentHub, type AgentEntry, cleanInfo } from './agent-hub.js';
+import { PassService } from './passes.js';
+import { DEVICE_ID_RE, DeviceRegistry } from './registry.js';
+
+const MAX_MSG_BYTES = 256 * 1024; // SDP offers are a few KB; leave headroom
+const FROM_CLIENT = new Set(['hello', 'auth', 'answer', 'ice', 'bye']);
+const FROM_AGENT = new Set(['challenge', 'offer', 'ice', 'bye', 'error']);
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX = 60; // websocket upgrades per IP per window
+const SECRET_RE = /^[A-Za-z0-9_-]{32,128}$/;
+const REGISTER_TIMEOUT_MS = 10_000;
+
+type Msg = { type: string; [k: string]: unknown };
+type Live = WebSocket & { isAlive?: boolean };
+
+/** TURN REST-API style credentials (coturn `use-auth-secret`). */
+export function iceServersFor(sid: string, cfg: Pick<Config, 'stunUrls' | 'turnUrls' | 'turnSecret' | 'turnTtl'>, now = Date.now()) {
+  const servers: { urls: string[]; username?: string; credential?: string }[] = [];
+  if (cfg.stunUrls.length) servers.push({ urls: cfg.stunUrls });
+  if (cfg.turnUrls.length && cfg.turnSecret) {
+    const username = `${Math.floor(now / 1000) + cfg.turnTtl}:${sid}`;
+    const credential = createHmac('sha1', cfg.turnSecret).update(username).digest('base64');
+    servers.push({ urls: cfg.turnUrls, username, credential });
+  }
+  return servers;
+}
+
+const parse = (data: RawData): Msg | null => {
+  try {
+    const msg = JSON.parse(data.toString());
+    return msg && typeof msg === 'object' && typeof msg.type === 'string' ? msg : null;
+  } catch {
+    return null;
+  }
+};
+
+const send = (ws: WebSocket, msg: object) => {
+  if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+};
+
+@Injectable()
+export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy {
+  private readonly log = new Logger('signaling');
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MSG_BYTES });
+  private readonly rate = new Map<string, { start: number; count: number }>();
+  private heartbeat?: NodeJS.Timeout;
+
+  constructor(
+    private readonly adapter: HttpAdapterHost,
+    @Inject(CONFIG) private readonly cfg: Config,
+    private readonly db: PrismaService,
+    private readonly hub: AgentHub,
+    private readonly registry: DeviceRegistry,
+    private readonly passes: PassService,
+    private readonly auth: AuthService,
+    private readonly devices: DevicesService,
+  ) {}
+
+  onApplicationBootstrap() {
+    const http: Server = this.adapter.httpAdapter.getHttpServer();
+    http.on('upgrade', (req, socket, head) => this.upgrade(req, socket, head));
+    // Drop dead peers so agents don't linger as "online".
+    this.heartbeat = setInterval(() => {
+      for (const ws of this.wss.clients as Set<Live>) {
+        if (!ws.isAlive) ws.terminate();
+        else {
+          ws.isAlive = false;
+          ws.ping();
+        }
+      }
+      const cutoff = Date.now() - RATE_WINDOW_MS;
+      for (const [ip, r] of this.rate) if (r.start < cutoff) this.rate.delete(ip);
+    }, 30_000);
+  }
+
+  onModuleDestroy() {
+    clearInterval(this.heartbeat);
+    for (const ws of this.wss.clients) ws.terminate();
+    this.wss.close();
+  }
+
+  private clientIp(req: IncomingMessage) {
+    const fwd = this.cfg.trustProxy ? String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim() : '';
+    return fwd || req.socket.remoteAddress || 'unknown';
+  }
+
+  private allowed(ip: string) {
+    const now = Date.now();
+    const r = this.rate.get(ip);
+    if (!r || now - r.start > RATE_WINDOW_MS) {
+      this.rate.set(ip, { start: now, count: 1 });
+      return true;
+    }
+    r.count += 1;
+    return r.count <= RATE_MAX;
+  }
+
+  private upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const m = url.pathname.match(/^\/ws\/(agent|client)$/);
+    const id = url.searchParams.get('id') ?? '';
+    if (!m || !DEVICE_ID_RE.test(id) || !this.allowed(this.clientIp(req))) {
+      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    this.wss.handleUpgrade(req, socket, head, (ws: Live) => {
+      ws.isAlive = true;
+      ws.on('pong', () => (ws.isAlive = true));
+      if (m[1] === 'agent') this.onAgent(ws, id);
+      else
+        this.onClient(ws, id, req).catch((e) => {
+          this.log.error(`client for ${id}: ${e}`);
+          ws.close(1011, 'server error');
+        });
+    });
+  }
+
+  // The agent's first message must be {type: 'register', secret}. Messages it
+  // sends right behind it (status, enroll) wait until the claim is checked.
+  private onAgent(ws: WebSocket, id: string) {
+    const timer = setTimeout(() => ws.close(4003, 'register first'), REGISTER_TIMEOUT_MS);
+    const early: RawData[] = [];
+    const hold = (data: RawData) => {
+      if (early.length < 20) early.push(data);
+    };
+    ws.once('message', async (data) => {
+      clearTimeout(timer);
+      ws.on('message', hold);
+      const msg = parse(data);
+      if (msg?.type !== 'register' || typeof msg.secret !== 'string' || !SECRET_RE.test(msg.secret)) {
+        ws.close(4003, 'register first');
+        return;
+      }
+      let ok: boolean;
+      try {
+        ok = await this.registry.claim(id, msg.secret);
+      } catch (e) {
+        this.log.error(`registering ${id}: ${e}`);
+        ws.close(1011, 'server error');
+        return;
+      }
+      if (!ok) {
+        send(ws, { type: 'error', code: 'taken', message: 'This device id belongs to another agent' });
+        ws.close(4003, 'device id taken');
+        return;
+      }
+      ws.off('message', hold);
+      this.registered(ws, id, early).catch((e) => this.log.error(`agent ${id}: ${e}`));
+    });
+  }
+
+  private async registered(ws: WebSocket, id: string, early: RawData[]) {
+    const prev = this.hub.agents.get(id);
+    if (prev) {
+      // Latest registration wins (agent restarts leave half-dead sockets);
+      // only the owner of the id can get here.
+      for (const c of prev.clients.values()) c.close(4001, 'agent replaced');
+      prev.ws.close(4000, 'replaced');
+    }
+    const entry: AgentEntry = { ws, clients: new Map(), info: {}, active: false };
+    this.hub.agents.set(id, entry);
+
+    // Listen before any await: the agent may send right after `registered`.
+    const onMessage = (data: RawData) => {
+      const msg = parse(data);
+      if (!msg) return;
+      if (msg.type === 'status' || msg.type === 'enroll') {
+        this.control(ws, id, entry, msg).catch((e) => this.log.error(`agent ${id} ${msg.type}: ${e}`));
+        return;
+      }
+      if (!FROM_AGENT.has(msg.type) || typeof msg.sid !== 'string') return;
+      const client = entry.clients.get(msg.sid);
+      if (!client) return;
+      const { sid: _sid, ...rest } = msg;
+      send(client, rest);
+      if (msg.type === 'bye') client.close(1000, 'bye');
+    };
+    ws.on('message', onMessage);
+    for (const data of early) onMessage(data);
+
+    ws.on('close', () => {
+      if (this.hub.agents.get(id) === entry) this.hub.agents.delete(id);
+      for (const c of entry.clients.values()) c.close(4002, 'agent offline');
+      this.db.device.update({ where: { id }, data: { lastSeen: new Date() } }).catch(() => {});
+    });
+
+    send(ws, { type: 'registered', id });
+    const dev = await this.db.device.findUnique({ where: { id }, select: { workspaceId: true, settings: true } });
+    if (dev?.workspaceId) send(ws, { type: 'settings', settings: dev.settings });
+  }
+
+  /** Messages from an agent to the server itself (not relayed). */
+  private async control(ws: WebSocket, id: string, entry: AgentEntry, msg: Msg) {
+    if (msg.type === 'status') {
+      if (typeof msg.active === 'boolean') entry.active = msg.active;
+      if (msg.info && typeof msg.info === 'object') {
+        entry.info = cleanInfo(msg.info);
+        const dev = await this.db.device.update({
+          where: { id },
+          data: { info: entry.info as object, lastSeen: new Date() },
+          select: { workspaceId: true },
+        });
+        // Removed from its workspace while it was offline: tell it.
+        if (entry.info.access === 'account' && !dev.workspaceId) send(ws, { type: 'unenrolled' });
+      }
+      return;
+    }
+    // enroll: join the workspace a one-time token from the dashboard names.
+    const token = typeof msg.token === 'string' ? msg.token : '';
+    const tokenHash = sha256(token);
+    const workspace = await this.db.$transaction(async (tx) => {
+      const t = await tx.enrollToken.findUnique({ where: { tokenHash } });
+      if (!t || t.usedAt || t.expiresAt <= new Date()) return null;
+      // Single use, even with two agents racing: only one update matches.
+      const used = await tx.enrollToken.updateMany({ where: { tokenHash, usedAt: null }, data: { usedAt: new Date(), deviceId: id } });
+      if (used.count !== 1) return null;
+      await tx.device.update({ where: { id }, data: { workspaceId: t.workspaceId } });
+      return tx.workspace.findUnique({ where: { id: t.workspaceId }, select: { name: true } });
+    });
+    if (!workspace) {
+      send(ws, { type: 'error', code: 'enroll', message: 'This token is invalid, used or expired; create a new one in the dashboard' });
+      return;
+    }
+    send(ws, { type: 'enrolled', serverKey: this.passes.publicKey, workspace: workspace.name });
+    const dev = await this.db.device.findUnique({ where: { id }, select: { settings: true } });
+    send(ws, { type: 'settings', settings: dev?.settings ?? {} });
+  }
+
+  private async onClient(ws: WebSocket, id: string, req: IncomingMessage) {
+    const agent = this.hub.agents.get(id);
+    if (!agent) {
+      send(ws, { type: 'error', code: 'offline', message: 'Agent is not connected' });
+      ws.close(4004, 'offline');
+      return;
+    }
+    const sid = randomUUID();
+    const iceServers = iceServersFor(sid, this.cfg);
+    // Logged-in members of the desktop's workspace get a pass, if the desktop
+    // accepts them (access "account"); otherwise only the link's key works.
+    let pass: { pass: string; sessionKey: string } | undefined;
+    if (agent.info.access === 'account') {
+      const user = await this.auth.userForToken(parseCookies(req.headers.cookie)[SESSION_COOKIE]).catch(() => null);
+      if (user && (await this.devices.canAccess(user.id, id))) pass = this.passes.issue({ deviceId: id, sid, email: user.email });
+    }
+    if (ws.readyState !== ws.OPEN || this.hub.agents.get(id) !== agent) {
+      ws.close(4002, 'agent offline');
+      return;
+    }
+    agent.clients.set(sid, ws);
+    send(ws, { type: 'config', sid, iceServers, ...(pass ?? {}) });
+    send(agent.ws, { type: 'client-joined', sid, iceServers });
+
+    ws.on('message', (data) => {
+      const msg = parse(data);
+      if (!msg || !FROM_CLIENT.has(msg.type)) return;
+      send(agent.ws, { ...msg, sid });
+    });
+
+    ws.on('close', () => {
+      if (agent.clients.get(sid) === ws) {
+        agent.clients.delete(sid);
+        send(agent.ws, { type: 'client-left', sid });
+      }
+    });
+  }
+}

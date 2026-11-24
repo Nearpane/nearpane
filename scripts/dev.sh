@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Run the whole rdesk stack locally for development:
-#   signal server on 127.0.0.1:$PORT, a virtual desktop (Xvfb + XFCE) on
+#   rdesk service on 127.0.0.1:$PORT, a virtual desktop (Xvfb + XFCE) on
 #   :$DISPLAY_NUM, and a debug agent using the "dev" profile.
 #
 #   scripts/dev.sh            # Ctrl+C stops everything it started
 #   PORT=8090 DISPLAY_NUM=21 PROFILE=dev2 scripts/dev.sh   # a second, independent stack
 #
 # Everything binds to localhost and uses ~/.config/rdesk/dev.json, so it never
-# touches a production config or service. Already-running pieces (a signal
+# touches a production config or service. Already-running pieces (an rdesk
 # server on $PORT, an X server on :$DISPLAY_NUM) are reused, not restarted.
 set -euo pipefail
 
@@ -34,17 +34,18 @@ up() { curl -fsS -m 1 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; }
 
 echo "==> Building agent"
 (cd "$ROOT/agent" && cargo build -q)
-[[ -d "$ROOT/signal/node_modules" ]] || (cd "$ROOT/signal" && npm install --silent)
-
 if up; then
-  echo "==> Signal server already running on :$PORT (reusing)"
+  echo "==> rdesk service already running on :$PORT (reusing)"
 else
-  echo "==> Signal server on 127.0.0.1:$PORT"
   [[ -n "${DATABASE_URL:-}" ]] || { echo "set DATABASE_URL to a PostgreSQL database for development (README, Develop locally)" >&2; exit 1; }
-  (cd "$ROOT/signal" && HOST=127.0.0.1 PORT="$PORT" DATABASE_URL="$DATABASE_URL" exec node server.js) &
+  echo "==> Building the service and web app (pnpm)"
+  (cd "$ROOT" && pnpm install --silent && pnpm -r build >/dev/null)
+  (cd "$ROOT/apps/server" && DATABASE_URL="$DATABASE_URL" pnpm exec prisma migrate deploy >/dev/null)
+  echo "==> rdesk service on 127.0.0.1:$PORT"
+  (cd "$ROOT/apps/server" && HOST=127.0.0.1 PORT="$PORT" DATABASE_URL="$DATABASE_URL" exec node --enable-source-maps dist/main.js) &
   pids+=($!)
-  for _ in $(seq 50); do up && break; sleep 0.1; done
-  up || { echo "signal server did not start" >&2; exit 1; }
+  for _ in $(seq 100); do up && break; sleep 0.1; done
+  up || { echo "rdesk service did not start" >&2; exit 1; }
 fi
 
 if [[ -S "/tmp/.X11-unix/X$DISPLAY_NUM" ]]; then

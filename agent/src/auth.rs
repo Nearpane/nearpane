@@ -1,4 +1,4 @@
-//! End-to-end auth, mirroring `web/protocol.js`.
+//! End-to-end auth, mirroring `packages/protocol` (TypeScript, browser side).
 //!
 //! MAC(label, sid, data) = base64url(HMAC-SHA256(key, "{label}|{sid}|{data}"))
 
@@ -46,7 +46,7 @@ pub fn verify(key: &[u8], label: &str, sid: &str, data: &str, mac_b64: &str) -> 
     }
 }
 
-/// A connect pass the server signed for a logged-in user (signal/passes.js).
+/// A connect pass the server signed for a logged-in user (apps/server/src/signaling/passes.ts).
 pub struct Pass {
     /// HMAC key for this session's handshake, in place of the device key.
     pub session_key: Vec<u8>,
@@ -132,10 +132,10 @@ mod tests {
         assert!(!verify(&key, "client", "sid-1", "nonce", "!!notbase64"));
     }
 
-    /// Vector computed with WebCrypto by web/protocol.js keeps both sides in sync.
+    /// Vector computed with WebCrypto by packages/protocol keeps both sides in sync.
     #[test]
     fn matches_js_vector() {
         let key = [0u8; 32];
-        assert_eq!(mac(&key, "client", "sid", "nonce"), include_str!("../../signal/test/vector.txt").trim());
+        assert_eq!(mac(&key, "client", "sid", "nonce"), include_str!("../../packages/protocol/test-vector.txt").trim());
     }
 }

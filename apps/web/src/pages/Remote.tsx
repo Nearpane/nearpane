@@ -1,0 +1,239 @@
+import { BarChart3, Expand, GripVertical, Maximize, Upload } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useParams } from 'react-router';
+import { parseConnectLocation } from '@rdesk/protocol';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { plainFiles } from '@/remote/files';
+import { RemoteController, type Status } from '@/remote/session';
+import { makeDraggable } from '@/remote/toolbar';
+import '@/remote/remote.css';
+
+const keySlot = (id: string) => `rdesk.key.${id}`;
+
+/**
+ * The device key from the link's #k=, remembered for this tab only
+ * (sessionStorage dies with the tab) so a refresh reconnects after we strip
+ * it from the address bar. null: no key; the server's pass is used instead.
+ */
+function resolveKey(deviceId: string): string | null {
+  const fresh = parseConnectLocation(location);
+  try {
+    if (fresh?.deviceId === deviceId) {
+      sessionStorage.setItem(keySlot(deviceId), fresh.key);
+      return fresh.key;
+    }
+    return sessionStorage.getItem(keySlot(deviceId));
+  } catch {
+    return fresh?.deviceId === deviceId ? fresh.key : null;
+  }
+}
+
+export default function Remote() {
+  const { deviceId = '' } = useParams();
+  const validId = /^[A-Za-z0-9_-]{8,64}$/.test(deviceId);
+  const key = useMemo(() => (validId ? resolveKey(deviceId) : null), [deviceId, validId]);
+  const secure = window.isSecureContext && !!crypto.subtle;
+
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const cursorRef = useRef<HTMLImageElement>(null);
+  const transfersRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const gripRef = useRef<HTMLSpanElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const ctlRef = useRef<RemoteController | null>(null);
+  const statsOn = useRef(false);
+
+  const [status, setStatus] = useState<Status | null>({ text: 'Starting…' });
+  const [toolbar, setToolbar] = useState(false);
+  const [showStats, setShowStats] = useState(false);
+  const [statsText, setStatsText] = useState('');
+  const [dropping, setDropping] = useState(false);
+
+  // Keep the key out of history and screenshots of the address bar.
+  useEffect(() => {
+    if (validId && location.hash) history.replaceState(null, '', `/c/${deviceId}${location.search}`);
+  }, [deviceId, validId]);
+
+  useEffect(() => {
+    if (!validId || !secure) return;
+    const ctl = new RemoteController(deviceId, key, {
+      video: videoRef.current!,
+      cursorImg: cursorRef.current!,
+      transfers: transfersRef.current!,
+      onStatus: setStatus,
+      onToolbar: setToolbar,
+      statsVisible: () => statsOn.current,
+      onStats: setStatsText,
+      onLoginNeeded: () => location.assign(`/login?next=${encodeURIComponent(`/c/${deviceId}`)}`),
+      onKeyRejected: () => {
+        try {
+          sessionStorage.removeItem(keySlot(deviceId));
+        } catch {
+          // storage blocked
+        }
+      },
+    });
+    ctlRef.current = ctl;
+    ctl.start();
+    return () => {
+      ctl.stop();
+      ctlRef.current = null;
+    };
+  }, [deviceId, key, validId, secure]);
+
+  useEffect(() => makeDraggable(toolbarRef.current!, gripRef.current!), []);
+
+  // Window resizes: refit the remote screen once the drag settles.
+  useEffect(() => {
+    let t: ReturnType<typeof setTimeout>;
+    const onResize = () => {
+      clearTimeout(t);
+      t = setTimeout(() => ctlRef.current?.windowResized(), 600);
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('resize', onResize);
+    };
+  }, []);
+
+  // Stats toggle: Ctrl+Alt+Shift+S.
+  const toggleStats = () => {
+    statsOn.current = !statsOn.current;
+    setShowStats(statsOn.current);
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.altKey && e.shiftKey && e.code === 'KeyS') toggleStats();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Dropping files anywhere uploads them to ~/Downloads on the remote.
+  useEffect(() => {
+    let depth = 0;
+    const hasFiles = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
+    const enter = (e: DragEvent) => {
+      if (!hasFiles(e) || !ctlRef.current?.files) return;
+      e.preventDefault();
+      depth++;
+      setDropping(true);
+    };
+    const over = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); // allow dropping (otherwise the browser opens the file)
+      e.dataTransfer!.dropEffect = ctlRef.current?.files ? 'copy' : 'none';
+    };
+    const leave = () => {
+      if (--depth <= 0) {
+        depth = 0;
+        setDropping(false);
+      }
+    };
+    const drop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      setDropping(false);
+      const { files, folders } = plainFiles(e.dataTransfer);
+      ctlRef.current?.upload(files, folders);
+      videoRef.current?.focus();
+    };
+    window.addEventListener('dragenter', enter);
+    window.addEventListener('dragover', over);
+    window.addEventListener('dragleave', leave);
+    window.addEventListener('drop', drop);
+    return () => {
+      window.removeEventListener('dragenter', enter);
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('dragleave', leave);
+      window.removeEventListener('drop', drop);
+    };
+  }, []);
+
+  async function fullscreen() {
+    if (document.fullscreenElement) return document.exitFullscreen();
+    await document.documentElement.requestFullscreen().catch(() => {});
+    // In fullscreen, Chromium lets us capture Esc, Alt-Tab, Meta, etc.
+    const kb = (navigator as Navigator & { keyboard?: { lock?: () => Promise<void> } }).keyboard;
+    await kb?.lock?.().catch(() => {});
+    videoRef.current?.focus();
+  }
+
+  const shown: Status | null = !validId
+    ? { text: 'Invalid link', detail: 'Open the full link printed by `rdesk-agent link`, including the part after #.', error: true }
+    : !secure
+      ? {
+          text: 'HTTPS required',
+          detail:
+            'Browsers disable the crypto this page needs on plain http:// (except localhost). Serve rdesk over HTTPS, or tunnel it: ssh -L 8080:127.0.0.1:8080 <server> and open http://127.0.0.1:8080/c/…',
+          error: true,
+        }
+      : status;
+
+  return (
+    <div className="remote dark">
+      <video ref={videoRef} className="screen" autoPlay playsInline muted disablePictureInPicture />
+      <img ref={cursorRef} className="rcursor" alt="" hidden />
+
+      {shown && (
+        <div role="status" aria-live="polite" className="fixed inset-0 z-10 grid place-items-center bg-background/85 p-4">
+          <Card className="w-full max-w-md text-center">
+            <CardContent className="grid gap-2">
+              {!shown.error && !shown.idle && (
+                <div className="mx-auto size-7 animate-spin rounded-full border-3 border-border border-t-primary" aria-hidden />
+              )}
+              <p className={shown.error ? 'font-medium text-destructive' : 'font-medium'}>{shown.text}</p>
+              {shown.detail && <p className="text-sm text-muted-foreground">{shown.detail}</p>}
+              {shown.idle && (
+                <Button className="mx-auto mt-2" onClick={() => ctlRef.current?.resume()}>
+                  Reconnect here
+                </Button>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      <div ref={toolbarRef} className="toolbar" hidden={!toolbar}>
+        <span ref={gripRef} className="grip" title="Drag to move (double-click to reset)" aria-hidden>
+          <GripVertical className="size-4" />
+        </span>
+        <Button variant="ghost" size="icon" title="Fullscreen (captures Alt-Tab, Win key)" onClick={fullscreen}>
+          <Maximize />
+        </Button>
+        <Button variant="ghost" size="icon" title="Resize remote screen to this window" onClick={() => ctlRef.current?.fit()}>
+          <Expand />
+        </Button>
+        <Button variant="ghost" size="icon" title="Upload files to ~/Downloads on the remote (or drop them anywhere)" onClick={() => fileRef.current?.click()}>
+          <Upload />
+        </Button>
+        <Button variant="ghost" size="icon" title="Show stats (Ctrl+Alt+Shift+S)" onClick={toggleStats}>
+          <BarChart3 />
+        </Button>
+      </div>
+
+      {showStats && <pre className="stats">{statsText}</pre>}
+      <div ref={transfersRef} className="transfers" />
+      <input
+        ref={fileRef}
+        type="file"
+        multiple
+        hidden
+        onChange={(e) => {
+          const files = [...(e.target.files ?? [])];
+          if (files.length) ctlRef.current?.upload(files, 0);
+          e.target.value = '';
+          videoRef.current?.focus();
+        }}
+      />
+      {dropping && (
+        <div className="dropzone">
+          <div className="rounded-lg bg-card px-5 py-3.5 text-base">Drop to upload to ~/Downloads on the remote</div>
+        </div>
+      )}
+    </div>
+  );
+}

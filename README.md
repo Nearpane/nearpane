@@ -18,10 +18,11 @@ browser ──WebRTC (UDP, DTLS-SRTP)── direct or via TURN ──► agent o
 | Path | What |
 |---|---|
 | `agent/` | Rust agent: GStreamer pipeline, WebRTC, clipboard, file transfer; OS-specific parts in `agent/src/platform/` |
-| `signal/` | Node signaling relay + static file server + TURN credential minting |
-| `web/` | Browser client (plain ES modules, no build step) |
+| `apps/server/` | NestJS service: signaling for agents and browsers, accounts and dashboard API, TURN credentials, serves the web app; PostgreSQL via Prisma |
+| `apps/web/` | React web app (Vite, Tailwind, shadcn/ui): login, dashboard, the remote-desktop page (`src/remote/`: WebRTC, input, cursor, files as plain TS) |
+| `packages/protocol/` | The end-to-end auth handshake, shared by the web app and the server tests |
 | `deploy/agent/` | End-user side: agent installer, systemd units, headless Xorg config |
-| `deploy/server/` | Hosted-service side: server installer, Caddy, coturn, signal unit + env template |
+| `deploy/server/` | Hosted-service side: server installer, Caddy, coturn, PostgreSQL, service unit + env template |
 | `scripts/dev.sh` | Whole stack locally in one command |
 | `bench/` | Latency tools: `netem.sh` link simulator, `clock.html` glass-to-glass clock |
 
@@ -34,13 +35,13 @@ browser ──WebRTC (UDP, DTLS-SRTP)── direct or via TURN ──► agent o
 - Browser and agent authenticate **each other** with HMAC-SHA256 challenges, and
   the SDP offer/answer (which carry the DTLS fingerprints) are MACed. A
   compromised signaling server can drop connections but can't impersonate either
-  side or intercept media. Spec: [`web/protocol.js`](web/protocol.js), mirrored
+  side or intercept media. Spec: [`packages/protocol`](packages/protocol/src/index.ts), mirrored
   in [`agent/src/auth.rs`](agent/src/auth.rs).
 - After 5 failed auths in 10 minutes the agent refuses new attempts for 5 minutes.
 - `rdesk-agent reset-key` invalidates every old link (the device id stays).
 - A device id belongs to the first agent that registers it: agents also hold a
-  separate **registration secret**, and the signaling server keeps its SHA-256
-  (in `STATE_FILE`, across restarts), so nobody who learns a device id can
+  separate **registration secret**, and the server keeps its SHA-256 (in the
+  database), so nobody who learns a device id can
   register in its place and knock the real agent offline. Claims unused for
   180 days are released.
 
@@ -91,8 +92,13 @@ Xorg with the dummy driver runs as a normal user when started directly
 RESIZE=1 DISPLAY_NUM=23 scripts/dev.sh
 ```
 
-Tests: `TEST_DATABASE_URL=postgresql:///rdesk_test npm test` in `signal/` (it wipes
-that database) and `cargo test` in `agent/`.
+The service and web app are a pnpm workspace (`pnpm install`, `pnpm -r build`).
+For working on the web app, `pnpm dev:web` runs Vite with hot reload and proxies
+`/api` and `/ws` to the service on :8080.
+
+Tests: `TEST_DATABASE_URL=postgresql:///rdesk_test pnpm --filter @rdesk/server test`
+(it wipes that database), `pnpm --filter @rdesk/web test` (type check) and
+`cargo test` in `agent/`.
 
 Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|openh264|x264|va|nvenc`,
 `--fps` (default 30), `--bitrate-kbps` (default 4000), `--fast-fps` / `--fast-bitrate-kbps`
@@ -107,9 +113,12 @@ domain **and** `turn.<domain>` pointing at it:
 sudo deploy/server/install-server.sh --domain rdesk.example.com
 ```
 
-This installs the signal server and web client to `/opt/rdesk` (systemd
-`rdesk-signal`, user `rdesk`), Caddy for TLS, and coturn for TURN, and generates
-the TURN secret into `/etc/rdesk/signal.env`. Re-run it to update; secrets are kept.
+Needs Node.js 22+. This builds the service and web app (pnpm, in
+`/opt/rdesk/build`), installs them to `/opt/rdesk/server` and `/opt/rdesk/web`
+(systemd `rdesk-signal`, user `rdesk`), sets up PostgreSQL (database and role
+`rdesk` with a generated password) and applies the Prisma migrations, Caddy for
+TLS, and coturn for TURN, and generates the secrets into `/etc/rdesk/signal.env`.
+Re-run it to update; secrets are kept.
 Open ports 80, 443, 3478 tcp/udp, 5349 tcp and 49152–65535/udp.
 
 Viewers get TURN over UDP and TCP on 3478, and over TLS on 443 for networks
@@ -166,7 +175,7 @@ Who can connect is chosen per desktop, on that machine:
 - `rdesk-agent access account` (default once in an account): members of the
   workspace connect from the dashboard. The server signs a short-lived pass
   (Ed25519; the agent pinned the server's key when it joined) carrying a fresh
-  session key, and the handshake runs with that key (`signal/passes.js`). The
+  session key, and the handshake runs with that key (`apps/server/src/signaling/passes.ts`). The
   server can therefore let people in, like most hosted remote-desktop services.
 - `rdesk-agent access link-only`: only the connect link's key works; the
   dashboard still shows the status but can't connect, and neither can anyone
@@ -175,8 +184,6 @@ Who can connect is chosen per desktop, on that machine:
 The connect link works in both modes, and desktops in no account work exactly
 as before (link only).
 
-Tests: `cd signal && npm test` needs a PostgreSQL database it may wipe
-(`TEST_DATABASE_URL`, default `postgres://rdesk@127.0.0.1:55432/rdesk_test`).
 
 ## Single-file agent (Linux)
 

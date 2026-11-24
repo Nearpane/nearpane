@@ -1,0 +1,8 @@
+{
+  "name": "@rdesk/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end auth handshake shared by the browser and tests (the agent mirrors it in Rust).",
+  "exports": { ".": "./src/index.ts" }
+}

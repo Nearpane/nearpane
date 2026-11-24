@@ -83,8 +83,17 @@ if command -v gst-inspect-1.0 >/dev/null; then
   REG="$(mktemp -u)"
   for e in $ELEMENTS; do
     GST_PLUGIN_SYSTEM_PATH_1_0="$STAGE/lib/gstreamer-1.0" GST_PLUGIN_PATH_1_0= GST_REGISTRY_1_0="$REG" GST_REGISTRY_FORK=no \
-      LD_LIBRARY_PATH="$STAGE/lib" gst-inspect-1.0 --exists "$e" ||
-      { echo "bundle lacks element $e (add its plugin to PLUGINS)" >&2; rm -f "$REG"; exit 1; }
+      LD_LIBRARY_PATH="$STAGE/lib" gst-inspect-1.0 --exists "$e" || {
+      echo "bundle lacks element $e (add its plugin to PLUGINS, or see why a plugin didn't load:)" >&2
+      for so in "$STAGE"/lib/gstreamer-1.0/*.so; do
+        LD_LIBRARY_PATH="$STAGE/lib" ldd "$so" | grep "not found" | sed "s|^|  $(basename "$so"): |" >&2
+      done
+      GST_DEBUG=GST_PLUGIN_LOADING:3,GST_REGISTRY:3 GST_PLUGIN_SYSTEM_PATH_1_0="$STAGE/lib/gstreamer-1.0" GST_PLUGIN_PATH_1_0= \
+        GST_REGISTRY_1_0="$(mktemp -u)" GST_REGISTRY_FORK=no LD_LIBRARY_PATH="$STAGE/lib" gst-inspect-1.0 "$e" 2>&1 |
+        grep -iE "warn|error|fail|cannot" | head -20 >&2
+      rm -f "$REG"
+      exit 1
+    }
   done
   rm -f "$REG"
   echo "    all $(echo $ELEMENTS | wc -w) required elements present"

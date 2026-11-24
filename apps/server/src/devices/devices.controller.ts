@@ -1,0 +1,44 @@
+//   GET    /api/devices           desktops in the user's workspaces, with live status
+//   PATCH  /api/devices/:id       {name?, settings?, clear?: [setting names]}
+//   DELETE /api/devices/:id       remove from the workspace (the agent goes back to link only)
+//   POST   /api/enroll-tokens     {workspaceId?} -> one-time token for `rdesk-agent install --token`
+
+import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { DEVICE_ID_RE } from '../signaling/registry.js';
+import type { SessionUser } from '../auth/auth.service.js';
+import { CurrentUser, SessionGuard } from '../auth/session.guard.js';
+import { DevicesService } from './devices.service.js';
+
+const checkId = (id: string) => {
+  if (!DEVICE_ID_RE.test(id)) throw new NotFoundException('No such desktop');
+  return id;
+};
+
+@Controller('api')
+@UseGuards(SessionGuard)
+export class DevicesController {
+  constructor(private readonly devices: DevicesService) {}
+
+  @Get('devices')
+  async list(@CurrentUser() user: SessionUser) {
+    return { devices: await this.devices.list(user.id) };
+  }
+
+  @Patch('devices/:id')
+  async update(@CurrentUser() user: SessionUser, @Param('id') id: string, @Body() body: Record<string, unknown>) {
+    return { device: await this.devices.update(user.id, checkId(id), body ?? {}) };
+  }
+
+  @Delete('devices/:id')
+  async remove(@CurrentUser() user: SessionUser, @Param('id') id: string) {
+    await this.devices.remove(user.id, checkId(id));
+    return { ok: true };
+  }
+
+  @Post('enroll-tokens')
+  @HttpCode(200)
+  async enrollToken(@CurrentUser() user: SessionUser, @Body() body: { workspaceId?: unknown }) {
+    const ws = typeof body?.workspaceId === 'string' ? body.workspaceId : undefined;
+    return this.devices.createEnrollToken(user.id, ws);
+  }
+}

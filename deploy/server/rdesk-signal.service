@@ -1,7 +1,7 @@
-# rdesk signal server + web client for the hosted service.
+# The rdesk service (signaling, accounts API, web app) for the hosted service.
 # Installed by install-server.sh; settings in /etc/rdesk/signal.env.
 [Unit]
-Description=rdesk signal server
+Description=rdesk service
 After=network-online.target postgresql.service
 Wants=network-online.target
 Requires=postgresql.service
@@ -9,10 +9,10 @@ Requires=postgresql.service
 [Service]
 User=rdesk
 Group=rdesk
-WorkingDirectory=/opt/rdesk/signal
+WorkingDirectory=/opt/rdesk/server
 EnvironmentFile=/etc/rdesk/signal.env
 Environment=NODE_ENV=production
-ExecStart=/usr/bin/node server.js
+ExecStart=/usr/bin/node --enable-source-maps dist/main.js
 Restart=always
 # /var/lib/rdesk: the old device ownership file (STATE_FILE), imported once.
 StateDirectory=rdesk

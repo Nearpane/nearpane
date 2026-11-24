@@ -1,0 +1,101 @@
+// rdesk data. Workspaces own devices; every user gets a personal workspace at
+// sign-up, and team workspaces (several members with roles) use the same tables.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id           String       @id @default(uuid()) @db.Uuid
+  /// Stored lowercased, so uniqueness is case-insensitive.
+  email        String       @unique
+  passwordHash String       @map("password_hash")
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  memberships  Membership[]
+  sessions     Session[]
+  enrollTokens EnrollToken[]
+
+  @@map("users")
+}
+
+model Workspace {
+  id           String        @id @default(uuid()) @db.Uuid
+  name         String
+  personal     Boolean       @default(false)
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  members      Membership[]
+  devices      Device[]
+  enrollTokens EnrollToken[]
+
+  @@map("workspaces")
+}
+
+model Membership {
+  workspaceId String    @map("workspace_id") @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  /// owner | admin | member
+  role        String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, userId])
+  @@index([userId])
+  @@map("memberships")
+}
+
+model Session {
+  /// SHA-256 of the cookie token.
+  tokenHash Bytes    @id @map("token_hash")
+  userId    String   @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  expiresAt DateTime @map("expires_at") @db.Timestamptz
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+/// Every device id an agent has registered. registerHash proves ownership of
+/// the id (hex SHA-256 of the agent's registration secret).
+model Device {
+  id           String     @id
+  registerHash String     @map("register_hash")
+  workspaceId  String?    @map("workspace_id") @db.Uuid
+  name         String?
+  info         Json       @default("{}")
+  settings     Json       @default("{}")
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  lastSeen     DateTime   @default(now()) @map("last_seen") @db.Timestamptz
+  workspace    Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId])
+  @@map("devices")
+}
+
+model EnrollToken {
+  tokenHash   Bytes     @id @map("token_hash")
+  workspaceId String    @map("workspace_id") @db.Uuid
+  createdBy   String?   @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz
+  usedAt      DateTime? @map("used_at") @db.Timestamptz
+  deviceId    String?   @map("device_id")
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  creator     User?     @relation(fields: [createdBy], references: [id], onDelete: SetNull)
+
+  @@map("enroll_tokens")
+}
+
+model ServerSecret {
+  name  String @id
+  value String
+
+  @@map("server_secrets")
+}

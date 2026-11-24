@@ -1,0 +1,43 @@
+// Service settings, from the environment (see deploy/server/signal.env.example).
+
+import { resolve } from 'node:path';
+
+export interface Config {
+  port: number;
+  /** Public traffic arrives via the TLS proxy, so localhost by default. */
+  host: string;
+  /** The built web app (apps/web/dist). */
+  webRoot: string;
+  stunUrls: string[];
+  turnUrls: string[];
+  turnSecret: string;
+  /** Lifetime of TURN credentials, seconds. */
+  turnTtl: number;
+  /** Trust X-Forwarded-For (behind Caddy). */
+  trustProxy: boolean;
+  databaseUrl: string;
+  /** open: anyone may create an account; closed: no new sign-ups. */
+  signup: 'open' | 'closed';
+  /** Device ownership file from before the database, imported once. */
+  stateFile: string;
+}
+
+export const CONFIG = Symbol('CONFIG');
+
+const list = (v?: string) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  return {
+    port: Number(env.PORT ?? 8080),
+    host: env.HOST ?? '127.0.0.1',
+    webRoot: env.WEB_ROOT ?? resolve(import.meta.dirname, '../../web/dist'),
+    stunUrls: list(env.STUN_URLS ?? 'stun:stun.l.google.com:19302'),
+    turnUrls: list(env.TURN_URLS),
+    turnSecret: env.TURN_SECRET ?? '',
+    turnTtl: Number(env.TURN_TTL ?? 6 * 3600),
+    trustProxy: env.TRUST_PROXY === '1',
+    databaseUrl: env.DATABASE_URL ?? '',
+    signup: env.SIGNUP === 'closed' ? 'closed' : 'open',
+    stateFile: env.STATE_FILE ?? '',
+  };
+}

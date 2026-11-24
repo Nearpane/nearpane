@@ -1,7 +1,6 @@
 agent/target/
 packaging/linux/launcher/target/
 dist/
-signal/node_modules/
 *.log
 agent.json
 # Real environment settings and personal overrides stay out of git.
@@ -10,3 +9,5 @@ agent.json
 .env*
 !.env.example
 deploy/local/
+node_modules/
+apps/server/src/generated/

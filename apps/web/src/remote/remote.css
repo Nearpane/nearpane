@@ -1,0 +1,130 @@
+/* The remote-desktop page: full-window video plus overlays. Plain CSS so the
+   pieces the session code drives (cursor, transfer rows) need no React. */
+
+.remote {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #000;
+  color: var(--foreground);
+  font-size: 14px;
+}
+
+.remote .screen {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+  outline: none;
+  touch-action: none;
+  /* Replaced by the remote cursor's shape (cursor.ts) once the agent sends it. */
+  cursor: default;
+}
+
+.remote .rcursor {
+  position: fixed;
+  pointer-events: none;
+  z-index: 5;
+  image-rendering: pixelated;
+}
+
+.remote .toolbar {
+  position: fixed;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  background: color-mix(in oklch, var(--card) 85%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  z-index: 5;
+  opacity: 0.15;
+  transition: opacity 0.15s;
+}
+.remote .toolbar:hover,
+.remote .toolbar:focus-within,
+.remote .toolbar.dragging { opacity: 1; }
+.remote .toolbar.moved { transform: none; }
+.remote .toolbar .grip {
+  display: flex;
+  align-items: center;
+  padding: 0 2px;
+  color: var(--muted-foreground);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.remote .toolbar.dragging .grip { cursor: grabbing; }
+
+.remote .stats {
+  position: fixed;
+  right: 8px;
+  bottom: 8px;
+  margin: 0;
+  padding: 8px 10px;
+  background: rgb(0 0 0 / 0.7);
+  border-radius: 6px;
+  font: 12px/1.5 ui-monospace, monospace;
+  white-space: pre;
+  z-index: 5;
+  pointer-events: none;
+}
+
+/* File transfers (bottom left); rows are created by files.ts. */
+.remote .transfers {
+  position: fixed;
+  left: 8px;
+  bottom: 8px;
+  width: min(340px, calc(100vw - 16px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 6;
+  pointer-events: none; /* only the cards themselves take clicks */
+}
+.remote .xfer {
+  pointer-events: auto;
+  padding: 8px 10px;
+  background: color-mix(in oklch, var(--card) 94%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.4);
+}
+.remote .xfer-top { display: flex; align-items: center; gap: 8px; }
+.remote .xfer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote .xfer-status { color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
+.remote .xfer-x { border: 0; background: transparent; color: var(--muted-foreground); font-size: 16px; line-height: 1; padding: 0 2px; cursor: pointer; }
+.remote .xfer-x:hover { color: var(--foreground); }
+.remote .xfer-bar { height: 3px; margin-top: 6px; background: var(--border); border-radius: 2px; overflow: hidden; }
+.remote .xfer-bar > div { height: 100%; width: 0; background: var(--primary); transition: width 0.1s; }
+.remote .xfer.ok .xfer-bar > div { background: #3fb950; }
+.remote .xfer.err .xfer-status { color: var(--destructive); }
+.remote .xfer.err .xfer-bar { display: none; }
+.remote .offer-actions { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.remote .offer-actions .muted { color: var(--muted-foreground); font-size: 12px; }
+.remote .offer-actions .primary {
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 12px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.remote .dropzone {
+  position: fixed;
+  inset: 0;
+  z-index: 7;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 0.55);
+  border: 3px dashed var(--primary);
+  pointer-events: none;
+}

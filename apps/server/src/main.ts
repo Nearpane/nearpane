@@ -1,0 +1,11 @@
+// rdesk service: signaling for agents and browsers, the accounts/dashboard
+// API, and the web app. Settings come from the environment (config.ts).
+
+import { createApp } from './app.js';
+import { loadConfig } from './config.js';
+
+const cfg = loadConfig();
+const app = await createApp(cfg);
+await app.listen(cfg.port, cfg.host);
+console.log(`rdesk listening on http://${cfg.host}:${cfg.port}`);
+if (!cfg.turnUrls.length) console.log('note: no TURN_URLS set; connections that need a relay will fail');

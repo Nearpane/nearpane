@@ -1,0 +1,399 @@
+// End to end against the real Nest app and PostgreSQL: the signaling relay and
+// auth protocol (with a fake agent and browser written against the protocol
+// module the browser uses), accounts, enrollment and passes.
+
+import assert from 'node:assert/strict';
+import { createHash, createPublicKey, verify } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { INestApplication } from '@nestjs/common';
+import { afterAll, beforeAll, test } from 'vitest';
+import { WebSocket } from 'ws';
+import { b64urlEncode, importDeviceKey, mac, parseConnectLocation, randomNonce, verifyMac } from '@rdesk/protocol';
+import { createApp } from '../src/app.js';
+import { type Config, loadConfig } from '../src/config.js';
+import { PrismaService } from '../src/prisma.service.js';
+import { PassService } from '../src/signaling/passes.js';
+import { DeviceRegistry } from '../src/signaling/registry.js';
+import { iceServersFor } from '../src/signaling/signaling.service.js';
+import { TEST_DB } from './setup-db.js';
+
+const DEVICE = 'testdevice0001';
+const KEY = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
+const SECRET = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
+
+const cfg: Config = {
+  ...loadConfig({}),
+  databaseUrl: TEST_DB,
+  webRoot: '/nonexistent',
+  stunUrls: ['stun:stun.example.org:3478'],
+  turnUrls: ['turn:turn.example.org:3478'],
+  turnSecret: 'shh',
+  turnTtl: 600,
+};
+
+let app: INestApplication;
+let base: string;
+let http: string;
+let db: PrismaService;
+let serverKey: string;
+
+beforeAll(async () => {
+  app = await createApp(cfg, { logger: ['error'] });
+  await app.listen(0, '127.0.0.1');
+  const { port } = app.getHttpServer().address() as AddressInfo;
+  base = `ws://127.0.0.1:${port}`;
+  http = `http://127.0.0.1:${port}`;
+  db = app.get(PrismaService);
+  serverKey = app.get(PassService).publicKey;
+});
+
+afterAll(async () => {
+  await app.close();
+});
+
+/** Collects JSON messages and lets a test await the next one of a given type. */
+function connect(path: string, headers: Record<string, string> = {}) {
+  const ws = new WebSocket(base + path, { headers });
+  const queue: any[] = [];
+  const waiters: { type: string; resolve: (m: any) => void }[] = [];
+  ws.on('message', (d) => {
+    const msg = JSON.parse(d.toString());
+    const i = waiters.findIndex((w) => w.type === msg.type);
+    if (i >= 0) waiters.splice(i, 1)[0].resolve(msg);
+    else queue.push(msg);
+  });
+  const next = (type: string): Promise<any> => {
+    const i = queue.findIndex((m) => m.type === type);
+    if (i >= 0) return Promise.resolve(queue.splice(i, 1)[0]);
+    return new Promise((resolve, reject) => {
+      waiters.push({ type, resolve });
+      setTimeout(() => reject(new Error(`timeout waiting for ${type}`)), 3000);
+    });
+  };
+  const opened = new Promise<void>((r, j) => {
+    ws.once('open', () => r());
+    ws.once('error', j);
+  });
+  const closed = new Promise<number>((r) => ws.once('close', (code) => r(code)));
+  return { ws, next, opened, closed, send: (m: object) => ws.send(JSON.stringify(m)) };
+}
+
+/** An agent connection that registers with `secret`. */
+function connectAgent(id: string, secret = SECRET) {
+  const a = connect(`/ws/agent?id=${id}`);
+  a.opened.then(() => a.send({ type: 'register', secret }));
+  return a;
+}
+
+test('TURN credentials follow the coturn REST scheme', () => {
+  const s = iceServersFor('sid1', { stunUrls: [], turnUrls: ['turn:x'], turnSecret: 'k', turnTtl: 60 }, 1_000_000);
+  assert.equal(s[0].username, '1060:sid1');
+  assert.match(s[0].credential!, /^[A-Za-z0-9+/]+=*$/);
+});
+
+test('connect links parse, and reject malformed ones', () => {
+  assert.deepEqual(parseConnectLocation({ pathname: `/c/${DEVICE}`, hash: `#k=${KEY}` }), { deviceId: DEVICE, key: KEY });
+  assert.equal(parseConnectLocation({ pathname: '/c/short', hash: `#k=${KEY}` }), null);
+  assert.equal(parseConnectLocation({ pathname: `/c/${DEVICE}`, hash: '' }), null);
+});
+
+test('client gets an error when the agent is offline', async () => {
+  const c = connect(`/ws/client?id=nobodyhere123`);
+  const err = await c.next('error');
+  assert.equal(err.code, 'offline');
+  assert.equal(await c.closed, 4004);
+});
+
+test('bad ids are refused at upgrade', async () => {
+  const c = connect(`/ws/agent?id=../../etc`);
+  await assert.rejects(c.opened);
+});
+
+test('full handshake: mutual auth, MACed offer/answer, ICE relay', async () => {
+  const key = await importDeviceKey(KEY);
+  const agent = connectAgent(DEVICE);
+  await agent.next('registered');
+
+  const client = connect(`/ws/client?id=${DEVICE}`);
+  const cfgMsg = await client.next('config');
+  const joined = await agent.next('client-joined');
+  assert.equal(joined.sid, cfgMsg.sid);
+  assert.equal(cfgMsg.iceServers.length, 2, 'stun + turn');
+  const sid = cfgMsg.sid;
+
+  const cnonce = randomNonce();
+  client.send({ type: 'hello', cnonce });
+  const hello = await agent.next('hello');
+  assert.equal(hello.sid, sid, 'relay stamps the sid');
+
+  const nonce = randomNonce();
+  agent.send({ type: 'challenge', sid, nonce, proof: await mac(key, 'agent', sid, hello.cnonce) });
+  const ch = await client.next('challenge');
+  assert.equal(ch.sid, undefined, 'sid stripped before reaching client');
+  assert.ok(await verifyMac(key, 'agent', sid, cnonce, ch.proof));
+
+  client.send({ type: 'auth', mac: await mac(key, 'client', sid, ch.nonce) });
+  const auth = await agent.next('auth');
+  assert.ok(await verifyMac(key, 'client', sid, nonce, auth.mac));
+
+  const sdp = 'v=0\r\na=fingerprint:sha-256 AA:BB\r\n';
+  agent.send({ type: 'offer', sid, sdp, mac: await mac(key, 'offer', sid, sdp) });
+  const offer = await client.next('offer');
+  assert.ok(await verifyMac(key, 'offer', sid, offer.sdp, offer.mac));
+  assert.equal(await verifyMac(key, 'offer', sid, offer.sdp.replace('AA', 'CC'), offer.mac), false, 'tampered SDP fails');
+
+  client.send({ type: 'ice', candidate: 'candidate:1 1 udp 1 1.2.3.4 5 typ host', sdpMLineIndex: 0 });
+  const ice = await agent.next('ice');
+  assert.equal(ice.sdpMLineIndex, 0);
+
+  client.ws.close();
+  const left = await agent.next('client-left');
+  assert.equal(left.sid, sid);
+  agent.ws.close();
+});
+
+test('MACs match the vector the Rust agent is tested against', async () => {
+  const { readFileSync } = await import('node:fs');
+  const vector = readFileSync(new URL('../../../packages/protocol/test-vector.txt', import.meta.url), 'utf8').trim();
+  assert.equal(await mac(await importDeviceKey(b64urlEncode(new Uint8Array(32))), 'client', 'sid', 'nonce'), vector);
+});
+
+test('wrong key fails verification', async () => {
+  const good = await importDeviceKey(KEY);
+  const bad = await importDeviceKey(b64urlEncode(new Uint8Array(32)));
+  const m = await mac(bad, 'client', 'sid', 'nonce');
+  assert.equal(await verifyMac(good, 'client', 'sid', 'nonce', m), false);
+});
+
+test('client types not on the allowlist are dropped', async () => {
+  const agent = connectAgent(`${DEVICE}x`);
+  await agent.next('registered');
+  const client = connect(`/ws/client?id=${DEVICE}x`);
+  await client.next('config');
+  await agent.next('client-joined');
+  client.send({ type: 'client-joined', sid: 'spoof' });
+  client.send({ type: 'hello', cnonce: 'x' });
+  const first = await agent.next('hello');
+  assert.equal(first.cnonce, 'x');
+  client.ws.close();
+  agent.ws.close();
+});
+
+test('a device id belongs to the agent that registered it first', async () => {
+  const id = 'claimeddevice01';
+  const owner = connectAgent(id);
+  await owner.next('registered');
+
+  const thief = connectAgent(id, b64urlEncode(new Uint8Array(32)));
+  const err = await thief.next('error');
+  assert.equal(err.code, 'taken');
+  assert.equal(await thief.closed, 4003);
+
+  const client = connect(`/ws/client?id=${id}`);
+  await client.next('config');
+  await owner.next('client-joined');
+
+  const again = connectAgent(id);
+  await again.next('registered');
+  assert.equal(await owner.closed, 4000);
+  client.ws.close();
+  again.ws.close();
+});
+
+test('agents that do not register are dropped', async () => {
+  const a = connect(`/ws/agent?id=noregister0001`);
+  await a.opened;
+  a.send({ type: 'keepalive' });
+  assert.equal(await a.closed, 4003);
+  const weak = connectAgent('weaksecret0001', 'short');
+  assert.equal(await weak.closed, 4003);
+});
+
+test('claims live in the database; old state files are imported once', async () => {
+  const reg = app.get(DeviceRegistry);
+  assert.ok(await reg.claim('dbdevice0001', SECRET));
+  assert.ok(await reg.claim('dbdevice0001', SECRET));
+  assert.equal(await reg.claim('dbdevice0001', 'x'.repeat(43)), false);
+
+  const dir = mkdtempSync(join(tmpdir(), 'rdesk-'));
+  try {
+    const file = join(dir, 'devices.json');
+    const h = createHash('sha256').update(SECRET).digest('hex');
+    writeFileSync(file, JSON.stringify({ legacydevice01: { h, seen: Date.now() } }));
+    const other = await createApp({ ...cfg, stateFile: file }, { logger: ['error'] });
+    await other.init();
+    await other.close();
+    assert.ok(!existsSync(file) && existsSync(`${file}.imported`), 'file renamed after import');
+    assert.ok(await reg.claim('legacydevice01', SECRET));
+    assert.equal(await reg.claim('legacydevice01', 'y'.repeat(43)), false);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('unused claims expire, but never for desktops in a workspace', async () => {
+  const reg = app.get(DeviceRegistry);
+  assert.ok(await reg.claim('olddevice0001', SECRET));
+  assert.ok(await reg.claim('olddevice0002', SECRET));
+  const old = new Date(Date.now() - 181 * 86_400_000);
+  await db.device.updateMany({ where: { id: { in: ['olddevice0001', 'olddevice0002'] } }, data: { lastSeen: old } });
+  const w = await db.workspace.create({ data: { name: 'w' } });
+  await db.device.update({ where: { id: 'olddevice0002' }, data: { workspaceId: w.id } });
+  assert.ok(await reg.claim('olddevice0001', 'y'.repeat(43)), 'abandoned id is free again');
+  assert.equal(await reg.claim('olddevice0002', 'y'.repeat(43)), false, 'owned by a workspace');
+});
+
+// --- accounts, enrollment, passes -------------------------------------------
+
+async function api(method: string, path: string, body?: object | null, cookie?: string) {
+  const res = await fetch(http + path, {
+    method,
+    headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const setCookie = res.headers.get('set-cookie');
+  return { status: res.status, body: (await res.json().catch(() => null)) as any, cookie: setCookie?.split(';')[0] };
+}
+
+async function signup(email: string) {
+  const r = await api('POST', '/api/signup', { email, password: 'correct horse battery' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  return r.cookie!;
+}
+
+test('sign up, log in, log out', async () => {
+  const cookie = await signup('alice@example.com');
+  assert.match(cookie, /^rdesk_session=/);
+  assert.equal((await api('GET', '/api/me', null, cookie)).body.user.email, 'alice@example.com');
+  assert.equal((await api('POST', '/api/signup', { email: 'ALICE@example.com', password: 'another long one' })).status, 409);
+  assert.equal((await api('POST', '/api/signup', { email: 'bob@example.com', password: 'short' })).status, 400);
+  assert.equal((await api('POST', '/api/login', { email: 'alice@example.com', password: 'wrong password!' })).status, 401);
+  const again = await api('POST', '/api/login', { email: 'Alice@Example.com', password: 'correct horse battery' });
+  assert.equal(again.status, 200);
+  await api('POST', '/api/logout', {}, again.cookie);
+  assert.equal((await api('GET', '/api/me', null, again.cookie)).status, 401);
+  assert.equal((await api('GET', '/api/me', null, cookie)).status, 200, 'other sessions stay');
+});
+
+test('state-changing API calls must be same-origin JSON', async () => {
+  const cookie = await signup('csrf@example.com');
+  const form = await fetch(`${http}/api/enroll-tokens`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: 'a=1',
+  });
+  assert.equal(form.status, 415);
+  const cross = await fetch(`${http}/api/enroll-tokens`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json', origin: 'https://evil.example' },
+    body: '{}',
+  });
+  assert.equal(cross.status, 403);
+  assert.equal((await fetch(`${http}/api/me`)).status, 401);
+  const bad = await fetch(`${http}/api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{nope' });
+  assert.equal(bad.status, 400);
+  assert.deepEqual(Object.keys((await bad.json()) as object), ['error']);
+});
+
+/** Agent that reports `access` right behind its register message, like the real one. */
+async function onlineAgent(id: string, access: 'account' | 'link') {
+  const a = connect(`/ws/agent?id=${id}`);
+  await a.opened;
+  a.send({ type: 'register', secret: SECRET });
+  a.send({ type: 'status', info: { hostname: `host-${id}`, os: 'linux', access, screen: [1280, 800] } });
+  await a.next('registered');
+  return a;
+}
+
+test('a desktop joins an account with a one-time token and shows up with its status', async () => {
+  const cookie = await signup('owner@example.com');
+  const { token } = (await api('POST', '/api/enroll-tokens', {}, cookie)).body;
+  assert.match(token, /^rdt_/);
+
+  const agent = await onlineAgent('enrolldevice01', 'link');
+  agent.send({ type: 'enroll', token });
+  const enrolled = await agent.next('enrolled');
+  assert.equal(enrolled.workspace, 'owner@example.com');
+  assert.equal(enrolled.serverKey, serverKey);
+  await agent.next('settings');
+
+  const other = await onlineAgent('enrolldevice02', 'link');
+  other.send({ type: 'enroll', token });
+  assert.equal((await other.next('error')).code, 'enroll', 'tokens are single-use');
+
+  agent.send({ type: 'status', active: true });
+  await new Promise((r) => setTimeout(r, 100));
+  const { devices } = (await api('GET', '/api/devices', null, cookie)).body;
+  assert.equal(devices.length, 1);
+  assert.equal(devices[0].id, 'enrolldevice01');
+  assert.equal(devices[0].name, 'host-enrolldevice01');
+  assert.equal(devices[0].online, true);
+  assert.equal(devices[0].active, true);
+  assert.deepEqual(devices[0].info.screen, [1280, 800]);
+
+  const stranger = await signup('stranger@example.com');
+  assert.equal((await api('GET', '/api/devices', null, stranger)).body.devices.length, 0);
+  assert.equal((await api('PATCH', '/api/devices/enrolldevice01', { name: 'x' }, stranger)).status, 404);
+  assert.equal((await api('POST', '/api/enroll-tokens', { workspaceId: 'not-a-uuid' }, stranger)).status, 403);
+
+  const patched = await api('PATCH', '/api/devices/enrolldevice01', { name: 'Build box', settings: { fps: 45, bogus: 1, fileTransfer: 'yes' } }, cookie);
+  assert.equal(patched.body.device.name, 'Build box');
+  assert.deepEqual(patched.body.device.settings, { fps: 45 });
+  assert.deepEqual((await agent.next('settings')).settings, { fps: 45 });
+  const cleared = await api('PATCH', '/api/devices/enrolldevice01', { settings: { clipboard: false }, clear: ['fps', 'nope'] }, cookie);
+  assert.deepEqual(cleared.body.device.settings, { clipboard: false });
+  assert.deepEqual((await agent.next('settings')).settings, { clipboard: false });
+
+  assert.equal((await api('DELETE', '/api/devices/enrolldevice01', {}, cookie)).status, 200);
+  await agent.next('unenrolled');
+  assert.equal((await api('GET', '/api/devices', null, cookie)).body.devices.length, 0);
+  agent.ws.close();
+  other.ws.close();
+});
+
+test('members get a signed pass for desktops that accept them; others and link-only desktops do not', async () => {
+  const cookie = await signup('passes@example.com');
+  const { token } = (await api('POST', '/api/enroll-tokens', {}, cookie)).body;
+  const agent = await onlineAgent('passdevice001', 'account');
+  agent.send({ type: 'enroll', token });
+  await agent.next('enrolled');
+
+  const client = connect('/ws/client?id=passdevice001', { cookie });
+  const cfgMsg = await client.next('config');
+  assert.ok(cfgMsg.pass && cfgMsg.sessionKey, 'logged-in member gets a pass');
+  const [body, sig] = cfgMsg.pass.split('.');
+  const p = JSON.parse(Buffer.from(body, 'base64url').toString());
+  assert.equal(p.d, 'passdevice001');
+  assert.equal(p.s, cfgMsg.sid);
+  assert.equal(p.k, cfgMsg.sessionKey);
+  assert.equal(p.u, 'passes@example.com');
+  assert.ok(p.e > Date.now() / 1000);
+  const pub = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: serverKey }, format: 'jwk' });
+  assert.ok(verify(null, Buffer.from(`rdesk-pass-v1.${body}`), pub, Buffer.from(sig, 'base64url')), 'signature checks out with the pinned key');
+  client.ws.close();
+
+  const anon = connect('/ws/client?id=passdevice001');
+  assert.equal((await anon.next('config')).pass, undefined);
+  anon.ws.close();
+  const stranger = await signup('passstranger@example.com');
+  const s = connect('/ws/client?id=passdevice001', { cookie: stranger });
+  assert.equal((await s.next('config')).pass, undefined);
+  s.ws.close();
+
+  agent.send({ type: 'status', info: { access: 'link' } });
+  await new Promise((r) => setTimeout(r, 100));
+  const member = connect('/ws/client?id=passdevice001', { cookie });
+  assert.equal((await member.next('config')).pass, undefined, 'link-only: no pass even for members');
+  member.ws.close();
+  agent.ws.close();
+});
+
+test('the pass vector the Rust agent is tested against still verifies', async () => {
+  // Same format as agent/src/auth.rs::verify_pass expects.
+  const pass = app.get(PassService).issue({ deviceId: 'vectordevice01', sid: 'sid-1', email: 'v@example.com' }, 0);
+  const [body] = pass.pass.split('.');
+  assert.deepEqual(Object.keys(JSON.parse(Buffer.from(body, 'base64url').toString())), ['v', 'd', 's', 'k', 'e', 'u']);
+});

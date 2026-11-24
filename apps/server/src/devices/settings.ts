@@ -1,0 +1,25 @@
+// Desktop settings the dashboard may change, with their allowed values. The
+// agent applies them live (video ones from the next connection); anything
+// else in a request is ignored.
+
+export const SETTINGS: Record<string, (v: unknown) => boolean> = {
+  fps: (v) => Number.isInteger(v) && (v as number) >= 5 && (v as number) <= 60,
+  bitrateKbps: (v) => Number.isInteger(v) && (v as number) >= 300 && (v as number) <= 50_000,
+  fastFps: (v) => Number.isInteger(v) && (v as number) >= 5 && (v as number) <= 60,
+  fastBitrateKbps: (v) => Number.isInteger(v) && (v as number) >= 300 && (v as number) <= 100_000,
+  allowResize: (v) => typeof v === 'boolean',
+  clipboard: (v) => typeof v === 'boolean',
+  fileTransfer: (v) => typeof v === 'boolean',
+};
+
+export type Settings = Record<string, number | boolean>;
+
+export function cleanSettings(input: unknown): Settings {
+  const out: Settings = {};
+  if (!input || typeof input !== 'object') return out;
+  for (const [k, ok] of Object.entries(SETTINGS)) {
+    const v = (input as Record<string, unknown>)[k];
+    if (k in input && ok(v)) out[k] = v as number | boolean;
+  }
+  return out;
+}
