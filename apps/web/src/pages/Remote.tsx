@@ -1,10 +1,11 @@
-import { BarChart3, Ellipsis, Expand, GripVertical, Keyboard, Maximize, MousePointerClick, Power, Upload } from 'lucide-react';
+import { BarChart3, ChevronLeft, Ellipsis, Expand, GripVertical, Keyboard, Maximize, MousePointerClick, Power, Upload } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router';
 import { parseConnectLocation } from '@rdesk/protocol';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { api } from '@/lib/api';
 import { useMedia } from '@/lib/media';
 import { plainFiles } from '@/remote/files';
 import { RemoteController, type Status } from '@/remote/session';
@@ -63,6 +64,18 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
   const keysRef = useRef<HTMLTextAreaElement>(null);
   const [keys, setKeys] = useState(false);
   const [hint, setHint] = useState(true);
+  const [rtt, setRtt] = useState<number | null>(null);
+  const [name, setName] = useState<string | null>(null);
+
+  // The desktop's name for the phone header, when this account can see it
+  // (a connect link or share link may be opened without one).
+  useEffect(() => {
+    if (!touch || !validId || shareToken) return;
+    api<{ device: { name: string } }>('GET', `/api/devices/${deviceId}`).then(
+      ({ device }) => setName(device.name),
+      () => setName(null),
+    );
+  }, [touch, deviceId, validId, shareToken]);
 
   // Keep the key out of history and screenshots of the address bar.
   useEffect(() => {
@@ -79,6 +92,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
       onToolbar: setToolbar,
       statsVisible: () => statsOn.current,
       onStats: setStatsText,
+      onRtt: setRtt,
       onLoginNeeded: () => location.assign(`/login?next=${encodeURIComponent(`/c/${deviceId}`)}`),
       onKeyRejected: () => {
         try {
@@ -238,6 +252,24 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
 
       {touch && toolbar && (
         <>
+          <header className="touchhead">
+            <button
+              type="button"
+              aria-label="Leave session"
+              onClick={() => {
+                window.close(); // opened from the dashboard in its own window
+                location.assign(shareToken ? '/' : `/desktops/${deviceId}`);
+              }}
+            >
+              <ChevronLeft />
+            </button>
+            <span className="name">{name ?? 'Remote desktop'}</span>
+            {rtt !== null && (
+              <span className="rtt" title="Round trip to the remote machine">
+                ● <b>{rtt}</b> ms
+              </span>
+            )}
+          </header>
           {hint && <p className="touch-hint">Drag to move · tap to click · two fingers to scroll</p>}
           <textarea
             ref={keysRef}

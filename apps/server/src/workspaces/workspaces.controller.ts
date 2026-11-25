@@ -10,6 +10,7 @@
 //   GET    /api/workspaces/:id/activity?before=     activity log, newest first (members)
 //   GET    /api/invites/:token                      what the invite is for
 //   POST   /api/invites/:token/accept               join (must be the invited email)
+//   GET    /api/invites/:token/preview              what it is for, without logging in (sign-up page)
 
 import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import type { SessionUser } from '../auth/auth.service.js';
@@ -20,6 +21,17 @@ const token = (t: string) => {
   if (!/^rdi_[A-Za-z0-9_-]{20,64}$/.test(t)) throw new NotFoundException('This invite link is not valid');
   return t;
 };
+
+/** The one invite route that works before you have an account: the link itself is the secret. */
+@Controller('api')
+export class InvitePreviewController {
+  constructor(private readonly ws: WorkspacesService) {}
+
+  @Get('invites/:token/preview')
+  preview(@Param('token') t: string) {
+    return this.ws.previewInvite(token(t));
+  }
+}
 
 @Controller('api')
 @UseGuards(SessionGuard)

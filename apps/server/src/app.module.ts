@@ -18,7 +18,7 @@ import { PassService } from './signaling/passes.js';
 import { DeviceRegistry } from './signaling/registry.js';
 import { SignalingService } from './signaling/signaling.service.js';
 import { UpdatesService } from './updates/updates.service.js';
-import { WorkspacesController } from './workspaces/workspaces.controller.js';
+import { InvitePreviewController, WorkspacesController } from './workspaces/workspaces.controller.js';
 import { WorkspacesService } from './workspaces/workspaces.service.js';
 
 @Controller()
@@ -42,7 +42,7 @@ export class AppModule {
     return {
       module: AppModule,
       imports: web,
-      controllers: [HealthController, AuthController, AccountController, DevicesController, SharesController, WorkspacesController],
+      controllers: [HealthController, AuthController, AccountController, DevicesController, SharesController, InvitePreviewController, WorkspacesController],
       providers: [
         { provide: CONFIG, useValue: cfg },
         PrismaService,

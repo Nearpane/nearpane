@@ -25,6 +25,8 @@ export interface RemoteView {
   onToolbar(visible: boolean): void;
   statsVisible(): boolean;
   onStats(text: string): void;
+  /** Round trip to the remote machine in ms, about once a second while connected. */
+  onRtt?(ms: number | null): void;
   /** No key and no pass, and not logged in: send them to the login page. */
   onLoginNeeded(): void;
   /** The remembered key failed: stop using it. */
@@ -434,9 +436,15 @@ class Session {
   }
 
   private async updateStats() {
-    if (!this.ctl.view.statsVisible() || !this.pc) return;
-    const { video } = this.ctl.view;
+    if (!this.pc) return;
     const report = await this.pc.getStats();
+    let rttMs: number | null = null;
+    report.forEach((r) => {
+      if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded' && r.currentRoundTripTime != null) rttMs = Math.round(r.currentRoundTripTime * 1000);
+    });
+    this.ctl.view.onRtt?.(rttMs);
+    if (!this.ctl.view.statsVisible()) return;
+    const { video } = this.ctl.view;
     let rtt = '-';
     let fps: string | number = '-';
     let kbps: string | number = '-';

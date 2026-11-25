@@ -157,6 +157,12 @@ export class WorkspacesService {
     return inv;
   }
 
+  /** What an invite is for, to whoever holds the link (no account needed): the sign-up page shows it. */
+  async previewInvite(token: string) {
+    const inv = await this.findInvite(token);
+    return { workspace: inv.workspace.name, email: inv.email, role: inv.role, invitedBy: inv.creator?.email ?? null };
+  }
+
   async describeInvite(token: string, user: { email: string }) {
     const inv = await this.findInvite(token);
     return {

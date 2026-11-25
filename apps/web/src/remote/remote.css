@@ -131,7 +131,8 @@
 
 /* Phones and tablets: the screen sits above a control bar (Remote.tsx). */
 .remote { --touchbar: calc(64px + env(safe-area-inset-bottom)); }
-.remote.touch .screen { height: calc(100% - var(--touchbar)); }
+.remote { --touchhead: 52px; }
+.remote.touch .screen { top: var(--touchhead); height: calc(100% - var(--touchbar) - var(--touchhead)); }
 .remote.touch .stats { bottom: calc(var(--touchbar) + 8px); }
 
 .remote .touchbar {
@@ -194,3 +195,48 @@
   resize: none;
   font-size: 16px; /* below 16px, iOS zooms the page on focus */
 }
+
+.remote .touchhead {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--touchhead);
+  padding: 0 10px 0 4px;
+  background: #0b0b0c;
+  border-bottom: 2px solid #f3f3f1;
+  color: #f3f3f1;
+}
+.remote .touchhead button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.remote .touchhead button svg { width: 24px; height: 24px; }
+.remote .touchhead .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: italic 900 16px/1 var(--font-sans, sans-serif);
+}
+.remote .touchhead .rtt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  background: #ffd400;
+  color: #0b0b0c;
+  font: 600 11px var(--font-mono, ui-monospace, monospace);
+}
+.remote .touchhead .rtt b { font-size: 13px; }

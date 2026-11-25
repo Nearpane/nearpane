@@ -281,6 +281,7 @@ test('sign up, log in, log out', async () => {
   assert.equal((await api('GET', '/api/me', null, cookie)).body.user.email, 'alice@example.com');
   assert.equal((await api('POST', '/api/signup', { email: 'ALICE@example.com', password: 'another long one' })).status, 409);
   assert.equal((await api('POST', '/api/signup', { email: 'bob@example.com', password: 'short' })).status, 400);
+  assert.equal((await api('POST', '/api/signup', { email: 'carol@example.com', password: 'Carol@Example.com' })).status, 400, 'not the email');
   assert.equal((await api('POST', '/api/login', { email: 'alice@example.com', password: 'wrong password!' })).status, 401);
   const again = await api('POST', '/api/login', { email: 'Alice@Example.com', password: 'correct horse battery' });
   assert.equal(again.status, 200);
@@ -423,6 +424,11 @@ test('teams: invite links, roles, and who may do what', async () => {
   // Invite Bob as a member; only Bob's account can accept, and only once.
   const inv = (await api('POST', `/api/workspaces/${team.id}/invites`, { email: 'Bob@Example.com', role: 'member' }, owner)).body;
   assert.match(inv.token, /^rdi_/);
+  // Before logging in, the link alone shows what it is for (the sign-up page's banner).
+  const preview = await api('GET', `/api/invites/${inv.token}/preview`);
+  assert.equal(preview.status, 200);
+  assert.deepEqual(preview.body, { workspace: 'Ops', email: 'bob@example.com', role: 'member', invitedBy: 'teamowner@example.com' });
+  assert.equal((await api('GET', '/api/invites/rdi_doesnotexist0000000000000/preview')).status, 404);
   assert.equal((await api('GET', `/api/invites/${inv.token}`, null, eve)).body.forYou, false);
   assert.equal((await api('POST', `/api/invites/${inv.token}/accept`, {}, eve)).status, 403);
   assert.equal((await api('POST', `/api/invites/${inv.token}/accept`, {}, bob)).status, 200);

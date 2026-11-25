@@ -4,7 +4,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service.js';
 import { AgentHub } from '../signaling/agent-hub.js';
-import { EMAIL_RE, MIN_PASSWORD, sha256, type SessionUser } from './auth.service.js';
+import { checkNewPassword, EMAIL_RE, sha256, type SessionUser } from './auth.service.js';
 import { hashPassword, verifyPassword } from './passwords.js';
 
 const SESSION_ID_RE = /^[0-9a-f]{64}$/;
@@ -52,7 +52,8 @@ export class AccountService {
   async changePassword(userId: string, currentToken: string, body: { current?: unknown; password?: unknown }) {
     await this.checkPassword(userId, body.current);
     const password = typeof body.password === 'string' ? body.password : '';
-    if (password.length < MIN_PASSWORD) throw new BadRequestException(`Password must be at least ${MIN_PASSWORD} characters`);
+    const user = await this.db.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
+    checkNewPassword(password, user.email);
     await this.db.user.update({ where: { id: userId }, data: { passwordHash: await hashPassword(password) } });
     return this.signOutOthers(userId, currentToken);
   }

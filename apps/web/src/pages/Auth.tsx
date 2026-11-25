@@ -13,6 +13,13 @@ function safeNext(next: string | null) {
 
 const MIN_PASSWORD = 10;
 
+interface InvitePreview {
+  workspace: string;
+  email: string;
+  role: string;
+  invitedBy: string | null;
+}
+
 const COPY: Record<'login' | 'signup', { title: string; headline: ReactNode; lede: string; submit: string; busy: string; switchText: string; switchLink: string; path: string }> = {
   login: {
     title: 'Log in',
@@ -63,6 +70,21 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
   const next = params.get('next');
   const keep = next ? `?next=${encodeURIComponent(next)}` : '';
   const other = `${mode === 'login' ? '/signup' : '/login'}${keep}`;
+  // Sent here from an invite link: say what it is for, and sign up with the invited address.
+  const inviteToken = next?.match(/^\/invite\/(rdi_[A-Za-z0-9_-]{20,64})$/)?.[1] ?? null;
+  const [invite, setInvite] = useState<InvitePreview | null>(null);
+
+  useEffect(() => {
+    if (!inviteToken) return;
+    api<InvitePreview>('GET', `/api/invites/${inviteToken}/preview`).then(
+      (p) => {
+        setInvite(p);
+        setEmail((e) => e || p.email);
+      },
+      () => setInvite(null),
+    );
+  }, [inviteToken]);
+  const lockEmail = mode === 'signup' && !!invite;
 
   useEffect(() => {
     document.title = `${c.title} · rdesk`;
@@ -74,6 +96,10 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
     e.preventDefault();
     if (mode === 'signup' && password.length < MIN_PASSWORD) {
       setError(`Use at least ${MIN_PASSWORD} characters for the password.`);
+      return;
+    }
+    if (mode === 'signup' && notEmail === false) {
+      setError('Don’t use your email address as the password.');
       return;
     }
     setBusy(true);
@@ -94,6 +120,21 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
   const seg = (on: boolean) =>
     `grid h-11 place-items-center font-black uppercase italic tracking-wide ${on ? 'bg-ink text-canvas' : 'text-ink-muted hover:text-ink'}`;
   const longEnough = password.length >= MIN_PASSWORD;
+  // null until there is something to compare.
+  const notEmail = password && email ? password.trim().toLowerCase() !== email.trim().toLowerCase() : null;
+  const rule = (ok: boolean | null, text: string) => (
+    <span className={`flex items-center gap-2 text-[13px] ${ok ? 'text-ink' : 'text-ink-muted'}`}>
+      <span
+        className={`grid size-4 shrink-0 place-items-center text-[11px] leading-none font-extrabold ${
+          ok ? 'bg-online text-[#0b0b0c]' : ok === false && password ? 'bg-danger text-on-danger' : 'border-2 border-line-strong'
+        }`}
+        aria-hidden
+      >
+        {ok ? '✓' : ok === false && password ? '×' : ''}
+      </span>
+      {text}
+    </span>
+  );
 
   return (
     <div className="flex min-h-svh flex-col bg-background px-5 pt-4 pb-5 sm:px-10 sm:py-6">
@@ -118,6 +159,15 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
             </Link>
           </nav>
 
+          {invite && (
+            <p role="note" className="bg-tally px-3 py-2.5 text-sm leading-5 text-on-tally">
+              <b>
+                {invite.invitedBy ? `${invite.invitedBy} invited you` : 'You are invited'} to {invite.workspace}
+              </b>{' '}
+              as {invite.role}. {mode === 'signup' ? 'Sign up' : 'Log in'} with <b>{invite.email}</b> to join.
+            </p>
+          )}
+
           <div className="grid gap-2.5">
             <h1 className="display text-[52px] sm:text-7xl">{c.headline}</h1>
             <p className="text-ink-muted">{c.lede}</p>
@@ -128,7 +178,17 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
               <Label htmlFor="email" className="kicker text-ink-muted">
                 Email
               </Label>
-              <Input id="email" type="email" autoComplete="email" required autoFocus className={field} value={email} onChange={(e) => setEmail(e.target.value)} />
+              <Input
+                id="email"
+                type="email"
+                autoComplete="email"
+                required
+                autoFocus={!lockEmail}
+                readOnly={lockEmail}
+                className={`${field} ${lockEmail ? 'border-line-strong text-ink-muted' : ''}`}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
             </div>
             <div className="grid gap-2">
               <div className="flex items-baseline justify-between gap-3">
@@ -165,14 +225,9 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
                 </button>
               </div>
               {mode === 'signup' && (
-                <p id="password-rule" className={`flex items-center gap-2 pt-1 text-[13px] ${longEnough ? 'text-ink' : 'text-ink-muted'}`}>
-                  <span
-                    className={`grid size-4 shrink-0 place-items-center text-[11px] leading-none font-extrabold ${longEnough ? 'bg-online text-[#0b0b0c]' : 'border-2 border-line-strong'}`}
-                    aria-hidden
-                  >
-                    {longEnough && '✓'}
-                  </span>
-                  At least {MIN_PASSWORD} characters
+                <p id="password-rule" className="grid gap-1.5 pt-1">
+                  {rule(longEnough || null, `At least ${MIN_PASSWORD} characters`)}
+                  {rule(notEmail, 'Not your email address')}
                 </p>
               )}
               {help && (

@@ -20,6 +20,12 @@ export const SESSION_COOKIE = 'rdesk_session';
 export const SESSION_DAYS = 30;
 export const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
 export const MIN_PASSWORD = 10;
+
+/** The rules a new password must pass (sign-up and password change). */
+export function checkNewPassword(password: string, email: string) {
+  if (password.length < MIN_PASSWORD) throw new BadRequestException(`Password must be at least ${MIN_PASSWORD} characters`);
+  if (password.trim().toLowerCase() === email.trim().toLowerCase()) throw new BadRequestException('Don’t use your email address as the password');
+}
 /** How stale a session's last-used time may get before a request refreshes it. */
 const TOUCH_MS = 5 * 60_000;
 const LOGIN_WINDOW_MS = 15 * 60_000;
@@ -45,7 +51,7 @@ export class AuthService {
     if (this.cfg.signup !== 'open') throw new ForbiddenException('Sign-up is closed on this server');
     const email = emailIn.trim().toLowerCase();
     if (!EMAIL_RE.test(email)) throw new BadRequestException('Enter a valid email address');
-    if (password.length < MIN_PASSWORD) throw new BadRequestException(`Password must be at least ${MIN_PASSWORD} characters`);
+    checkNewPassword(password, email);
     const passwordHash = await hashPassword(password);
     try {
       return await this.db.$transaction(async (tx) => {
