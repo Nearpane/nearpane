@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { Logo } from '@/components/Logo';
 import { Button } from '@/components/ui/button';
@@ -11,18 +11,30 @@ function safeNext(next: string | null) {
   return next && /^\/(c\/[A-Za-z0-9_-]{8,64}|desktops\/[A-Za-z0-9_-]{8,64}|invite\/rdi_[A-Za-z0-9_-]{20,64}|account|activity\/[A-Za-z0-9_-]{8,64}|teams\/[A-Za-z0-9_-]{8,64})$/.test(next) ? next : '/';
 }
 
-const COPY = {
+const MIN_PASSWORD = 10;
+
+const COPY: Record<'login' | 'signup', { title: string; headline: ReactNode; lede: string; submit: string; busy: string; switchText: string; switchLink: string; path: string }> = {
   login: {
     title: 'Log in',
-    lede: 'Welcome back. Your desktops are where you left them.',
+    headline: (
+      <>
+        Welcome <span className="mark">back.</span>
+      </>
+    ),
+    lede: 'Your desktops are where you left them.',
     submit: 'Log in',
     busy: 'Logging in…',
-    switchText: 'No account yet?',
-    switchLink: 'Create one',
+    switchText: 'New here?',
+    switchLink: 'Create a free account',
     path: '/api/login',
   },
   signup: {
     title: 'Sign up',
+    headline: (
+      <>
+        Get on <span className="mark">track.</span>
+      </>
+    ),
     lede: 'Free during the beta. Add your first desktop in a minute.',
     submit: 'Create account',
     busy: 'Creating your account…',
@@ -32,33 +44,36 @@ const COPY = {
   },
 };
 
-const LAPS: [string, string, string][] = [
-  ['Pointer', '0', 'ms'],
-  ['Frame rate', '60', 'fps'],
-  ['Open ports', '0', ''],
-];
+const field = 'h-12 border-2 border-ink/80 text-base';
 
-/** The login and sign-up pages: the form on one side, the race board on the other. */
+/**
+ * The login and sign-up pages: one centred form. On a phone the main button
+ * sits at the bottom of the screen, where a thumb reaches it.
+ */
 export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
   const c = COPY[mode];
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [show, setShow] = useState(false);
+  const [help, setHelp] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const next = params.get('next');
-  const other = `${mode === 'login' ? '/signup' : '/login'}${next ? `?next=${encodeURIComponent(next)}` : ''}`;
+  const keep = next ? `?next=${encodeURIComponent(next)}` : '';
+  const other = `${mode === 'login' ? '/signup' : '/login'}${keep}`;
 
   useEffect(() => {
     document.title = `${c.title} · rdesk`;
     setError('');
+    setHelp(false);
   }, [c.title]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (mode === 'signup' && password.length < 10) {
-      setError('Use at least 10 characters for the password.');
+    if (mode === 'signup' && password.length < MIN_PASSWORD) {
+      setError(`Use at least ${MIN_PASSWORD} characters for the password.`);
       return;
     }
     setBusy(true);
@@ -76,44 +91,93 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
     }
   }
 
+  const seg = (on: boolean) =>
+    `grid h-11 place-items-center font-black uppercase italic tracking-wide ${on ? 'bg-ink text-canvas' : 'text-ink-muted hover:text-ink'}`;
+  const longEnough = password.length >= MIN_PASSWORD;
+
   return (
-    <div className="grid min-h-svh bg-background lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
-      <main className="flex flex-col px-5 py-6 sm:px-10">
+    <div className="flex min-h-svh flex-col bg-background px-5 pt-4 pb-5 sm:px-10 sm:py-6">
+      <header className="flex items-center gap-4">
         <Link to="/" className="w-fit" aria-label="rdesk home">
           <Logo />
         </Link>
-        <div className="mx-auto grid w-full max-w-sm flex-1 content-center gap-8 py-12">
-          <div className="grid gap-3">
-            <span className="kicker text-ink-muted">{mode === 'login' ? 'Welcome back' : 'Free during beta'}</span>
-            <h1 className="display text-6xl">{c.title}</h1>
+        <span className="flex-1" />
+        <Link to="/welcome" className="kicker text-ink-muted hover:text-ink">
+          ← Back to site
+        </Link>
+      </header>
+
+      <form onSubmit={submit} noValidate className="mx-auto flex w-full max-w-[420px] flex-1 flex-col sm:justify-center sm:py-12">
+        <div className="grid flex-1 content-center gap-6 py-8 sm:flex-none sm:gap-7 sm:py-0">
+          <nav aria-label="Account" className="grid grid-cols-2 border-2 border-ink">
+            <Link to={`/login${keep}`} className={seg(mode === 'login')} aria-current={mode === 'login' ? 'page' : undefined}>
+              Log in
+            </Link>
+            <Link to={`/signup${keep}`} className={seg(mode === 'signup')} aria-current={mode === 'signup' ? 'page' : undefined}>
+              Sign up
+            </Link>
+          </nav>
+
+          <div className="grid gap-2.5">
+            <h1 className="display text-[52px] sm:text-7xl">{c.headline}</h1>
             <p className="text-ink-muted">{c.lede}</p>
           </div>
-          <form onSubmit={submit} className="grid gap-5" noValidate>
+
+          <div className="grid gap-4 sm:gap-[18px]">
             <div className="grid gap-2">
               <Label htmlFor="email" className="kicker text-ink-muted">
                 Email
               </Label>
-              <Input id="email" type="email" autoComplete="email" required autoFocus className="h-11 border-2 border-ink/80" value={email} onChange={(e) => setEmail(e.target.value)} />
+              <Input id="email" type="email" autoComplete="email" required autoFocus className={field} value={email} onChange={(e) => setEmail(e.target.value)} />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="password" className="kicker text-ink-muted">
-                Password
-              </Label>
-              <Input
-                id="password"
-                type="password"
-                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                required
-                minLength={mode === 'signup' ? 10 : undefined}
-                className="h-11 border-2 border-ink/80"
-                aria-invalid={!!error || undefined}
-                aria-describedby={mode === 'signup' ? 'password-hint' : undefined}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
+              <div className="flex items-baseline justify-between gap-3">
+                <Label htmlFor="password" className="kicker text-ink-muted">
+                  Password
+                </Label>
+                {mode === 'login' && (
+                  <button type="button" className="text-[13px] text-ink-muted underline-offset-4 hover:text-ink hover:underline" aria-expanded={help} onClick={() => setHelp((h) => !h)}>
+                    Can’t log in?
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <Input
+                  id="password"
+                  type={show ? 'text' : 'password'}
+                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                  required
+                  minLength={mode === 'signup' ? MIN_PASSWORD : undefined}
+                  className={`${field} pr-20`}
+                  aria-invalid={!!error || undefined}
+                  aria-describedby={mode === 'signup' ? 'password-rule' : help ? 'login-help' : undefined}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="absolute top-1.5 right-1.5 h-9 px-2.5 font-mono text-[11px] font-semibold tracking-widest text-ink-muted uppercase hover:text-ink"
+                  aria-label={show ? 'Hide password' : 'Show password'}
+                  aria-pressed={show}
+                  onClick={() => setShow((s) => !s)}
+                >
+                  {show ? 'Hide' : 'Show'}
+                </button>
+              </div>
               {mode === 'signup' && (
-                <p id="password-hint" className="text-xs text-ink-muted">
-                  At least 10 characters.
+                <p id="password-rule" className={`flex items-center gap-2 pt-1 text-[13px] ${longEnough ? 'text-ink' : 'text-ink-muted'}`}>
+                  <span
+                    className={`grid size-4 shrink-0 place-items-center text-[11px] leading-none font-extrabold ${longEnough ? 'bg-online text-[#0b0b0c]' : 'border-2 border-line-strong'}`}
+                    aria-hidden
+                  >
+                    {longEnough && '✓'}
+                  </span>
+                  At least {MIN_PASSWORD} characters
+                </p>
+              )}
+              {help && (
+                <p id="login-help" className="border-l-4 border-tally pl-3 text-sm text-ink-muted">
+                  Passwords can’t be reset by email yet. Ask the person who runs this rdesk service to reset yours.
                 </p>
               )}
             </div>
@@ -122,57 +186,29 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
                 {error}
               </p>
             )}
-            <Button type="submit" variant="live" className="h-12 text-base" disabled={busy}>
-              {busy ? c.busy : c.submit}
-            </Button>
-          </form>
-          <p className="text-sm text-ink-muted">
+          </div>
+        </div>
+
+        <div className="grid gap-3.5 sm:mt-7">
+          <Button type="submit" variant="live" className="h-14 w-full text-[17px] sm:h-[52px]" disabled={busy}>
+            {busy ? c.busy : `${c.submit} →`}
+          </Button>
+          <p className="text-center text-sm text-ink-muted sm:text-left">
             {c.switchText}{' '}
-            <Link to={other} className="font-bold text-ink underline decoration-tally decoration-4 underline-offset-4">
+            <Link to={other} className="font-extrabold text-ink underline decoration-tally decoration-4 underline-offset-4">
               {c.switchLink}
             </Link>
+            <span className="hidden sm:inline">{mode === 'login' && ' · free during the beta.'}</span>
           </p>
         </div>
-        <p className="text-xs text-ink-muted">
-          <Link to="/help" className="hover:text-ink">
-            Help center
-          </Link>
-          {mode === 'login' && <> · Forgot your password? Ask the person who runs this rdesk service to reset it.</>}
-        </p>
-      </main>
+      </form>
 
-      <aside className="relative hidden flex-col justify-between overflow-hidden bg-[#111113] text-[#f4f4f4] lg:flex" aria-hidden>
-        <div className="grid gap-6 p-12 pt-24">
-          <span className="kicker text-tally">Open source · Free during beta</span>
-          <p className="display text-[clamp(3.5rem,6vw,6.5rem)]">
-            Remote that feels <span className="mark">local.</span>
-          </p>
-          <div className="mt-6 border-t-[3px] border-[#f4f4f4]">
-            {LAPS.map(([label, v, unit], i) => (
-              <div key={label} className="flex items-baseline justify-between border-b border-[#2a2a2e] py-4">
-                <span className="flex items-baseline gap-4">
-                  <span className="font-mono text-sm text-[#a0a0a6]">S{i + 1}</span>
-                  <span className="text-lg font-extrabold">{label}</span>
-                </span>
-                <span className={`display text-4xl ${i === 0 ? 'bg-tally px-2.5 text-on-tally' : ''}`}>
-                  {v}
-                  {unit && <small className="ml-1 font-mono text-sm font-semibold not-italic">{unit}</small>}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-        <div className="overflow-hidden border-y-[3px] border-on-tally bg-tally text-on-tally">
-          <div className="flex w-max animate-[auth-run_28s_linear_infinite] motion-reduce:animate-none">
-            {Array.from({ length: 4 }, () => ['0 ms pointer', '60 fps', 'Direct P2P', 'UDP', 'End-to-end encrypted', 'No open ports']).flat().map((w, i) => (
-              <span key={i} className="display py-3 text-2xl whitespace-nowrap after:px-5 after:opacity-50 after:content-['///']">
-                {w}
-              </span>
-            ))}
-          </div>
-        </div>
-        <style>{'@keyframes auth-run { to { transform: translateX(-50%); } }'}</style>
-      </aside>
+      <footer className="hidden flex-wrap gap-4 text-xs text-ink-muted sm:flex">
+        <Link to="/help" className="hover:text-ink">
+          Help center
+        </Link>
+        <span>Open source · AGPLv3</span>
+      </footer>
     </div>
   );
 }

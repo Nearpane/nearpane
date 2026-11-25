@@ -22,14 +22,16 @@ export default function Dashboard() {
   );
 }
 
-function Readout({ label, dot, accent, children }: { label: string; dot?: string; accent?: boolean; children: ReactNode }) {
+function Readout({ label, dot, accent, wide, children }: { label: string; dot?: string; accent?: boolean; wide?: boolean; children: ReactNode }) {
   return (
-    <div className={`grid min-w-0 flex-[1_1_150px] gap-2 px-5 py-4 ${accent ? 'bg-tally text-on-tally' : 'bg-surface'}`}>
-      <span className={`flex items-center gap-2 kicker ${accent ? 'text-on-tally' : 'text-ink-muted'}`}>
+    <div
+      className={`grid min-w-0 flex-[1_1_96px] gap-1 px-3 py-2.5 sm:flex-[1_1_150px] sm:gap-2 sm:px-5 sm:py-4 ${wide ? 'max-sm:hidden' : ''} ${accent ? 'bg-tally text-on-tally' : 'bg-surface'}`}
+    >
+      <span className={`flex items-center gap-2 kicker max-sm:text-[10px] ${accent ? 'text-on-tally' : 'text-ink-muted'}`}>
         {dot && <span className={`size-2 rounded-full ${dot}`} aria-hidden />}
         {label}
       </span>
-      <span className="display text-5xl leading-none tabular-nums">{children}</span>
+      <span className="display text-[34px] leading-none tabular-nums sm:text-5xl">{children}</span>
     </div>
   );
 }
@@ -100,16 +102,16 @@ function Desktops() {
   const updates = list.filter((d) => d.update?.available).length;
 
   return (
-    <main className="mx-auto grid max-w-[1440px] gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+    <main className="mx-auto grid max-w-[1440px] gap-3.5 px-4 pt-4 pb-0 sm:gap-6 sm:px-6 sm:py-6 lg:px-8 lg:py-8">
       <div className="flex flex-wrap items-end gap-4">
         <div className="grid min-w-0 flex-1 gap-1">
           <span className="kicker text-ink-muted uppercase">
             {wsLabel(current)} · {list.length} desktop{list.length === 1 ? '' : 's'}
           </span>
-          <h1 className="display text-5xl sm:text-6xl">Desktops</h1>
+          <h1 className="display text-[44px] sm:text-6xl">Desktops</h1>
         </div>
         {manage && (
-          <Button size="lg" variant="live" className="h-11 text-base" onClick={openAdd}>
+          <Button size="lg" variant="live" className="h-11 text-base max-sm:hidden" onClick={openAdd}>
             <Plus /> Add desktop
           </Button>
         )}
@@ -125,16 +127,16 @@ function Desktops() {
         <section aria-label="Status" className="flex flex-wrap gap-px overflow-hidden border-2 border-ink bg-ink">
           <Readout label="Online" dot="bg-online">
             {count('online') + count('in-use')}
-            <span className="text-base tracking-normal text-ink-muted"> / {list.length}</span>
+            <span className="text-sm tracking-normal text-ink-muted sm:text-base"> / {list.length}</span>
           </Readout>
-          <Readout label="In use now" dot={live.length > 0 ? 'bg-on-tally' : 'bg-tally'} accent={live.length > 0}>
+          <Readout label="In use" dot={live.length > 0 ? 'bg-on-tally' : 'bg-tally'} accent={live.length > 0}>
             {count('in-use')}
           </Readout>
           <Readout label="Offline" dot="bg-line-strong">
             <span className="text-ink-muted">{count('offline')}</span>
           </Readout>
-          <Readout label="Viewers now">{live.length}</Readout>
-          <Readout label="Updates">{updates ? updates : <span className="text-ink-muted">0</span>}</Readout>
+          <Readout wide label="Viewers now">{live.length}</Readout>
+          <Readout wide label="Updates">{updates ? updates : <span className="text-ink-muted">0</span>}</Readout>
         </section>
       )}
 
@@ -218,6 +220,15 @@ function Desktops() {
           </section>
         </aside>
       </div>
+
+      {manage && (
+        <div className="sticky bottom-0 z-10 -mx-4 border-t-2 border-line bg-canvas px-4 pt-3 pb-[max(16px,env(safe-area-inset-bottom))] sm:hidden">
+          <Button variant="live" className="h-[52px] w-full text-base" onClick={openAdd}>
+            <Plus /> Add desktop
+          </Button>
+        </div>
+      )}
+      {!manage && <div className="h-4 sm:hidden" />}
 
       <AddDesktopDialog open={adding} onOpenChange={setAdding} joined={joined} workspaceId={current.id} />
       <SettingsDialog

@@ -128,3 +128,69 @@
   border: 3px dashed var(--primary);
   pointer-events: none;
 }
+
+/* Phones and tablets: the screen sits above a control bar (Remote.tsx). */
+.remote { --touchbar: calc(64px + env(safe-area-inset-bottom)); }
+.remote.touch .screen { height: calc(100% - var(--touchbar)); }
+.remote.touch .stats { bottom: calc(var(--touchbar) + 8px); }
+
+.remote .touchbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 2px;
+  height: var(--touchbar);
+  padding: 4px 6px env(safe-area-inset-bottom);
+  background: #0b0b0c;
+  border-top: 2px solid #f3f3f1;
+}
+.remote .touchbar button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: #f3f3f1;
+  font: 600 10px/1 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+.remote .touchbar button svg { width: 22px; height: 22px; }
+.remote .touchbar button.on,
+.remote .touchbar button:active { background: #ffd400; color: #0b0b0c; }
+
+.remote .touch-hint {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: calc(var(--touchbar) + 16px);
+  z-index: 5;
+  margin: 0;
+  text-align: center;
+  font: 600 11px/1.4 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #a0a0a6;
+  pointer-events: none;
+}
+
+/* Off screen but focusable, so focusing it opens the phone's keyboard. */
+.remote .softkeys {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  border: 0;
+  padding: 0;
+  resize: none;
+  font-size: 16px; /* below 16px, iOS zooms the page on focus */
+}

@@ -53,6 +53,7 @@ export default function DesktopPage() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState(false);
+  const [tab, setTab] = useState('overview');
 
   const refresh = useCallback(async () => {
     try {
@@ -90,13 +91,13 @@ export default function DesktopPage() {
 
   return (
     <AppShell workspaceId={device.workspace.id}>
-      <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 lg:py-8">
+      <main className="mx-auto max-w-5xl px-4 pt-4 sm:px-6 sm:py-6 lg:py-8">
         <BackLink />
         <div className="mt-3 mb-5 flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
-              <span className={`size-2.5 shrink-0 rounded-full ${st.dot}`} aria-hidden />
-              <h1 className="display truncate text-5xl">{device.name}</h1>
+              <span className={`size-2.5 shrink-0 rounded-full max-sm:hidden ${st.dot}`} aria-hidden />
+              <h1 className="display max-w-full truncate text-[34px] sm:text-5xl">{device.name}</h1>
               {linkOnly && <Badge variant="outline">Link only</Badge>}
               {device.tags.map((t) => (
                 <Badge key={t} variant="secondary">
@@ -104,7 +105,7 @@ export default function DesktopPage() {
                 </Badge>
               ))}
             </div>
-            <p className="mt-1 pl-5 text-sm text-muted-foreground">
+            <p className="mt-1 text-sm text-muted-foreground sm:pl-5">
               {!device.online
                 ? `Offline · last seen ${ago(device.lastSeen)}`
                 : device.active && device.viewers[0]
@@ -114,7 +115,7 @@ export default function DesktopPage() {
               {device.workspace.name}
             </p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex gap-2 max-sm:hidden">
             <Button variant="outline" onClick={() => setEditing(true)}>
               <Settings2 /> {manage ? 'Settings' : 'Details'}
             </Button>
@@ -134,8 +135,8 @@ export default function DesktopPage() {
           </p>
         )}
 
-        <Tabs defaultValue="overview">
-          <TabsList>
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList className="max-sm:-mx-4 max-sm:w-[calc(100%+2rem)] max-sm:justify-start max-sm:overflow-x-auto max-sm:px-4 max-sm:[scrollbar-width:none]">
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="sessions">
               Sessions{device.viewers.length ? ` (${device.viewers.length})` : ''}
@@ -160,6 +161,28 @@ export default function DesktopPage() {
             </TabsContent>
           )}
         </Tabs>
+
+        {/* On a phone the two main actions sit at the bottom, in reach of a thumb. */}
+        <div className="sticky bottom-0 z-10 -mx-4 mt-6 grid grid-cols-[auto_1fr] gap-2.5 border-t-2 border-line bg-canvas px-4 pt-3 pb-[max(16px,env(safe-area-inset-bottom))] sm:hidden">
+          {manage ? (
+            <Button variant="outline" className="h-[52px] border-2 border-ink px-5" onClick={() => setTab('sharing')}>
+              <Link2 /> Share
+            </Button>
+          ) : (
+            <Button variant="outline" className="h-[52px] border-2 border-ink px-5" onClick={() => setEditing(true)}>
+              <Settings2 /> Details
+            </Button>
+          )}
+          <Button
+            variant="live"
+            className="h-[52px] text-base"
+            disabled={!device.online || linkOnly}
+            onClick={() => window.open(`/c/${device.id}`, `rdesk-${device.id}`)}
+          >
+            Connect →
+          </Button>
+        </div>
+        <div className="h-6 max-sm:hidden" />
       </main>
       <SettingsDialog
         device={editing ? device : null}

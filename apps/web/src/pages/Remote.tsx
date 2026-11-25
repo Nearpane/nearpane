@@ -1,11 +1,14 @@
-import { BarChart3, Expand, GripVertical, Keyboard, Maximize, Upload } from 'lucide-react';
+import { BarChart3, Ellipsis, Expand, GripVertical, Keyboard, Maximize, MousePointerClick, Power, Upload } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router';
 import { parseConnectLocation } from '@rdesk/protocol';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { useMedia } from '@/lib/media';
 import { plainFiles } from '@/remote/files';
 import { RemoteController, type Status } from '@/remote/session';
+import { attachSoftKeyboard } from '@/remote/softkeys';
 import { makeDraggable } from '@/remote/toolbar';
 import '@/remote/remote.css';
 
@@ -55,6 +58,11 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
   const [showStats, setShowStats] = useState(false);
   const [statsText, setStatsText] = useState('');
   const [dropping, setDropping] = useState(false);
+  // Phones and tablets: a control bar along the bottom instead of the floating toolbar.
+  const touch = useMedia('(pointer: coarse)');
+  const keysRef = useRef<HTMLTextAreaElement>(null);
+  const [keys, setKeys] = useState(false);
+  const [hint, setHint] = useState(true);
 
   // Keep the key out of history and screenshots of the address bar.
   useEffect(() => {
@@ -89,6 +97,18 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
   }, [deviceId, key, validId, secure, shareToken]);
 
   useEffect(() => makeDraggable(toolbarRef.current!, gripRef.current!), []);
+
+  useEffect(() => {
+    if (!touch || !keysRef.current) return;
+    return attachSoftKeyboard(keysRef.current, (msg) => ctlRef.current?.input(msg));
+  }, [touch]);
+
+  function toggleKeys() {
+    const f = keysRef.current;
+    if (!f) return;
+    if (keys) f.blur();
+    else f.focus();
+  }
 
   // Window resizes: refit the remote screen once the drag settles.
   useEffect(() => {
@@ -180,8 +200,16 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
       : status;
 
   return (
-    <div className="remote dark">
-      <video ref={videoRef} className="screen" autoPlay playsInline muted disablePictureInPicture />
+    <div className={`remote dark ${touch && toolbar ? 'touch' : ''}`}>
+      <video
+        ref={videoRef}
+        className="screen"
+        autoPlay
+        playsInline
+        muted
+        disablePictureInPicture
+        onTouchStart={() => setHint(false)}
+      />
       <img ref={cursorRef} className="rcursor" alt="" hidden />
 
       {shown && (
@@ -208,7 +236,61 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
         </div>
       )}
 
-      <div ref={toolbarRef} className="toolbar" hidden={!toolbar}>
+      {touch && toolbar && (
+        <>
+          {hint && <p className="touch-hint">Drag to move · tap to click · two fingers to scroll</p>}
+          <textarea
+            ref={keysRef}
+            className="softkeys"
+            aria-label="Type on the remote"
+            autoCapitalize="off"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            onFocus={() => setKeys(true)}
+            onBlur={() => setKeys(false)}
+          />
+          <nav className="touchbar" aria-label="Session controls">
+            <button type="button" className={keys ? 'on' : ''} aria-pressed={keys} onPointerDown={(e) => e.preventDefault()} onClick={toggleKeys}>
+              <Keyboard />
+              Keys
+            </button>
+            <button type="button" onClick={() => ctlRef.current?.rightClick()}>
+              <MousePointerClick />
+              Right
+            </button>
+            <button type="button" onClick={() => ctlRef.current?.sendSas()}>
+              <Power />
+              Ctrl+Alt+Del
+            </button>
+            <button type="button" onClick={fullscreen}>
+              <Maximize />
+              Full
+            </button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button type="button">
+                  <Ellipsis />
+                  More
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" side="top" className="dark w-56">
+                <DropdownMenuItem onSelect={() => ctlRef.current?.fit()}>
+                  <Expand /> Fit remote screen to this one
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => fileRef.current?.click()}>
+                  <Upload /> Upload files
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={toggleStats}>
+                  <BarChart3 /> {showStats ? 'Hide' : 'Show'} stats
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </nav>
+        </>
+      )}
+
+      <div ref={toolbarRef} className="toolbar" hidden={!toolbar || touch}>
         <span ref={gripRef} className="grip" title="Drag to move (double-click to reset)" aria-hidden>
           <GripVertical className="size-4" />
         </span>

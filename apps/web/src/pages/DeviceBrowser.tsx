@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { canManage, type Device, versionText } from '@/lib/api';
 import { ago, since, who } from '@/lib/format';
+import { usePhone } from '@/lib/media';
 
 type Filter = 'all' | 'online' | 'in-use' | 'offline';
 type View = 'list' | 'grid';
@@ -43,6 +44,8 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
   const [filter, setFilter] = useState<Filter>('all');
   const [tag, setTag] = useState<string | null>(null);
   const [view, setView] = useState<View>(savedView);
+  // Phones always get the compact tiles: a list row would crowd the same width.
+  const phone = usePhone();
 
   useEffect(() => {
     try {
@@ -78,13 +81,14 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
   ];
 
   const chip = (on: boolean) =>
-    `inline-flex h-8 items-center gap-1.5 border-2 px-3 text-sm font-bold transition-colors ${
+    `inline-flex h-[34px] shrink-0 items-center gap-1.5 border-2 px-3 text-sm font-bold whitespace-nowrap transition-colors sm:h-8 ${
       on ? 'border-ink bg-ink text-surface' : 'border-line text-ink-muted hover:border-line-strong hover:text-ink'
     }`;
 
   return (
     <div className="grid gap-4">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 max-sm:contents">
+        <div className="flex items-center gap-2 max-sm:-mx-4 max-sm:overflow-x-auto max-sm:px-4 max-sm:[scrollbar-width:none] sm:contents">
         {FILTERS.map((f) => (
           <button key={f.key} type="button" className={chip(filter === f.key)} aria-pressed={filter === f.key} onClick={() => setFilter(f.key)}>
             {f.dot && <span className={`size-2 rounded-full ${f.dot}`} aria-hidden />}
@@ -99,12 +103,13 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
             {tag === t && <X className="size-3.5" />}
           </button>
         ))}
+        </div>
         <span className="flex-1" />
         <div className="relative w-full sm:w-64">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input className="h-8 pl-8" aria-label="Search desktops" placeholder="Search name, host, address, tag…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Input className="h-10 pl-8 sm:h-8" aria-label="Search desktops" placeholder="Search name, host, address, tag…" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
-        <div className="flex overflow-hidden rounded-sm border border-line-strong" role="group" aria-label="View">
+        <div className="flex overflow-hidden rounded-sm border border-line-strong max-sm:hidden" role="group" aria-label="View">
           <Button size="sm" variant="ghost" className={`rounded-none ${view === 'grid' ? 'bg-ink text-surface hover:bg-ink hover:text-surface' : ''}`} aria-pressed={view === 'grid'} onClick={() => setView('grid')}>
             <LayoutGrid /> Multiview
           </Button>
@@ -116,8 +121,8 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
 
       {shown.length === 0 ? (
         <p className="py-10 text-center text-sm text-muted-foreground">No desktops match.</p>
-      ) : view === 'grid' ? (
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(270px,1fr))] gap-4">
+      ) : view === 'grid' || phone ? (
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(270px,1fr))] gap-3.5 sm:gap-4">
           {shown.map((d) => (
             <li key={d.id} className="min-w-0">
               <Tile d={d} onSettings={onSettings} />
@@ -203,9 +208,9 @@ function Screen({ d }: { d: Device }) {
   return (
     <span className={`relative grid size-full place-items-center text-center ${d.online ? 'bg-video' : 'bg-surface-sunken'}`}>
       <Brackets />
-      <span className="grid gap-0.5 px-6">
+      <span className="grid gap-0.5 px-6 max-sm:px-2">
         <span className="font-mono text-[13px] text-ink-muted">{d.online ? 'No preview' : 'No signal'}</span>
-        <span className="text-xs text-ink-muted">
+        <span className="text-xs text-ink-muted max-sm:hidden">
           {d.online ? (canManage(d.role) ? 'Turn on previews in Settings' : 'Previews are off') : st.text}
         </span>
       </span>
@@ -218,17 +223,17 @@ function Tile({ d, onSettings }: { d: Device; onSettings: (d: Device) => void })
   const v = d.viewers[0];
   return (
     <article
-      className={`overflow-hidden bg-surface transition-colors ${
-        d.active ? 'border-[3px] border-tally shadow-hot' : 'border-2 border-line hover:border-ink'
+      className={`overflow-hidden bg-surface transition-colors max-sm:grid max-sm:grid-cols-[132px_minmax(0,1fr)] ${
+        d.active ? 'border-[3px] border-tally shadow-hot max-sm:shadow-[5px_5px_0_var(--tally)]' : 'border-2 border-line hover:border-ink'
       }`}
     >
-      <Link to={`/desktops/${d.id}`} className="relative block aspect-[16/10] overflow-hidden" aria-label={`${d.name} details`}>
+      <Link to={`/desktops/${d.id}`} className="relative block aspect-[16/10] overflow-hidden max-sm:aspect-auto max-sm:min-h-[88px]" aria-label={`${d.name} details`}>
         <Screen d={d} />
         {d.active && v && (
           <span className="absolute top-2 left-2 inline-flex h-[22px] max-w-[calc(100%-1rem)] items-center gap-1.5 bg-tally px-2 font-mono text-[11px] font-semibold text-on-tally uppercase">
             <span className="size-1.5 shrink-0 rounded-full bg-on-tally" aria-hidden />
             <span className="truncate">
-              LIVE · {v.email ?? who(v)} · {since(v.since)}
+              LIVE<span className="max-sm:hidden"> · {v.email ?? who(v)} · {since(v.since)}</span>
             </span>
           </span>
         )}
@@ -238,31 +243,32 @@ function Tile({ d, onSettings }: { d: Device; onSettings: (d: Device) => void })
           </span>
         )}
       </Link>
-      <div className="grid gap-2 p-3.5">
+      <div className="grid gap-2 p-3.5 max-sm:content-between max-sm:gap-1 max-sm:px-2.5 max-sm:py-2">
         <div className="flex min-w-0 items-center gap-2">
-          <Link to={`/desktops/${d.id}`} className={`min-w-0 truncate text-lg font-extrabold italic hover:underline hover:decoration-tally hover:decoration-4 ${d.online ? '' : 'text-ink-muted'}`}>
+          <Link to={`/desktops/${d.id}`} className={`min-w-0 truncate text-lg max-sm:text-base font-extrabold italic hover:underline hover:decoration-tally hover:decoration-4 ${d.online ? '' : 'text-ink-muted'}`}>
             {d.name}
           </Link>
           {d.tags.slice(0, 2).map((t) => (
-            <Badge key={t} variant="outline" className="shrink-0 text-muted-foreground">
+            <Badge key={t} variant="outline" className="shrink-0 text-muted-foreground max-sm:hidden">
               {t}
             </Badge>
           ))}
           <span className="flex-1" />
-          <span className={`inline-flex shrink-0 items-center gap-1.5 text-[13px] font-medium ${WORD_COLOR[st.key]}`}>
+          <span className={`inline-flex shrink-0 items-center gap-1.5 text-[13px] font-medium max-sm:hidden ${WORD_COLOR[st.key]}`}>
             <span className={`size-2 rounded-full ${st.dot}`} aria-hidden />
             {st.word}
           </span>
         </div>
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink-muted">{machine(d) || st.text}</span>
+        <span className={`truncate font-mono text-[11px] sm:hidden ${WORD_COLOR[st.key]}`}>{st.text}</span>
+        <div className="flex min-w-0 items-center gap-2 max-sm:flex-row-reverse max-sm:justify-end">
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink-muted max-sm:hidden">{machine(d) || st.text}</span>
           <Button variant="ghost" size="icon-sm" aria-label={`${canManage(d.role) ? 'Settings' : 'Details'} for ${d.name}`} title={canManage(d.role) ? 'Settings' : 'Details'} onClick={() => onSettings(d)}>
             <Settings2 />
           </Button>
           <ConnectButton d={d} />
         </div>
         {(d.update?.available || d.info.update?.ready || d.info.access === 'link') && (
-          <div className="flex flex-wrap gap-1">
+          <div className="flex flex-wrap gap-1 max-sm:hidden">
             <Badges d={d} />
           </div>
         )}

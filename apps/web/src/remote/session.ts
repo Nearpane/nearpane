@@ -89,6 +89,17 @@ export class RemoteController {
     this.view.video.focus();
   }
 
+  /** Send one input message (keys, clicks) on the reliable channel. */
+  input(msg: object) {
+    this.session?.sendInput(msg);
+  }
+
+  /** A right click where the remote pointer is now. */
+  rightClick() {
+    this.session?.sendInput({ t: 'md', b: 2 });
+    this.session?.sendInput({ t: 'mu', b: 2 });
+  }
+
   /** The window was resized: refit once it settles. */
   windowResized() {
     this.resizedThisSession = false;
