@@ -5,12 +5,12 @@
 //!
 //! | Need            | Linux / X11 (`x11`) | Windows (`windows`)        | macOS (planned)               |
 //! |-----------------|---------------------|----------------------------|-------------------------------|
-//! | capture         | `ximagesrc`         | `d3d11screencapturesrc`    | ScreenCaptureKit -> `appsrc`  |
+//! | capture         | `ximagesrc`         | `d3d11screencapturesrc`    | `avfvideosrc` (ScreenCaptureKit later) |
 //! | input           | XTEST               | `SendInput`                | `CGEventPost`                 |
-//! | cursor shape    | XFixes              | `GetCursorInfo` (polled)   | `NSCursor`                    |
-//! | resize          | xrandr              | `ChangeDisplaySettingsEx` (driver's modes) | `CGDisplay` modes |
+//! | cursor shape    | XFixes              | `GetCursorInfo` (polled)   | drawn into the video (for now) |
+//! | resize          | xrandr              | `ChangeDisplaySettingsEx` (driver's modes) | not yet       |
 //! | clipboard watch | XFixes owner events | clipboard sequence number  | `NSPasteboard` change count   |
-//! | files on clipboard | own X selection owner | `CF_HDROP` (arboard)  | `NSPasteboard` (arboard)      |
+//! | files on clipboard | own X selection owner | `CF_HDROP` (arboard)  | not yet                       |
 //!
 //! Clipboard *contents* (text, images, file lists) go through arboard on every
 //! OS; backends only add what arboard lacks.
@@ -34,6 +34,13 @@ pub mod windows;
 mod windows_pure;
 #[cfg(target_os = "linux")]
 mod x11;
+#[cfg(target_os = "macos")]
+pub mod macos;
+// The macOS key map, built everywhere so its tests run on any OS.
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[path = "macos/keys.rs"]
+mod macos_keys;
 
 /// The desktop the agent shows and controls. One per agent process; shared by
 /// all sessions and threads.
@@ -86,7 +93,9 @@ pub trait Desktop: Send + Sync {
 pub const CAPTURE_ELEMENTS: &[&str] = &["ximagesrc"];
 #[cfg(windows)]
 pub const CAPTURE_ELEMENTS: &[&str] = &["d3d11screencapturesrc", "d3d11convert", "d3d11download"];
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+pub const CAPTURE_ELEMENTS: &[&str] = &["avfvideosrc"];
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub const CAPTURE_ELEMENTS: &[&str] = &[];
 
 /// A system program to run (xrandr, …). When the agent runs from the
@@ -167,9 +176,13 @@ pub fn open(display: Option<String>) -> Result<Arc<dyn Desktop>> {
     {
         Ok(Arc::new(windows::WindowsDesktop::open(display)?))
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Arc::new(macos::MacDesktop::open(display)?))
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     {
         let _ = display;
-        anyhow::bail!("{} isn't supported yet (Linux/X11 and Windows for now)", std::env::consts::OS)
+        anyhow::bail!("{} isn't supported yet (Linux/X11, Windows and macOS)", std::env::consts::OS)
     }
 }

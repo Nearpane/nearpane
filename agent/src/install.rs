@@ -7,6 +7,8 @@
 //! started through the single-file launcher, "this file" is the launcher's
 //! own (`RDESK_BUNDLE`), not the unpacked agent inside it.
 //! Windows: runs install.ps1 from the package folder next to the exe.
+//! macOS: copies itself to ~/Library/Application Support/rdesk/agent and
+//! registers a LaunchAgent (no sudo: the agent runs as the signed-in user).
 
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
@@ -137,7 +139,149 @@ fn run(uninstall: bool, o: Opts) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+const LABEL: &str = "com.rdesk.agent";
+
+#[cfg(target_os = "macos")]
+fn run(uninstall: bool, o: Opts) -> Result<()> {
+    use std::process::Command;
+    if std::env::var("USER").as_deref() == Ok("root") {
+        bail!("run it as the user whose screen is shared, without sudo");
+    }
+    if o.user.is_some() || o.desktop {
+        tracing::warn!("--user and --desktop are for Linux; macOS installs for the signed-in user");
+    }
+    let home = crate::platform::dirs::home()?;
+    let dir = home.join("Library/Application Support/rdesk/agent");
+    let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
+    let logs = home.join("Library/Logs/rdesk");
+    // SAFETY: getuid has no preconditions.
+    let domain = format!("gui/{}", unsafe { libc_getuid() });
+    // Stop a running copy (fine if there is none).
+    let _ = Command::new("launchctl").args(["bootout", &format!("{domain}/{LABEL}")]).output();
+
+    if uninstall {
+        let _ = std::fs::remove_file(&plist);
+        let _ = std::fs::remove_dir_all(&dir);
+        println!("Removed. The device id and key are kept in {} (delete it to forget them).", crate::config::Config::path_for("prod")?.display());
+        return Ok(());
+    }
+
+    // The agent, and the GStreamer it came with (a package's lib/), if any.
+    let exe = this_file()?;
+    let src = exe.parent().context("agent folder")?;
+    std::fs::create_dir_all(&dir)?;
+    let installed = dir.join("rdesk-agent");
+    if exe != installed {
+        std::fs::copy(&exe, &installed).context("copy the agent")?;
+        if src.join("lib").is_dir() {
+            let _ = std::fs::remove_dir_all(dir.join("lib"));
+            copy_dir(&src.join("lib"), &dir.join("lib"))?;
+        }
+    }
+    std::fs::create_dir_all(&logs)?;
+
+    // Device id, key and account, like the other installers.
+    let config = crate::config::Config::path_for("prod")?;
+    let agent = |args: &[&std::ffi::OsStr]| -> Result<()> {
+        let status = Command::new(&installed).args(["--profile", "prod"]).args(args).stdout(std::process::Stdio::null()).status()?;
+        if !status.success() {
+            bail!("rdesk-agent {:?} failed", args);
+        }
+        Ok(())
+    };
+    let ca = o.ca_file.as_ref().map(std::path::absolute).transpose()?;
+    if !config.exists() {
+        let mut args: Vec<std::ffi::OsString> = vec!["init".into()];
+        if let Some(s) = &o.signal {
+            args.extend(["--signal-url".into(), s.into()]);
+        }
+        if let Some(c) = &ca {
+            args.extend(["--ca-file".into(), c.into()]);
+        }
+        if let Some(t) = &o.token {
+            args.extend(["--token".into(), t.into()]);
+        }
+        agent(&args.iter().map(|a| a.as_os_str()).collect::<Vec<_>>())?;
+    } else {
+        if let Some(c) = &ca {
+            agent(&["trust-ca".as_ref(), c.as_os_str()])?;
+        }
+        if let Some(t) = &o.token {
+            agent(&["enroll".as_ref(), t.as_ref()])?;
+        }
+    }
+
+    // Start at login, restart if it stops; in the user's GUI session, so it
+    // can see the screen.
+    let xml = |s: &std::path::Path| s.display().to_string().replace('&', "&amp;").replace('<', "&lt;");
+    std::fs::create_dir_all(plist.parent().unwrap())?;
+    std::fs::write(
+        &plist,
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{exe}</string>
+    <string>--profile</string><string>prod</string>
+    <string>--log-file</string><string>{log}</string>
+    <string>run</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+</dict>
+</plist>
+"#,
+            exe = xml(&installed),
+            log = xml(&logs.join("agent.log")),
+        ),
+    )?;
+    let status = Command::new("launchctl").args(["bootstrap", &domain]).arg(&plist).status()?;
+    if !status.success() {
+        bail!("launchctl bootstrap failed ({status})");
+    }
+
+    println!("Installed to {} (starts at login).", dir.display());
+    println!("Logs: {}", logs.join("agent.log").display());
+    println!();
+    println!("macOS asks for two permissions the first time; allow rdesk-agent in");
+    println!("System Settings > Privacy & Security > Screen Recording and > Accessibility,");
+    println!("then restart it: launchctl kickstart -k {domain}/{LABEL}");
+    println!();
+    println!("Connect link (keep it secret, it grants full access):\n");
+    let link = Command::new(&installed).args(["--profile", "prod", "link"]).output()?;
+    print!("{}", String::from_utf8_lossy(&link.stdout));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    #[link_name = "getuid"]
+    fn libc_getuid() -> u32;
+}
+
+#[cfg(target_os = "macos")]
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let target = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &target)?;
+        } else {
+            std::fs::copy(e.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 fn run(_uninstall: bool, _o: Opts) -> Result<()> {
     bail!("install isn't supported on this OS yet")
 }

@@ -258,7 +258,12 @@ pub fn supervised() -> bool {
     {
         crate::platform::windows::session::is_session_child()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        // launchd names the job it started (install.rs: KeepAlive restarts it).
+        std::env::var("XPC_SERVICE_NAME").is_ok_and(|label| label == "com.rdesk.agent")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         std::env::var_os("INVOCATION_ID").is_some()
     }

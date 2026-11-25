@@ -170,6 +170,14 @@ docker compose --profile turn --profile updates up -d --build   # plus TURN and 
 - **Migrations:** the image applies database migrations every time it starts.
 - **Data:** kept in the `db`, `updates` and `caddy-data` volumes.
 - **Updating:** `git pull`, then `docker compose up -d --build` again.
+- **Private network** (DNS points at a LAN address, so Let's Encrypt can't
+  reach it): in `.env`, set `CADDYFILE=Caddyfile.lan` and
+  `CA_URL=http://caddy:8099/`, and use the `turn-lan` profile instead of
+  `turn`, so TURN may relay to LAN addresses. Caddy then issues certificates
+  from its own CA:
+  - Browsers need to trust that CA; its certificate is at
+    `http://<domain>/rdesk-ca.crt`.
+  - Agents get it from the dashboard's install command.
 
 The image alone (`docker build -t rdesk-server .`) needs only `DATABASE_URL`.
 It serves plain HTTP on 8080, so put a TLS proxy in front, and set
@@ -273,7 +281,20 @@ that is missing, on any install (bundle, apt GStreamer, Windows package).
 
 ## Install the agent (end user's machine)
 
-Every successful build of `main` is published to the **nightly** release
+The easy way: **Add desktop** in the dashboard shows one command per OS that
+does everything:
+- downloads the agent from your rdesk server
+  (`/download/linux-x86_64` or `/download/windows-x86_64`, the same files
+  agents update from);
+- checks the file's SHA-256, which the dashboard got over HTTPS;
+- installs it with a one-time token.
+
+On a server with its own CA, the command also writes that CA's certificate
+for the agent, and downloads over plain HTTP, which the SHA-256 check keeps
+safe. The server must offer agent builds for this to work:
+`install-server.sh --updates-from`, or the Docker `updates` profile.
+
+By hand: every successful build of `main` is published to the **nightly** release
 (GitHub Releases, tag `nightly`). The agent installs itself, so one file is
 all a machine needs:
 
@@ -422,11 +443,33 @@ and jitter-buffer delay.
 - **Platforms**: the OS-specific parts (capture, input, cursor, resize,
   clipboard change events, files on the clipboard, config/cache folders) sit
   behind `platform::Desktop` in `agent/src/platform/`; everything else is
-  shared. Backends: Linux/X11 and Windows. macOS (ScreenCaptureKit via
-  appsrc, CGEvent) is planned; the agent type-checks for it
-  (`PKG_CONFIG_ALLOW_CROSS=1 cargo check --target aarch64-apple-darwin`) and
-  says "not supported yet" at startup there. Wayland (PipeWire + libei) would
-  be a second Linux backend.
+  shared. Backends: Linux/X11, Windows and macOS (first phase, below).
+  Wayland (PipeWire + libei) would be a second Linux backend. To type-check
+  for macOS on Linux: `CC_aarch64_apple_darwin=$PWD/scripts/fakecc
+  AR_aarch64_apple_darwin=ar PKG_CONFIG_ALLOW_CROSS=1 cargo check --target
+  aarch64-apple-darwin` in `agent/` (`scripts/fakecc` stands in for a C
+  compiler, since checking never links).
+- **macOS** (`agent/src/platform/macos/`), first phase, Apple silicon:
+  - *How it works:*
+    - captures the main display with `avfvideosrc`, with the pointer drawn
+      into the video (no cursor shapes yet);
+    - injects input with CGEvent, posted in points (Retina scaling),
+      double-clicks included;
+    - watches the clipboard through `NSPasteboard`'s change count;
+    - actions: message (a dialog) and lock (Ctrl+Cmd+Q).
+  - *Setup:* the agent uses Homebrew's GStreamer (`brew install gstreamer`),
+    and CI publishes `rdesk-agent-macos-arm64` to the nightly release.
+    `rdesk-agent install` (no sudo) copies it to
+    `~/Library/Application Support/rdesk/agent` and adds a LaunchAgent
+    (`com.rdesk.agent`).
+  - *Permissions:* the first start asks for Screen Recording and
+    Accessibility. `rdesk-agent check` shows whether they are granted.
+    Restart the agent after granting:
+    `launchctl kickstart -k gui/$UID/com.rdesk.agent`.
+  - *Not yet:* a package with GStreamer inside, code signing (without a
+    Developer ID, macOS may ask for the permissions again after each update;
+    auto-update is off on macOS for now), cursor shapes, resizing, files on
+    the clipboard, the login window, Intel Macs.
 - **Windows** (`agent/src/platform/windows/`): Desktop Duplication capture of
   the primary monitor (`d3d11screencapturesrc`), `SendInput` with scan codes,
   cursor shapes polled from `GetCursorInfo` (monochrome "invert" pixels, e.g. the

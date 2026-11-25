@@ -32,6 +32,9 @@ writeFileSync(
 );
 writeFileSync(join(UPDATES, 'linux-x86_64.json.sig'), 'c2ln');
 writeFileSync(join(UPDATES, 'rdesk-agent-linux-x86_64'), 'new');
+// A private-network server's CA (install-server.sh --lan): surrounding text is ignored.
+const CA_PEM = '-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----';
+writeFileSync(join(UPDATES, '.ca.crt'), `junk\n${CA_PEM}\nmore`);
 
 const cfg: Config = {
   ...loadConfig({}),
@@ -42,6 +45,7 @@ const cfg: Config = {
   turnSecret: 'shh',
   turnTtl: 600,
   updatesDir: UPDATES,
+  caFile: join(UPDATES, '.ca.crt'),
 };
 
 let app: INestApplication;
@@ -746,4 +750,21 @@ test('account: sessions, password and email changes, deleting the account', asyn
   assert.equal((await api('GET', `/api/workspaces/${team.id}/members`, null, buddy)).body.members.length, 1, 'the team stays with its new owner');
   const log = (await api('GET', `/api/workspaces/${team.id}/activity`, null, buddy)).body.activity.map((a: { kind: string }) => a.kind);
   assert.deepEqual(log.slice(0, 3), ['member.role', 'member.joined', 'member.invited']);
+});
+
+test('agents install from this server: downloads and the setup info', async () => {
+  const dl = await fetch(`${http}/download/linux-x86_64`);
+  assert.equal(dl.status, 200);
+  assert.equal(await dl.text(), 'new');
+  assert.match(dl.headers.get('content-disposition') ?? '', /rdesk-agent-linux-x86_64/);
+  assert.equal((await fetch(`${http}/download/windows-x86_64`)).status, 404, 'no Windows build offered');
+  assert.equal((await fetch(`${http}/download/..%2f.ca.crt`)).status, 404);
+
+  assert.equal((await api('GET', '/api/agent-setup')).status, 401);
+  const cookie = await signup('setup@example.com');
+  const { body } = await api('GET', '/api/agent-setup', null, cookie);
+  assert.deepEqual(body.downloads, [
+    { platform: 'linux-x86_64', version: '0.2.0', commit: 'abc1234', file: 'rdesk-agent-linux-x86_64', size: 3, sha256: '0'.repeat(64), url: '/download/linux-x86_64' },
+  ]);
+  assert.equal(Buffer.from(body.ca, 'base64').toString(), `${CA_PEM}\n`);
 });

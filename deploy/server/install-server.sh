@@ -93,6 +93,9 @@ grep -q '^TURN_URLS=.*turns:' "$ENV_FILE" ||
 grep -q '^STATE_FILE=' "$ENV_FILE" || echo "STATE_FILE=/var/lib/rdesk/devices.json" >>"$ENV_FILE"
 grep -q '^SIGNUP=' "$ENV_FILE" || echo "SIGNUP=open" >>"$ENV_FILE"
 sed -i '/^WEB_ROOT=/d' "$ENV_FILE" && echo "WEB_ROOT=/opt/rdesk/web" >>"$ENV_FILE"
+# --lan: the dashboard puts this CA into agent install commands.
+sed -i '/^CA_FILE=/d' "$ENV_FILE"
+[[ "$LAN" != 1 ]] || echo "CA_FILE=$CA_DIR/rdesk-ca.crt" >>"$ENV_FILE"
 # The database password lives only in this file (root:rdesk 0640).
 if ! grep -q '^DATABASE_URL=postgresql://rdesk:' "$ENV_FILE"; then
   sed -i '/^DATABASE_URL=/d' "$ENV_FILE"

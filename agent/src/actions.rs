@@ -143,15 +143,44 @@ fn reboot(from: &str) -> Result<()> {
     crate::platform::windows::session::reboot(&format!("Restart requested by {from} (rdesk)"))
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+fn message(from: &str, text: &str) -> Result<()> {
+    // A dialog that stays until dismissed; the texts go in as arguments, never as script.
+    std::process::Command::new("osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display dialog (item 2 of argv) with title (item 1 of argv) buttons {\"OK\"} default button 1 with icon note giving up after 3600",
+            "-e",
+            "end run",
+        ])
+        .arg(format!("Message from {from}"))
+        .arg(text)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| anyhow::anyhow!("showing the message (osascript): {e}"))
+}
+
+#[cfg(target_os = "macos")]
+fn lock() -> Result<()> {
+    crate::platform::macos::lock_screen()
+}
+
+#[cfg(target_os = "macos")]
+fn reboot(_from: &str) -> Result<()> {
+    bail!("the macOS agent runs without the rights to restart the computer")
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 fn message(_: &str, _: &str) -> Result<()> {
     bail!("not supported on this platform")
 }
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 fn lock() -> Result<()> {
     bail!("not supported on this platform")
 }
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 fn reboot(_: &str) -> Result<()> {
     bail!("not supported on this platform")
 }

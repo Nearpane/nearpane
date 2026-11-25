@@ -26,6 +26,11 @@ http://rdesk.example.com, http://turn.rdesk.example.com {
 		root * /opt/rdesk/ca
 		file_server
 	}
+	# Agent downloads work over plain HTTP too (machines that don't trust the
+	# CA yet); the dashboard's install command checks their SHA-256.
+	handle /download/* {
+		reverse_proxy 127.0.0.1:8080
+	}
 	handle {
 		redir https://rdesk.example.com{uri} permanent
 	}

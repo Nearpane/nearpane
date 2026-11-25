@@ -1,0 +1,67 @@
+# Builds and tests the agent on macOS (Apple silicon) and checks that every
+# GStreamer element the stream needs loads (`rdesk-agent check`).
+# First phase: the agent uses Homebrew's GStreamer (`brew install gstreamer`
+# on the Mac); a package with GStreamer inside comes later. The build is
+# published to the nightly release as rdesk-agent-macos-arm64.
+name: macos
+
+on:
+  push:
+    branches: [main]
+    paths: ['agent/**', '.github/workflows/macos.yml']
+  workflow_dispatch:
+
+jobs:
+  agent:
+    runs-on: macos-latest
+    permissions:
+      contents: write # the nightly release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build number
+        run: |
+          echo "RDESK_BUILD=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+          echo "RDESK_COMMIT=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
+
+      - name: Install GStreamer (Homebrew)
+        run: |
+          brew install --quiet gstreamer pkgconf
+          gst-inspect-1.0 --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agent
+
+      - name: Test
+        working-directory: agent
+        run: cargo test
+
+      - name: Build
+        working-directory: agent
+        env:
+          RDESK_PROD_SIGNAL_URL: ${{ vars.RDESK_PROD_SIGNAL_URL }}
+        run: |
+          cargo build --release
+          cp target/release/rdesk-agent ../rdesk-agent-macos-arm64
+
+      # Every element present (permissions aren't granted on CI, which check only reports).
+      - name: rdesk-agent check
+        run: ./rdesk-agent-macos-arm64 check
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rdesk-agent-macos-arm64
+          path: rdesk-agent-macos-arm64
+
+      - name: Upload to the nightly release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          R="$GITHUB_REPOSITORY"
+          if ! gh release view nightly -R "$R" >/dev/null 2>&1; then
+            gh release create nightly -R "$R" --prerelease --target "$GITHUB_SHA" --title "Nightly" --notes "Latest successful build of main." ||
+              gh release view nightly -R "$R" >/dev/null
+          fi
+          gh release upload nightly rdesk-agent-macos-arm64 -R "$R" --clobber

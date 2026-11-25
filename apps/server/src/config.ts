@@ -24,6 +24,13 @@ export interface Config {
   stateFile: string;
   /** Agent release files served at /updates/ ("" = none). */
   updatesDir: string;
+  /**
+   * Root certificate of the service's own CA, for servers on a private
+   * network (install-server.sh --lan, Docker's LAN mode): a file, or a URL to
+   * fetch it from. The dashboard puts it into agent install commands.
+   */
+  caFile: string;
+  caUrl: string;
 }
 
 export const CONFIG = Symbol('CONFIG');
@@ -44,5 +51,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     signup: env.SIGNUP === 'closed' ? 'closed' : 'open',
     stateFile: env.STATE_FILE ?? '',
     updatesDir: env.UPDATES_DIR ?? '/opt/rdesk/updates',
+    caFile: env.CA_FILE ?? '',
+    caUrl: env.CA_URL ?? '',
   };
 }

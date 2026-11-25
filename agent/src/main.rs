@@ -296,6 +296,12 @@ fn main() -> Result<()> {
                 anyhow::bail!("missing GStreamer elements: {}", missing.join(" "));
             }
             println!("all {} required elements present", REQUIRED_ELEMENTS.len() + platform::CAPTURE_ELEMENTS.len());
+            #[cfg(target_os = "macos")]
+            {
+                let p = platform::macos::permissions();
+                let yes = |b: bool| if b { "granted" } else { "NOT granted (System Settings > Privacy & Security)" };
+                println!("Screen Recording: {}\nAccessibility: {}", yes(p.screen), yes(p.input));
+            }
         }
         Cmd::Link => println!("{}", Config::load(&path)?.connect_link()),
         Cmd::ResetKey => {

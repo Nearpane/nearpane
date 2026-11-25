@@ -1,0 +1,22 @@
+#!/bin/sh
+# A stand-in C compiler for type-checking the agent for another OS on Linux
+# (`cargo check` never links, so the C parts of dependencies like ring only
+# need to "compile"). It passes the cc crate's compiler detection as clang and
+# writes empty object files. Use:
+#
+#   CC_aarch64_apple_darwin=$PWD/scripts/fakecc AR_aarch64_apple_darwin=ar \
+#     PKG_CONFIG_ALLOW_CROSS=1 cargo check --manifest-path agent/Cargo.toml --target aarch64-apple-darwin
+for a in "$@"; do
+  [ "$a" = "-E" ] && { echo 'warning: "clang" [-W#pragma-messages]' >&2; echo clang; exit 0; }
+  [ "$a" = "-?" ] && exit 1
+done
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    -o*) out="${1#-o}" ;;
+  esac
+  shift
+done
+[ -n "$out" ] && : > "$out"
+exit 0
