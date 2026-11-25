@@ -24,12 +24,12 @@ export default function Dashboard() {
 
 function Readout({ label, dot, accent, children }: { label: string; dot?: string; accent?: boolean; children: ReactNode }) {
   return (
-    <div className={`grid min-w-0 flex-[1_1_150px] gap-1.5 bg-surface px-5 py-4 ${accent ? 'shadow-[inset_0_3px_0_var(--tally)]' : ''}`}>
-      <span className={`flex items-center gap-2 font-mono text-[11px] font-semibold tracking-[0.08em] uppercase ${accent ? 'text-tally-text' : 'text-ink-muted'}`}>
+    <div className={`grid min-w-0 flex-[1_1_150px] gap-2 px-5 py-4 ${accent ? 'bg-tally text-on-tally' : 'bg-surface'}`}>
+      <span className={`flex items-center gap-2 kicker ${accent ? 'text-on-tally' : 'text-ink-muted'}`}>
         {dot && <span className={`size-2 rounded-full ${dot}`} aria-hidden />}
         {label}
       </span>
-      <span className="font-mono text-[34px] leading-none font-medium tracking-tight tabular-nums">{children}</span>
+      <span className="display text-5xl leading-none tabular-nums">{children}</span>
     </div>
   );
 }
@@ -103,13 +103,13 @@ function Desktops() {
     <main className="mx-auto grid max-w-[1440px] gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <div className="flex flex-wrap items-end gap-4">
         <div className="grid min-w-0 flex-1 gap-1">
-          <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-ink-muted uppercase">
+          <span className="kicker text-ink-muted uppercase">
             {wsLabel(current)} · {list.length} desktop{list.length === 1 ? '' : 's'}
           </span>
-          <h1 className="text-[34px] leading-10 font-extrabold tracking-tight">Desktops</h1>
+          <h1 className="display text-5xl sm:text-6xl">Desktops</h1>
         </div>
         {manage && (
-          <Button size="lg" onClick={openAdd}>
+          <Button size="lg" variant="live" className="h-11 text-base" onClick={openAdd}>
             <Plus /> Add desktop
           </Button>
         )}
@@ -122,12 +122,12 @@ function Desktops() {
       )}
 
       {devices && devices.length > 0 && (
-        <section aria-label="Status" className="flex flex-wrap gap-px overflow-hidden rounded-xl border border-line bg-line shadow-pane">
+        <section aria-label="Status" className="flex flex-wrap gap-px overflow-hidden border-2 border-ink bg-ink">
           <Readout label="Online" dot="bg-online">
             {count('online') + count('in-use')}
             <span className="text-base tracking-normal text-ink-muted"> / {list.length}</span>
           </Readout>
-          <Readout label="In use now" dot="bg-tally" accent={live.length > 0}>
+          <Readout label="In use now" dot={live.length > 0 ? 'bg-on-tally' : 'bg-tally'} accent={live.length > 0}>
             {count('in-use')}
           </Readout>
           <Readout label="Offline" dot="bg-line-strong">
@@ -154,7 +154,7 @@ function Desktops() {
         </section>
 
         <aside className="grid min-w-0 flex-[1_1_300px] gap-4">
-          <section aria-label="Live now" className="overflow-hidden rounded-xl border border-line bg-surface shadow-pane">
+          <section aria-label="Live now" className="overflow-hidden border-2 border-ink bg-surface">
             <div className="flex items-center gap-2 px-4 py-3.5">
               <span
                 className={`size-2 rounded-full ${live.length ? 'bg-tally shadow-[0_0_0_3px_color-mix(in_srgb,var(--tally)_25%,transparent)]' : 'bg-line-strong'}`}
@@ -162,7 +162,7 @@ function Desktops() {
               />
               <h2 className="text-base font-semibold">Live now</h2>
               <span className="flex-1" />
-              <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-ink-muted uppercase">
+              <span className="kicker text-ink-muted uppercase">
                 {live.length} session{live.length === 1 ? '' : 's'}
               </span>
             </div>
@@ -195,7 +195,7 @@ function Desktops() {
             )}
           </section>
 
-          <section aria-label="Recent activity" className="overflow-hidden rounded-xl border border-line bg-surface shadow-pane">
+          <section aria-label="Recent activity" className="overflow-hidden border-2 border-ink bg-surface">
             <div className="flex items-center px-4 py-3.5">
               <h2 className="text-base font-semibold">Activity</h2>
               <span className="flex-1" />

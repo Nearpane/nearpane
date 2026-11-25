@@ -10,7 +10,7 @@ const buttonVariants = cva(
       variant: {
         default: "bg-primary text-primary-foreground hover:bg-primary/80",
         // The tally light: only for Connect / Reconnect, one per row or dialog.
-        live: "bg-tally font-semibold text-on-tally hover:bg-tally/90",
+        live: "slant bg-tally font-extrabold text-on-tally uppercase italic tracking-wide hover:bg-tally/85",
         outline:
           "border-input bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
         secondary:

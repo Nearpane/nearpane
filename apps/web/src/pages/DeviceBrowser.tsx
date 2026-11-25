@@ -78,7 +78,7 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
   ];
 
   const chip = (on: boolean) =>
-    `inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-sm transition-colors ${
+    `inline-flex h-8 items-center gap-1.5 border-2 px-3 text-sm font-bold transition-colors ${
       on ? 'border-ink bg-ink text-surface' : 'border-line text-ink-muted hover:border-line-strong hover:text-ink'
     }`;
 
@@ -125,7 +125,7 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
           ))}
         </ul>
       ) : (
-        <ul className="overflow-hidden rounded-xl border border-line bg-surface shadow-pane">
+        <ul className="overflow-hidden border-2 border-ink bg-surface">
           {shown.map((d) => (
             <li key={d.id} className="border-t border-line first:border-t-0">
               <ListRow d={d} onSettings={onSettings} />
@@ -218,14 +218,14 @@ function Tile({ d, onSettings }: { d: Device; onSettings: (d: Device) => void })
   const v = d.viewers[0];
   return (
     <article
-      className={`overflow-hidden rounded-xl bg-surface shadow-pane ${
-        d.active ? 'border-2 border-tally shadow-[0_0_0_4px_color-mix(in_srgb,var(--tally)_16%,transparent)]' : 'border border-line'
+      className={`overflow-hidden bg-surface transition-colors ${
+        d.active ? 'border-[3px] border-tally shadow-hot' : 'border-2 border-line hover:border-ink'
       }`}
     >
       <Link to={`/desktops/${d.id}`} className="relative block aspect-[16/10] overflow-hidden" aria-label={`${d.name} details`}>
         <Screen d={d} />
         {d.active && v && (
-          <span className="absolute top-2 left-2 inline-flex h-[22px] max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-sm bg-tally px-2 font-mono text-[11px] font-semibold text-on-tally">
+          <span className="absolute top-2 left-2 inline-flex h-[22px] max-w-[calc(100%-1rem)] items-center gap-1.5 bg-tally px-2 font-mono text-[11px] font-semibold text-on-tally uppercase">
             <span className="size-1.5 shrink-0 rounded-full bg-on-tally" aria-hidden />
             <span className="truncate">
               LIVE · {v.email ?? who(v)} · {since(v.since)}
@@ -240,7 +240,7 @@ function Tile({ d, onSettings }: { d: Device; onSettings: (d: Device) => void })
       </Link>
       <div className="grid gap-2 p-3.5">
         <div className="flex min-w-0 items-center gap-2">
-          <Link to={`/desktops/${d.id}`} className={`min-w-0 truncate font-semibold hover:underline ${d.online ? '' : 'text-ink-muted'}`}>
+          <Link to={`/desktops/${d.id}`} className={`min-w-0 truncate text-lg font-extrabold italic hover:underline hover:decoration-tally hover:decoration-4 ${d.online ? '' : 'text-ink-muted'}`}>
             {d.name}
           </Link>
           {d.tags.slice(0, 2).map((t) => (
@@ -280,7 +280,7 @@ function ListRow({ d, onSettings }: { d: Device; onSettings: (d: Device) => void
     versionText(d.info),
   ].filter(Boolean);
   return (
-    <div className={`flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 ${d.active ? 'shadow-[inset_3px_0_0_var(--tally)]' : ''}`}>
+    <div className={`flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 ${d.active ? 'shadow-[inset_6px_0_0_var(--tally)]' : ''}`}>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <span className={`size-2.5 shrink-0 rounded-full ${st.dot}`} aria-hidden />

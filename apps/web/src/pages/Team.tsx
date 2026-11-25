@@ -118,7 +118,7 @@ export default function Team() {
     <AppShell workspaceId={id}>
       <main className="mx-auto grid max-w-3xl gap-5 px-4 py-6 sm:px-6 lg:py-8">
         <div>
-          <h1 className="text-2xl font-semibold">{ws.name}</h1>
+          <h1 className="display text-5xl">{ws.name}</h1>
           <p className="text-sm text-muted-foreground">
             Team · you are {data.role}. Owners manage everything; admins manage members and desktops; members see and connect to the
             desktops.

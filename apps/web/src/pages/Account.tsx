@@ -71,7 +71,7 @@ export default function Account() {
     <AppShell>
       <main className="mx-auto grid max-w-2xl gap-5 px-4 py-6 sm:px-6 lg:py-8">
         <div>
-          <h1 className="text-[34px] leading-10 font-extrabold tracking-tight">Account</h1>
+          <h1 className="display text-5xl sm:text-6xl">Account</h1>
           <p className="text-sm text-muted-foreground">{user.email}</p>
         </div>
 

@@ -20,13 +20,13 @@ export default function NotFound() {
           <span className={`${c} top-0 right-0 border-t-2 border-r-2`} aria-hidden />
           <span className={`${c} bottom-0 left-0 border-b-2 border-l-2`} aria-hidden />
           <span className={`${c} right-0 bottom-0 border-r-2 border-b-2`} aria-hidden />
-          <span className="font-mono text-[11px] font-semibold tracking-[0.08em] text-ink-muted uppercase">404 · No signal</span>
-          <h1 className="text-[34px] leading-10 font-extrabold tracking-tight">Nothing on this channel</h1>
+          <span className="kicker text-ink-muted uppercase">404 · No signal</span>
+          <h1 className="display text-5xl sm:text-6xl">Nothing on this channel</h1>
           <p className="max-w-sm text-ink-muted">
             The page at <code className="font-mono text-sm text-ink">{location.pathname}</code> doesn't exist. Check the address, or go back to your desktops.
           </p>
           <div className="flex flex-wrap justify-center gap-2">
-            <Button asChild>
+            <Button variant="live" asChild>
               <Link to="/">Go to desktops</Link>
             </Button>
             <Button variant="outline" asChild>

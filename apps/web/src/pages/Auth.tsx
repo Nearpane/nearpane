@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { api } from '@/lib/api';
-import { HeroScreen } from './Landing';
 
 /** Where to go after logging in: back to a connect page or invite that sent us here, else the dashboard. */
 function safeNext(next: string | null) {
@@ -23,7 +22,7 @@ const COPY = {
     path: '/api/login',
   },
   signup: {
-    title: 'Create your account',
+    title: 'Sign up',
     lede: 'Free during the beta. Add your first desktop in a minute.',
     submit: 'Create account',
     busy: 'Creating your account…',
@@ -33,7 +32,13 @@ const COPY = {
   },
 };
 
-/** The login and sign-up pages: the form on one side, a live desktop on the other. */
+const LAPS: [string, string, string][] = [
+  ['Pointer', '0', 'ms'],
+  ['Frame rate', '60', 'fps'],
+  ['Open ports', '0', ''],
+];
+
+/** The login and sign-up pages: the form on one side, the race board on the other. */
 export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
   const c = COPY[mode];
   const [email, setEmail] = useState('');
@@ -78,24 +83,29 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
           <Logo />
         </Link>
         <div className="mx-auto grid w-full max-w-sm flex-1 content-center gap-8 py-12">
-          <div className="grid gap-2">
-            <h1 className="text-[34px] leading-10 font-extrabold tracking-tight">{c.title}</h1>
+          <div className="grid gap-3">
+            <span className="kicker text-ink-muted">{mode === 'login' ? 'Welcome back' : 'Free during beta'}</span>
+            <h1 className="display text-6xl">{c.title}</h1>
             <p className="text-ink-muted">{c.lede}</p>
           </div>
           <form onSubmit={submit} className="grid gap-5" noValidate>
             <div className="grid gap-2">
-              <Label htmlFor="email">Email</Label>
-              <Input id="email" type="email" autoComplete="email" required autoFocus className="h-10" value={email} onChange={(e) => setEmail(e.target.value)} />
+              <Label htmlFor="email" className="kicker text-ink-muted">
+                Email
+              </Label>
+              <Input id="email" type="email" autoComplete="email" required autoFocus className="h-11 border-2 border-ink/80" value={email} onChange={(e) => setEmail(e.target.value)} />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="password">Password</Label>
+              <Label htmlFor="password" className="kicker text-ink-muted">
+                Password
+              </Label>
               <Input
                 id="password"
                 type="password"
                 autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                 required
                 minLength={mode === 'signup' ? 10 : undefined}
-                className="h-10"
+                className="h-11 border-2 border-ink/80"
                 aria-invalid={!!error || undefined}
                 aria-describedby={mode === 'signup' ? 'password-hint' : undefined}
                 value={password}
@@ -108,17 +118,17 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
               )}
             </div>
             {error && (
-              <p role="alert" className="text-sm text-danger">
+              <p role="alert" className="text-sm font-semibold text-danger">
                 {error}
               </p>
             )}
-            <Button type="submit" size="lg" className="h-10" disabled={busy}>
+            <Button type="submit" variant="live" className="h-12 text-base" disabled={busy}>
               {busy ? c.busy : c.submit}
             </Button>
           </form>
           <p className="text-sm text-ink-muted">
             {c.switchText}{' '}
-            <Link to={other} className="font-medium text-ink underline underline-offset-4">
+            <Link to={other} className="font-bold text-ink underline decoration-tally decoration-4 underline-offset-4">
               {c.switchLink}
             </Link>
           </p>
@@ -131,16 +141,37 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
         </p>
       </main>
 
-      <aside className="landing relative hidden !min-h-0 overflow-hidden !bg-video lg:grid lg:place-items-center" aria-hidden>
-        <div className="grid w-full max-w-[640px] gap-8 px-12">
-          <HeroScreen />
-          <div className="grid gap-2 text-[var(--v-ink)]">
-            <span className="label" style={{ color: 'var(--v-muted)' }}>
-              Pointer delay 0 ms · up to 60 fps · direct
-            </span>
-            <p className="font-heading text-3xl leading-tight font-bold tracking-tight">Remote that feels local.</p>
+      <aside className="relative hidden flex-col justify-between overflow-hidden bg-[#111113] text-[#f4f4f4] lg:flex" aria-hidden>
+        <div className="grid gap-6 p-12 pt-24">
+          <span className="kicker text-tally">Open source · Free during beta</span>
+          <p className="display text-[clamp(3.5rem,6vw,6.5rem)]">
+            Remote that feels <span className="mark">local.</span>
+          </p>
+          <div className="mt-6 border-t-[3px] border-[#f4f4f4]">
+            {LAPS.map(([label, v, unit], i) => (
+              <div key={label} className="flex items-baseline justify-between border-b border-[#2a2a2e] py-4">
+                <span className="flex items-baseline gap-4">
+                  <span className="font-mono text-sm text-[#a0a0a6]">S{i + 1}</span>
+                  <span className="text-lg font-extrabold">{label}</span>
+                </span>
+                <span className={`display text-4xl ${i === 0 ? 'bg-tally px-2.5 text-on-tally' : ''}`}>
+                  {v}
+                  {unit && <small className="ml-1 font-mono text-sm font-semibold not-italic">{unit}</small>}
+                </span>
+              </div>
+            ))}
           </div>
         </div>
+        <div className="overflow-hidden border-y-[3px] border-on-tally bg-tally text-on-tally">
+          <div className="flex w-max animate-[auth-run_28s_linear_infinite] motion-reduce:animate-none">
+            {Array.from({ length: 4 }, () => ['0 ms pointer', '60 fps', 'Direct P2P', 'UDP', 'End-to-end encrypted', 'No open ports']).flat().map((w, i) => (
+              <span key={i} className="display py-3 text-2xl whitespace-nowrap after:px-5 after:opacity-50 after:content-['///']">
+                {w}
+              </span>
+            ))}
+          </div>
+        </div>
+        <style>{'@keyframes auth-run { to { transform: translateX(-50%); } }'}</style>
       </aside>
     </div>
   );

@@ -96,7 +96,7 @@ export default function DesktopPage() {
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
               <span className={`size-2.5 shrink-0 rounded-full ${st.dot}`} aria-hidden />
-              <h1 className="truncate text-2xl font-semibold">{device.name}</h1>
+              <h1 className="display truncate text-5xl">{device.name}</h1>
               {linkOnly && <Badge variant="outline">Link only</Badge>}
               {device.tags.map((t) => (
                 <Badge key={t} variant="secondary">

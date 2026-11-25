@@ -84,8 +84,8 @@ function NavItem({ to, icon, children, end }: { to: string; icon: ReactNode; chi
       to={to}
       end={end}
       className={({ isActive }) =>
-        `flex h-9 shrink-0 items-center gap-2.5 rounded-sm px-2.5 text-sm font-medium transition-colors [&_svg]:size-4 ${
-          isActive ? 'bg-surface-sunken text-ink shadow-[inset_2px_0_0_var(--ink)]' : 'text-ink-muted hover:bg-surface-sunken hover:text-ink'
+        `flex h-10 shrink-0 items-center gap-2.5 px-3 text-sm font-semibold uppercase tracking-wide transition-colors [&_svg]:size-4 ${
+          isActive ? 'bg-tally font-extrabold text-on-tally italic' : 'text-ink-muted hover:bg-surface hover:text-ink'
         }`
       }
     >
@@ -172,15 +172,15 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
   return (
     <ShellContext.Provider value={{ user, workspaces, current, select, reloadWorkspaces }}>
       <div className="min-h-svh bg-background md:flex">
-        <aside className="sticky top-0 z-20 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-surface px-4 py-3 md:h-svh md:w-60 md:shrink-0 md:flex-col md:flex-nowrap md:items-stretch md:gap-1 md:border-r md:border-b-0 md:px-3 md:py-4">
+        <aside className="sticky top-0 z-20 flex flex-wrap items-center gap-x-3 gap-y-2 border-b-2 border-ink bg-canvas px-4 py-3 md:h-svh md:w-64 md:shrink-0 md:flex-col md:flex-nowrap md:items-stretch md:gap-1 md:border-r-2 md:border-b-0 md:px-3 md:py-4">
           <Link to="/" className="mr-auto px-1.5 md:mr-0 md:mb-4" aria-label="rdesk, desktops">
             <Logo />
           </Link>
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" className="h-10 max-w-56 justify-start gap-2 px-2 md:mb-4 md:max-w-none">
-                <span className="grid size-6 shrink-0 place-items-center rounded-sm bg-surface-sunken text-ink [&_svg]:size-3.5">
+              <Button variant="outline" className="h-11 max-w-56 justify-start gap-2 border-2 border-ink px-2 md:mb-4 md:max-w-none">
+                <span className="grid size-6 shrink-0 -skew-x-12 place-items-center bg-tally text-on-tally [&_svg]:size-3.5 [&_svg]:skew-x-12">
                   {current.personal ? <Monitor /> : <Users />}
                 </span>
                 <span className="min-w-0 flex-1 text-left">
@@ -210,7 +210,7 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
           </DropdownMenu>
 
           <nav aria-label="Main" className="order-last flex w-full gap-1 overflow-x-auto md:order-none md:w-auto md:flex-col md:overflow-visible">
-            <span className="hidden px-2.5 pb-1 font-mono text-[11px] font-semibold tracking-[0.08em] text-ink-muted uppercase md:block">Workspace</span>
+            <span className="hidden px-2.5 pb-1 kicker text-ink-muted uppercase md:block">Workspace</span>
             <NavItem to="/" end icon={<Monitor />}>
               Desktops
             </NavItem>
@@ -222,7 +222,7 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
                 Members
               </NavItem>
             )}
-            <span className="hidden px-2.5 pt-4 pb-1 font-mono text-[11px] font-semibold tracking-[0.08em] text-ink-muted uppercase md:block">You</span>
+            <span className="hidden px-2.5 pt-4 pb-1 kicker text-ink-muted uppercase md:block">You</span>
             <NavItem to="/account" icon={<CircleUser />}>
               Account
             </NavItem>
