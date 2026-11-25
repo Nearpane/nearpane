@@ -30,7 +30,14 @@ pub enum InputEvent {
     /// can't send as keys).
     #[serde(rename = "sas")]
     Sas,
+    /// Type this text, whatever the keyboard layout (phone keyboards, IMEs).
+    /// The agent says it understands this with `{"t":"caps","text":true}`.
+    #[serde(rename = "text")]
+    Text { s: String },
 }
+
+/// Longest text one message types (an IME commit or a pasted line is short).
+pub const MAX_TEXT: usize = 2000;
 
 #[cfg(test)]
 mod tests {
@@ -46,5 +53,7 @@ mod tests {
         assert!(matches!(e, InputEvent::Reset));
         let e: InputEvent = serde_json::from_str(r#"{"t":"sas"}"#).unwrap();
         assert!(matches!(e, InputEvent::Sas));
+        let e: InputEvent = serde_json::from_str(r#"{"t":"text","s":"你好"}"#).unwrap();
+        assert!(matches!(e, InputEvent::Text { s } if s == "你好"));
     }
 }

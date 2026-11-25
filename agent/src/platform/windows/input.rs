@@ -80,6 +80,22 @@ fn run(rx: Receiver<InputEvent>) {
                 super::session::send_sas();
                 true
             }
+            InputEvent::Text { s } => {
+                // UTF-16 units as "Unicode packets"; line breaks as the Enter key.
+                let mut events = Vec::new();
+                for unit in s.encode_utf16() {
+                    if unit == u16::from(b'\n') || unit == u16::from(b'\r') {
+                        if unit == u16::from(b'\n') {
+                            events.push(keyboard(Key::Vk(VK_RETURN, false), false));
+                            events.push(keyboard(Key::Vk(VK_RETURN, false), true));
+                        }
+                        continue;
+                    }
+                    events.push(unicode(unit, false));
+                    events.push(unicode(unit, true));
+                }
+                send(&events)
+            }
             InputEvent::Reset => {
                 let mut events: Vec<INPUT> = keys_down.drain().map(|k| keyboard(k, true)).collect();
                 events.extend(buttons_down.drain().filter_map(|b| button(b, false)).map(|(f, d)| mouse(0, 0, d, f)));
@@ -135,6 +151,12 @@ fn keyboard(k: Key, up: bool) -> INPUT {
             dwExtraInfo: 0,
         },
     };
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
+}
+
+/// One UTF-16 unit typed as itself, whatever the keyboard layout.
+fn unicode(unit: u16, up: bool) -> INPUT {
+    let ki = KEYBDINPUT { wVk: 0, wScan: unit, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 };
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
 }
 

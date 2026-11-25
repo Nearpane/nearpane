@@ -234,27 +234,145 @@ export function attachInput(video: HTMLVideoElement, channels: Channels, remoteC
     }
   };
 
-  // Touch as a trackpad: one finger moves, tap clicks, two-finger drag scrolls.
-  let touch: { x: number; y: number; startX: number; startY: number; n: number; t0: number } | null = null;
+  // Touch as a trackpad:
+  //   one finger      moves the pointer; a quick tap clicks (twice: double-click)
+  //   press and hold  then move: drags (left button held until you lift)
+  //   two fingers     drag scrolls; a quick tap right-clicks; pinch zooms
+  //                   this view (the remote screen stays the same), and
+  //                   while zoomed the view follows the pointer
+  const LONG_PRESS_MS = 450;
+  const TAP_MS = 250;
+  const SLOP = 8;
+  type Gesture = 'none' | 'move' | 'drag' | 'scroll' | 'pinch';
+  let touch: {
+    x: number;
+    y: number;
+    startX: number;
+    startY: number;
+    fingers: number;
+    t0: number;
+    mode: Gesture;
+    dist0: number;
+    zoom0: number;
+    hold?: ReturnType<typeof setTimeout>;
+  } | null = null;
   let cursor = { x: 0, y: 0 };
+  const zoom = { z: 1, tx: 0, ty: 0 };
+
+  const applyZoom = () => {
+    const w = video.offsetWidth;
+    const h = video.offsetHeight;
+    zoom.z = Math.min(Math.max(zoom.z, 1), 5);
+    // Keep the screen filling the view: no empty margins while zoomed.
+    zoom.tx = Math.min(0, Math.max(zoom.tx, w * (1 - zoom.z)));
+    zoom.ty = Math.min(0, Math.max(zoom.ty, h * (1 - zoom.z)));
+    if (zoom.z === 1) zoom.tx = zoom.ty = 0;
+    video.style.transformOrigin = '0 0';
+    video.style.transform = zoom.z === 1 ? '' : `translate(${zoom.tx}px, ${zoom.ty}px) scale(${zoom.z})`;
+  };
+  /** Zoom to `z` keeping the point (cx, cy) of the view where it is. */
+  const zoomAt = (z: number, cx: number, cy: number) => {
+    const r = video.getBoundingClientRect();
+    const ox = r.left - zoom.tx; // the untransformed element's corner
+    const oy = r.top - zoom.ty;
+    const px = (cx - ox - zoom.tx) / zoom.z; // that point in element pixels
+    const py = (cy - oy - zoom.ty) / zoom.z;
+    zoom.z = Math.min(Math.max(z, 1), 5);
+    zoom.tx = cx - ox - px * zoom.z;
+    zoom.ty = cy - oy - py * zoom.z;
+    applyZoom();
+  };
+  /** While zoomed, pan so the remote pointer stays in view. */
+  const followCursor = () => {
+    if (zoom.z === 1) return;
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    if (!vw || !vh) return;
+    const w = video.offsetWidth;
+    const h = video.offsetHeight;
+    const fit = Math.min(w / vw, h / vh);
+    // The pointer in element pixels (the picture is letterboxed in the element).
+    const ex = (w - vw * fit) / 2 + cursor.x * fit;
+    const ey = (h - vh * fit) / 2 + cursor.y * fit;
+    const sx = zoom.tx + ex * zoom.z; // ... and in view pixels
+    const sy = zoom.ty + ey * zoom.z;
+    const mx = w * 0.15;
+    const my = h * 0.15;
+    if (sx < mx) zoom.tx += mx - sx;
+    else if (sx > w - mx) zoom.tx -= sx - (w - mx);
+    if (sy < my) zoom.ty += my - sy;
+    else if (sy > h - my) zoom.ty -= sy - (h - my);
+    applyZoom();
+  };
+  const resetZoom = () => {
+    zoom.z = 1;
+    applyZoom();
+  };
+  window.addEventListener('resize', resetZoom);
+
+  const spread = (e: TouchEvent) => {
+    const [a, b] = [e.touches[0], e.touches[1]];
+    return { dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
+  };
+
   const onTouchStart = (e: TouchEvent) => {
     e.preventDefault();
+    if (touch && e.touches.length >= 2) {
+      // A second finger joined: two-finger gesture from here.
+      clearTimeout(touch.hold);
+      const s = spread(e);
+      touch.fingers = Math.max(touch.fingers, e.touches.length);
+      touch.x = s.x;
+      touch.y = s.y;
+      touch.startX = s.x;
+      touch.startY = s.y;
+      touch.dist0 = s.dist;
+      touch.zoom0 = zoom.z;
+      return;
+    }
     const t = e.touches[0];
-    touch = { x: t.clientX, y: t.clientY, startX: t.clientX, startY: t.clientY, n: e.touches.length, t0: performance.now() };
+    touch = { x: t.clientX, y: t.clientY, startX: t.clientX, startY: t.clientY, fingers: e.touches.length, t0: performance.now(), mode: 'none', dist0: 0, zoom0: zoom.z };
+    const started = touch;
+    touch.hold = setTimeout(() => {
+      // Held still: press the button; moving now drags.
+      if (touch !== started || started.mode !== 'none' || started.fingers > 1) return;
+      started.mode = 'drag';
+      send('input', { t: 'md', b: 0 });
+      navigator.vibrate?.(15);
+    }, LONG_PRESS_MS);
   };
   const onTouchMove = (e: TouchEvent) => {
     e.preventDefault();
     if (!touch) return;
+    if (e.touches.length >= 2) {
+      const s = spread(e);
+      if (touch.mode === 'none' || touch.mode === 'move') {
+        // Decide once: fingers spreading or pinching is a zoom, moving together a scroll.
+        if (Math.abs(s.dist - touch.dist0) > 24) touch.mode = 'pinch';
+        else if (Math.hypot(s.x - touch.startX, s.y - touch.startY) > SLOP) touch.mode = 'scroll';
+      }
+      if (touch.mode === 'pinch') {
+        zoomAt((touch.zoom0 * s.dist) / Math.max(touch.dist0, 1), s.x, s.y);
+        remoteCursor?.touchMove(cursor.x, cursor.y);
+      } else if (touch.mode === 'scroll') {
+        wheelY -= (s.y - touch.y) * 3;
+        wheelX -= (s.x - touch.x) * 3;
+        onWheel({ preventDefault() {}, deltaMode: 0, deltaX: 0, deltaY: 0 });
+      }
+      touch.x = s.x;
+      touch.y = s.y;
+      return;
+    }
+    if (touch.fingers > 1) return; // one finger left of a two-finger gesture
     const t = e.touches[0];
     const dx = t.clientX - touch.x;
     const dy = t.clientY - touch.y;
     touch.x = t.clientX;
     touch.y = t.clientY;
-    if (e.touches.length >= 2) {
-      wheelY -= dy * 3;
-      wheelX -= dx * 3;
-      onWheel({ preventDefault() {}, deltaMode: 0, deltaX: 0, deltaY: 0 });
-      return;
+    if (touch.mode === 'none') {
+      if (Math.hypot(t.clientX - touch.startX, t.clientY - touch.startY) < SLOP) return;
+      touch.mode = 'move';
+      clearTimeout(touch.hold);
     }
     const vw = video.videoWidth || 1;
     const r = video.getBoundingClientRect();
@@ -263,17 +381,24 @@ export function attachInput(video: HTMLVideoElement, channels: Channels, remoteC
       x: Math.min(Math.max(cursor.x + dx * speed, 0), vw - 1),
       y: Math.min(Math.max(cursor.y + dy * speed, 0), (video.videoHeight || 1) - 1),
     };
-    send('mouse', { t: 'mm', x: Math.round(cursor.x), y: Math.round(cursor.y) });
+    // Drags must arrive in order with the button: the reliable channel.
+    send(touch.mode === 'drag' ? 'input' : 'mouse', { t: 'mm', x: Math.round(cursor.x), y: Math.round(cursor.y) });
+    followCursor();
     remoteCursor?.touchMove(cursor.x, cursor.y);
   };
   const onTouchEnd = (e: TouchEvent) => {
     e.preventDefault();
-    if (!touch) return;
-    const moved = Math.hypot(touch.x - touch.startX, touch.y - touch.startY);
-    if (moved < 8 && performance.now() - touch.t0 < 250) {
-      const b = touch.n >= 2 ? 2 : 0;
-      send('input', { t: 'md', b });
-      send('input', { t: 'mu', b });
+    if (!touch || e.touches.length > 0) return; // wait for the last finger
+    clearTimeout(touch.hold);
+    if (touch.mode === 'drag') {
+      send('input', { t: 'mu', b: 0 });
+    } else if ((touch.mode === 'none' || touch.mode === 'move') && performance.now() - touch.t0 < TAP_MS) {
+      const moved = Math.hypot(touch.x - touch.startX, touch.y - touch.startY);
+      if (moved < SLOP) {
+        const b = touch.fingers >= 2 ? 2 : 0;
+        send('input', { t: 'md', b });
+        send('input', { t: 'mu', b });
+      }
     }
     touch = null;
   };
@@ -289,6 +414,7 @@ export function attachInput(video: HTMLVideoElement, channels: Channels, remoteC
   video.addEventListener('touchstart', onTouchStart, active);
   video.addEventListener('touchmove', onTouchMove, active);
   video.addEventListener('touchend', onTouchEnd, active);
+  video.addEventListener('touchcancel', onTouchEnd, active);
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('paste', onPaste);
@@ -304,6 +430,9 @@ export function attachInput(video: HTMLVideoElement, channels: Channels, remoteC
     video.removeEventListener('touchstart', onTouchStart);
     video.removeEventListener('touchmove', onTouchMove);
     video.removeEventListener('touchend', onTouchEnd);
+    video.removeEventListener('touchcancel', onTouchEnd);
+    window.removeEventListener('resize', resetZoom);
+    resetZoom();
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('paste', onPaste);

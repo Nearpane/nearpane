@@ -1,7 +1,8 @@
 // The phone keyboard: a hidden text field takes what the on-screen keyboard
-// types and sends it to the remote as key presses (US layout). Text that has
-// no key there (Chinese from an IME, emoji) goes through the remote clipboard
-// and a paste.
+// types and sends it to the remote. Newer agents type the text themselves in
+// any language (`{t:'text'}`, announced with `{t:'caps', text:true}`). For
+// older ones it goes as key presses (US layout), and text with no key there
+// (Chinese from an IME, emoji) through the remote clipboard and a paste.
 
 const SHIFTED: Record<string, string> = {
   '!': 'Digit1', '@': 'Digit2', '#': 'Digit3', $: 'Digit4', '%': 'Digit5', '^': 'Digit6', '&': 'Digit7', '*': 'Digit8', '(': 'Digit9', ')': 'Digit0',
@@ -30,8 +31,31 @@ export function tap(send: Send, code: string, mods: string[] = []) {
   for (const m of [...mods].reverse()) send({ t: 'ku', code: m });
 }
 
-/** Type text on the remote: keys where they exist, a paste for the rest. */
-export function typeText(send: Send, text: string) {
+export interface TypeOptions {
+  /** The agent types text itself (newer agents): one message, any language. */
+  textInput: boolean;
+  /** Modifiers armed on the keys row (Ctrl, Alt, …): they apply to keys only. */
+  mods?: string[];
+}
+
+/**
+ * Type text on the remote. Newer agents take the text itself; otherwise keys
+ * where the US layout has them and a paste for the rest. With modifiers armed
+ * (Ctrl+C from the keys row), characters go as keys with them held.
+ */
+export function typeText(send: Send, text: string, opts: TypeOptions = { textInput: false }) {
+  const mods = opts.mods ?? [];
+  if (mods.length) {
+    for (const ch of text) {
+      const k = keyFor(ch.toLowerCase());
+      if (k) tap(send, k.code, [...mods, ...(k.shift || ch !== ch.toLowerCase() ? ['ShiftLeft'] : [])]);
+    }
+    return;
+  }
+  if (opts.textInput) {
+    send({ t: 'text', s: text });
+    return;
+  }
   let rest = '';
   const flush = () => {
     if (!rest) return;
@@ -54,8 +78,10 @@ export function typeText(send: Send, text: string) {
 /**
  * Wire a text field to the remote. The field is kept non-empty so the
  * keyboard's Backspace has something to delete (and fires an input event).
+ * `options()` is asked at each keystroke: whether the agent takes text, and
+ * the armed modifiers (it clears them once used).
  */
-export function attachSoftKeyboard(field: HTMLTextAreaElement, send: Send): () => void {
+export function attachSoftKeyboard(field: HTMLTextAreaElement, send: Send, options: () => TypeOptions = () => ({ textInput: false })): () => void {
   const SENTINEL = ' ';
   const reset = () => {
     field.value = SENTINEL;
@@ -63,22 +89,24 @@ export function attachSoftKeyboard(field: HTMLTextAreaElement, send: Send): () =
   };
   reset();
   let composing = false;
+  const type = (text: string) => typeText(send, text, options());
+  const key = (code: string) => tap(send, code, options().mods ?? []);
   const onInput = (e: Event) => {
     if (composing) return;
     const ev = e as InputEvent;
-    if (ev.inputType === 'deleteContentBackward') tap(send, 'Backspace');
-    else if (ev.inputType === 'insertLineBreak') tap(send, 'Enter');
-    else if (ev.data) typeText(send, ev.data);
+    if (ev.inputType === 'deleteContentBackward') key('Backspace');
+    else if (ev.inputType === 'insertLineBreak') key('Enter');
+    else if (ev.data) type(ev.data);
     else {
       const typed = field.value.slice(SENTINEL.length);
-      if (typed) typeText(send, typed);
+      if (typed) type(typed);
     }
     reset();
   };
   const onCompStart = () => (composing = true);
   const onCompEnd = (e: CompositionEvent) => {
     composing = false;
-    if (e.data) typeText(send, e.data);
+    if (e.data) type(e.data);
     reset();
   };
   // Hardware keys and Enter on some keyboards arrive as keydown only.
@@ -86,7 +114,7 @@ export function attachSoftKeyboard(field: HTMLTextAreaElement, send: Send): () =
     e.stopPropagation(); // the page's own key handler would send them again
     if (e.key === 'Enter') {
       e.preventDefault();
-      tap(send, 'Enter');
+      key('Enter');
     }
   };
   field.addEventListener('input', onInput);

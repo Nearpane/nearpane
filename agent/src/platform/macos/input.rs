@@ -113,6 +113,7 @@ impl Injector {
             InputEvent::KeyUp { code } => self.key(&code, false),
             // Ctrl+Alt+Del means nothing on a Mac.
             InputEvent::Sas => {}
+            InputEvent::Text { s } => self.type_text(&s),
             InputEvent::Reset => {
                 for k in std::mem::take(&mut self.keys) {
                     self.key_code(k, false);
@@ -145,6 +146,35 @@ impl Injector {
             self.keys.remove(&k);
         }
         self.key_code(k, down);
+    }
+
+    /// Text as itself, whatever the keyboard layout: each character rides on a
+    /// key event as its Unicode string; line breaks are the Return key.
+    fn type_text(&self, text: &str) {
+        for c in text.chars() {
+            if c == '\r' {
+                continue;
+            }
+            if c == '\n' {
+                self.key_code(0x24, true);
+                self.key_code(0x24, false);
+                continue;
+            }
+            let mut buf = [0u16; 2];
+            let units = c.encode_utf16(&mut buf);
+            for down in [true, false] {
+                // SAFETY: a fresh event; the string is copied by the call.
+                unsafe {
+                    let e = CGEventCreateKeyboardEvent(self.source, 0, down);
+                    if e.is_null() {
+                        continue;
+                    }
+                    CGEventKeyboardSetUnicodeString(e, units.len(), units.as_ptr());
+                    CGEventPost(kCGHIDEventTap, e);
+                    CFRelease(e as CFTypeRef);
+                }
+            }
+        }
     }
 
     fn key_code(&self, k: u16, down: bool) {

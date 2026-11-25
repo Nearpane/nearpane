@@ -43,6 +43,7 @@ const FILES: &[(&str, &str, u32)] = &[
 ];
 
 /// The file to install: the single-file bundle if we run from one.
+#[cfg_attr(windows, allow(dead_code))]
 fn this_file() -> Result<PathBuf> {
     match std::env::var_os("RDESK_BUNDLE") {
         Some(p) => Ok(PathBuf::from(p)),

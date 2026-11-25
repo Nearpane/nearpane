@@ -74,6 +74,7 @@ extern "C" {
     pub fn CGEventSetFlags(event: CGEventRef, flags: u64);
     pub fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
     pub fn CGEventPost(tap: u32, event: CGEventRef);
+    pub fn CGEventKeyboardSetUnicodeString(event: CGEventRef, length: usize, chars: *const u16);
 
     pub fn CGMainDisplayID() -> CGDirectDisplayID;
     pub fn CGDisplayBounds(display: CGDirectDisplayID) -> CGRect;

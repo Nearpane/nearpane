@@ -167,6 +167,8 @@ impl Peer {
         {
             let latest = links.cursor.clone();
             input_dc.connect_on_open(move |dc| {
+                // What this agent understands beyond keys and clicks.
+                dc.send_string(Some(r#"{"t":"caps","text":true}"#));
                 if let Some(msg) = latest.lock().unwrap().as_deref() {
                     dc.send_string(Some(msg));
                 }
@@ -714,7 +716,12 @@ fn wire_data_channel(
                 });
             }
             _ => match serde_json::from_value::<InputEvent>(v) {
-                Ok(ev) => {
+                Ok(mut ev) => {
+                    if let InputEvent::Text { s } = &mut ev {
+                        if s.chars().count() > crate::input::MAX_TEXT {
+                            *s = s.chars().take(crate::input::MAX_TEXT).collect();
+                        }
+                    }
                     let _ = links.input.send(ev);
                 }
                 Err(e) => tracing::debug!("bad input message: {e}"),

@@ -20,7 +20,8 @@ browser ──WebRTC (UDP, DTLS-SRTP)── direct or via TURN ──► agent o
 | `agent/` | Rust agent: GStreamer pipeline, WebRTC, clipboard, file transfer; OS-specific parts in `agent/src/platform/` |
 | `apps/server/` | NestJS service: signaling for agents and browsers, accounts and dashboard API, TURN credentials, serves the web app; PostgreSQL via Prisma |
 | `apps/web/` | React web app (Vite, Tailwind, shadcn/ui): login, dashboard, the remote-desktop page (`src/remote/`: WebRTC, input, cursor, files as plain TS) |
-| `packages/protocol/` | The end-to-end auth handshake, shared by the web app and the server tests |
+| `packages/protocol/` | The end-to-end auth handshake, shared by the web app and the server tests; `test-vector.txt` and `pass-vector.json` (from `scripts/pass-vector.mjs`) are checked by every agent's tests |
+| `android/` | Android app that shares the phone's screen (Kotlin, libwebrtc, accessibility-service input) |
 | `deploy/agent/` | End-user side: agent installer, systemd units, headless Xorg config |
 | `deploy/server/` | Hosted-service side: server installer, Caddy, coturn, PostgreSQL, service unit + env template |
 | `scripts/dev.sh` | Whole stack locally in one command |
@@ -354,6 +355,77 @@ SYSTEM and Administrators only (an earlier per-user install's device id and key
 are taken over). Uploads go to the signed-in user's Downloads. Logs:
 `%ProgramData%\rdesk\agent.log` and `service.log`. Windows 10 1703+ / Server 2019+.
 
+## Phones and tablets (Android, iPhone)
+
+The web app works in mobile browsers. It can be added to the home screen as
+an app (it has a web app manifest). On a touch screen the remote session
+works like a trackpad:
+- One finger moves the pointer; a tap clicks.
+- Press and hold, then move, to drag.
+- Two fingers: drag to scroll, tap to right-click, pinch to zoom the view.
+  While zoomed, the view follows the pointer.
+
+**Keys** opens the phone's keyboard with a row of keys phones lack: Esc,
+Tab, arrows, Del, Home/End, PgUp/PgDn and F1–F12. Its Ctrl/Alt/Shift/Super
+modifiers apply to the next key, so Ctrl then C sends Ctrl+C. Typed text
+reaches the remote in any language, Chinese from an IME and emoji included:
+current agents type it themselves (`{t:'text'}`). Older agents get it as
+key presses (US layout) and a clipboard paste for the rest.
+
+## Android (share a phone's screen)
+
+`android/` is a native app (Kotlin) that makes an Android phone or tablet a
+desktop like the others: it speaks the agent protocol (register, status,
+challenge/MAC handshake, MACed offer, connect passes, enrollment), captures the
+screen with MediaProjection into Google's libwebrtc
+(`io.getstream:stream-webrtc-android`, hardware H.264 preferred, VP8 when the
+phone has no H.264 encoder) and takes input through an accessibility service.
+Viewing it works from any browser, desktop or phone.
+
+**Install (sideload).** `.github/workflows/android.yml` runs the unit tests,
+starts the app on an emulator and publishes `rdesk-agent-android.apk` to the
+`nightly` release. Copy it to the phone and open it (allow "Install unknown
+apps" for the browser or file manager when asked). Android 8.0+.
+Without a signing-key secret (see the workflow) the APK is a debug build with
+a throwaway key: uninstall the old one before installing a newer build.
+Building locally needs JDK 17, the Android SDK (platform 35) and Gradle 8.10+:
+`cd android && gradle testDebugUnitTest assembleDebug`.
+
+**Set up.** Enter the server (`https://rdesk.example.com`, or
+`http://10.0.2.2:8080` for a local dev server from the emulator) and,
+optionally, a dashboard token (`rdt_…`) to add the phone to an account; Save.
+The app creates the device id and key on the phone. "Copy link" / "Send link…"
+gives the connect link (`<web>/c/<id>#k=<key>`); "New key" replaces it.
+
+**Permissions.**
+- *Screen capture*: asked each time you tap Start sharing (Android lets the
+  consent be used only once). Sharing runs as a foreground service with a
+  notification and a Stop button; Android's own screen-sharing indicator shows
+  too.
+- *Remote control* (optional): turn on "rdesk remote control" under Settings >
+  Accessibility. Without it, viewers can only watch. Android 13+ may first make
+  you allow "restricted settings" for sideloaded apps (App info > ⋮).
+- *Notifications* (Android 13+): for the sharing notification and dashboard
+  messages.
+
+**Input.** A click is a tap; holding is a long press; a drag is a swipe (sent
+when the button is released, with any pause before moving kept, so
+long-press-and-drag works); the wheel scrolls by swiping. Right click or
+Escape = Back, middle click or the Windows/Meta key = Home, Alt+Tab or the
+Menu key = Recents, F1 = notifications. Text from the web viewer's phone keyboard (any language, `{t:'text'}`),
+keys typed on a US layout and pasted text go into the focused field with
+ACTION_SET_TEXT; Backspace,
+Delete, Enter, ←/→ and Ctrl+A work too. Dashboard actions: message (a
+notification) and lock (Android 9+, with remote control on).
+
+**Limits.** No clipboard sync back to the browser, file transfer, audio,
+cursor overlay or screen resize from the browser (the video is the phone's
+screen, at most 1920 px on the long side; rotation changes the stream size).
+Input is gesture injection, so games and apps that block accessibility input,
+and secure screens (lock screen PIN pad, some banking apps, which also show
+black in the capture), can't be controlled. No auto-update yet. Android may
+stop the service under heavy battery saving; it does not start on boot.
+
 ## Agent updates
 
 Agents update themselves from builds CI signed:
@@ -445,10 +517,12 @@ and jitter-buffer delay.
   behind `platform::Desktop` in `agent/src/platform/`; everything else is
   shared. Backends: Linux/X11, Windows and macOS (first phase, below).
   Wayland (PipeWire + libei) would be a second Linux backend. To type-check
-  for macOS on Linux: `CC_aarch64_apple_darwin=$PWD/scripts/fakecc
+  for macOS on Linux: `CC_aarch64_apple_darwin=$PWD/../scripts/fakecc
   AR_aarch64_apple_darwin=ar PKG_CONFIG_ALLOW_CROSS=1 cargo check --target
   aarch64-apple-darwin` in `agent/` (`scripts/fakecc` stands in for a C
-  compiler, since checking never links).
+  compiler, since checking never links). The same with
+  `CC_x86_64_pc_windows_gnu`/`AR_x86_64_pc_windows_gnu` and `--target
+  x86_64-pc-windows-gnu` checks the Windows code.
 - **macOS** (`agent/src/platform/macos/`), first phase, Apple silicon:
   - *How it works:*
     - captures the main display with `avfvideosrc`, with the pointer drawn
@@ -457,7 +531,8 @@ and jitter-buffer delay.
       double-clicks included;
     - watches the clipboard through `NSPasteboard`'s change count;
     - actions: message (a dialog) and lock (Ctrl+Cmd+Q).
-  - *Setup:* the agent uses Homebrew's GStreamer (`brew install gstreamer`),
+  - *Setup:* the agent uses Homebrew's GStreamer (`brew install gstreamer
+    libnice-gstreamer`),
     and CI publishes `rdesk-agent-macos-arm64` to the nightly release.
     `rdesk-agent install` (no sudo) copies it to
     `~/Library/Application Support/rdesk/agent` and adds a LaunchAgent

@@ -1,8 +1,9 @@
 # Builds and tests the agent on macOS (Apple silicon) and checks that every
 # GStreamer element the stream needs loads (`rdesk-agent check`).
-# First phase: the agent uses Homebrew's GStreamer (`brew install gstreamer`
-# on the Mac); a package with GStreamer inside comes later. The build is
-# published to the nightly release as rdesk-agent-macos-arm64.
+# First phase: the agent uses Homebrew's GStreamer (on the Mac:
+# `brew install gstreamer libnice-gstreamer`); a package with GStreamer inside
+# comes later. The build is published to the nightly release as
+# rdesk-agent-macos-arm64.
 name: macos
 
 on:
@@ -26,7 +27,8 @@ jobs:
 
       - name: Install GStreamer (Homebrew)
         run: |
-          brew install --quiet gstreamer pkgconf
+          # libnice-gstreamer: the ICE elements (nicesrc/nicesink) live in their own formula.
+          brew install --quiet gstreamer libnice-gstreamer pkgconf
           gst-inspect-1.0 --version
 
       - uses: Swatinem/rust-cache@v2

@@ -9,11 +9,33 @@ import { api } from '@/lib/api';
 import { useMedia } from '@/lib/media';
 import { plainFiles } from '@/remote/files';
 import { RemoteController, type Status } from '@/remote/session';
-import { attachSoftKeyboard } from '@/remote/softkeys';
+import { attachSoftKeyboard, tap } from '@/remote/softkeys';
 import { makeDraggable } from '@/remote/toolbar';
 import '@/remote/remote.css';
 
 const keySlot = (id: string) => `rdesk.key.${id}`;
+
+/** The keys row above the phone keyboard: modifiers (sticky), then keys phones lack. */
+const MOD_KEYS = [
+  { code: 'ControlLeft', label: 'Ctrl' },
+  { code: 'AltLeft', label: 'Alt' },
+  { code: 'ShiftLeft', label: 'Shift' },
+  { code: 'MetaLeft', label: 'Super' },
+];
+const SPECIAL_KEYS: { code: string; label: string; title?: string }[] = [
+  { code: 'Escape', label: 'Esc' },
+  { code: 'Tab', label: 'Tab' },
+  { code: 'ArrowLeft', label: '←', title: 'Left' },
+  { code: 'ArrowUp', label: '↑', title: 'Up' },
+  { code: 'ArrowDown', label: '↓', title: 'Down' },
+  { code: 'ArrowRight', label: '→', title: 'Right' },
+  { code: 'Delete', label: 'Del' },
+  { code: 'Home', label: 'Home' },
+  { code: 'End', label: 'End' },
+  { code: 'PageUp', label: 'PgUp' },
+  { code: 'PageDown', label: 'PgDn' },
+  ...Array.from({ length: 12 }, (_, i) => ({ code: `F${i + 1}`, label: `F${i + 1}` })),
+];
 
 /**
  * The device key from the link's #k=, remembered for this tab only
@@ -63,6 +85,22 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
   const touch = useMedia('(pointer: coarse)');
   const keysRef = useRef<HTMLTextAreaElement>(null);
   const [keys, setKeys] = useState(false);
+  // Modifiers armed on the keys row; they apply to the next key, then clear.
+  const [mods, setMods] = useState<string[]>([]);
+  const modsRef = useRef<string[]>([]);
+  const armMods = (m: string[]) => {
+    modsRef.current = m;
+    setMods(m);
+  };
+  const takeMods = () => {
+    const m = modsRef.current;
+    if (m.length) armMods([]);
+    return m;
+  };
+  const pressKey = (code: string) => {
+    const send = (msg: object) => ctlRef.current?.input(msg);
+    tap(send, code, takeMods());
+  };
   const [hint, setHint] = useState(true);
   const [rtt, setRtt] = useState<number | null>(null);
   const [name, setName] = useState<string | null>(null);
@@ -114,8 +152,13 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
 
   useEffect(() => {
     if (!touch || !keysRef.current) return;
-    return attachSoftKeyboard(keysRef.current, (msg) => ctlRef.current?.input(msg));
-  }, [touch]);
+    return attachSoftKeyboard(
+      keysRef.current,
+      (msg) => ctlRef.current?.input(msg),
+      () => ({ textInput: ctlRef.current?.typesText ?? false, mods: takeMods() }),
+    );
+    // The field exists only once the session's toolbar shows.
+  }, [touch, toolbar]);
 
   function toggleKeys() {
     const f = keysRef.current;
@@ -214,7 +257,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
       : status;
 
   return (
-    <div className={`remote dark ${touch && toolbar ? 'touch' : ''}`}>
+    <div className={`remote dark ${touch && toolbar ? 'touch' : ''} ${touch && toolbar && keys ? 'keys' : ''}`}>
       <video
         ref={videoRef}
         className="screen"
@@ -282,6 +325,26 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
             onFocus={() => setKeys(true)}
             onBlur={() => setKeys(false)}
           />
+          {keys && (
+            <div className="keysrow" role="toolbar" aria-label="Special keys" onPointerDown={(e) => e.preventDefault()}>
+              {MOD_KEYS.map((m) => (
+                <button
+                  key={m.code}
+                  type="button"
+                  className={mods.includes(m.code) ? 'on' : ''}
+                  aria-pressed={mods.includes(m.code)}
+                  onClick={() => armMods(mods.includes(m.code) ? mods.filter((x) => x !== m.code) : [...mods, m.code])}
+                >
+                  {m.label}
+                </button>
+              ))}
+              {SPECIAL_KEYS.map((k) => (
+                <button key={k.code} type="button" aria-label={k.title ?? k.code} onClick={() => pressKey(k.code)}>
+                  {k.label}
+                </button>
+              ))}
+            </div>
+          )}
           <nav className="touchbar" aria-label="Session controls">
             <button type="button" className={keys ? 'on' : ''} aria-pressed={keys} onPointerDown={(e) => e.preventDefault()} onClick={toggleKeys}>
               <Keyboard />

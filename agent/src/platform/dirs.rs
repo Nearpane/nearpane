@@ -26,6 +26,7 @@ pub fn config() -> Result<PathBuf> {
 
 /// Base for per-user data that isn't settings (the agent adds `rdesk/`):
 /// staged updates on Linux.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn data() -> Result<PathBuf> {
     if cfg!(windows) {
         return env_dir("LOCALAPPDATA");

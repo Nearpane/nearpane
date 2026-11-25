@@ -96,6 +96,11 @@ export class RemoteController {
     this.session?.sendInput(msg);
   }
 
+  /** Whether the agent types text itself (`{t:'text'}`), whatever its keyboard layout. */
+  get typesText() {
+    return this.session?.caps.text ?? false;
+  }
+
   /** A right click where the remote pointer is now. */
   rightClick() {
     this.session?.sendInput({ t: 'md', b: 2 });
@@ -205,6 +210,8 @@ class Session {
   fatal = '';
   closed = false;
   files: FileChannel | null = null;
+  /** What the agent said it understands beyond keys and clicks. */
+  caps = { text: false };
   private ws!: WebSocket;
   private pc: RTCPeerConnection | null = null;
   private channels: Channels = {};
@@ -382,7 +389,9 @@ class Session {
   }
 
   private onAgentMessage(msg: any) {
-    if (msg.t === 'cursor') {
+    if (msg.t === 'caps') {
+      this.caps = { text: msg.text === true };
+    } else if (msg.t === 'cursor') {
       this.ctl.cursor.set(msg);
     } else if (msg.t === 'rate') {
       this.rate = msg;
