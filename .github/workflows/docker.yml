@@ -1,23 +1,25 @@
-# Builds the two images (apps/server/Dockerfile: the API; apps/web/Dockerfile:
-# the web app) and checks them together the way compose runs them: PostgreSQL,
-# the API (migrations apply on start), the web app, and Caddy in front with
-# the real routing (deploy/docker/routes.caddy), over plain HTTP.
+# The two images (apps/server/Dockerfile: the API; apps/web/Dockerfile: the
+# web app), checked the two ways they're deployed, then published:
+#   compose     PostgreSQL, API, web app, Caddy with deploy/docker/routes.caddy
+#   kubernetes  deploy/k8s on a kind cluster behind Traefik
+# Both run .github/scripts/check-deploy.sh. On main, the images go to the
+# GitHub Container Registry as ghcr.io/<owner>/rdesk-api and rdesk-web
+# (:latest and :<commit>), which deploy/k8s pulls.
 name: docker
 
 on:
   push:
     branches: [main]
-    paths: ['apps/**', 'packages/**', 'pnpm-lock.yaml', '.dockerignore', 'deploy/docker/**', 'deploy/server/rdesk-updates-sync.mjs', '.github/workflows/docker.yml']
+    paths: ['apps/**', 'packages/**', 'pnpm-lock.yaml', '.dockerignore', 'deploy/docker/**', 'deploy/k8s/**', 'deploy/server/rdesk-updates-sync.mjs', '.github/workflows/docker.yml', '.github/scripts/check-deploy.sh']
   pull_request:
-    paths: ['apps/**', 'packages/**', 'pnpm-lock.yaml', '.dockerignore', 'deploy/docker/**', '.github/workflows/docker.yml']
+    paths: ['apps/**', 'packages/**', 'pnpm-lock.yaml', '.dockerignore', 'deploy/docker/**', 'deploy/k8s/**', '.github/workflows/docker.yml', '.github/scripts/check-deploy.sh']
   workflow_dispatch:
 
 jobs:
-  images:
+  compose:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: docker/setup-buildx-action@v3
 
       - name: Build the API image
@@ -56,28 +58,114 @@ jobs:
 
       - name: Check
         run: |
-          set -x
-          # The web app, and its router's paths, from the web container.
-          curl -fsS http://127.0.0.1:8080/ | grep -q '<div id="root">'
-          curl -fsS http://127.0.0.1:8080/desktops/someid | grep -q '<div id="root">'
-          curl -fsS -o /dev/null http://127.0.0.1:8080/manifest.webmanifest
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/assets/none.js)" = 404
-          # API paths from the API container.
-          curl -fsS http://127.0.0.1:8080/healthz | grep -q '"ok":true'
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/me)" = 401
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/updates/none.json)" = 404
-          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
-            -d '{"email":"ci@example.com","password":"a long enough password"}' http://127.0.0.1:8080/api/signup)" = 200
-          # The signaling websocket through the proxy (an unknown agent: the server answers "offline").
-          # (curl stays connected after the upgrade, hence the time limit.)
-          test "$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
-            -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
-            'http://127.0.0.1:8080/ws/client?id=nobodyhere123' || true)" = 101
+          .github/scripts/check-deploy.sh http://127.0.0.1:8080
           docker logs api 2>&1 | grep -q 'Applying migration'
           docker inspect --format '{{.Config.User}}' rdesk-api:ci | grep -qx node
-          docker inspect --format '{{.Config.User}}' rdesk-web:ci | grep -qx 1000:1000
+          docker inspect --format '{{.Config.User}}' rdesk-web:ci | grep -qx 101
           for i in api web; do echo "$i image: $(docker image inspect rdesk-$i:ci --format '{{.Size}}' | numfmt --to=iec)"; done
 
       - name: Logs on failure
         if: failure()
         run: for c in api web caddy; do echo "== $c"; docker logs $c 2>&1 | tail -30; done
+
+  kubernetes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      # Same builds as above, from the shared cache.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/server/Dockerfile
+          load: true
+          tags: rdesk-api:ci
+          cache-from: type=gha,scope=api
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          load: true
+          tags: rdesk-web:ci
+          cache-from: type=gha,scope=web
+
+      - name: Cluster (kind) with Traefik
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: rdesk
+      - run: |
+          kind load docker-image rdesk-api:ci rdesk-web:ci --name rdesk
+          helm repo add traefik https://traefik.github.io/charts >/dev/null
+          helm install traefik traefik/traefik -n traefik --create-namespace --set service.type=ClusterIP --wait
+
+      - name: Deploy deploy/k8s
+        run: |
+          # deploy/k8s as it is, with this run's images and throwaway secrets.
+          mkdir -p /tmp/overlay && cp -r deploy/k8s /tmp/overlay/base
+          printf 'DB_PASSWORD=%s\nTURN_SECRET=%s\nGITHUB_TOKEN=\n' "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" > /tmp/overlay/base/secrets.env
+          cat > /tmp/overlay/kustomization.yaml <<'YAML'
+          resources: [base]
+          images:
+            - { name: ghcr.io/nearpane/rdesk-api, newName: rdesk-api, newTag: ci }
+            - { name: ghcr.io/nearpane/rdesk-web, newName: rdesk-web, newTag: ci }
+          YAML
+          kubectl apply -k /tmp/overlay
+          kubectl -n rdesk rollout status statefulset/postgres --timeout=300s
+          kubectl -n rdesk rollout status deployment/api --timeout=300s
+          kubectl -n rdesk rollout status deployment/web --timeout=300s
+
+      - name: Check through Traefik
+        run: |
+          kubectl -n traefik port-forward svc/traefik 8443:443 >/dev/null &
+          sleep 3
+          # The Ingress's host over HTTPS (Traefik's default certificate here).
+          CURL_OPTS="-k --resolve rdesk.example.com:8443:127.0.0.1" ORIGIN=https://rdesk.example.com:8443 \
+            .github/scripts/check-deploy.sh https://rdesk.example.com:8443
+          kubectl -n rdesk logs deploy/api -c api | grep -q 'Applying migration'
+          kubectl -n rdesk logs deploy/api -c updates | grep -q 'UPDATES_REPO not set'
+
+      - name: State on failure
+        if: failure()
+        run: |
+          kubectl -n rdesk get all,ingress
+          kubectl -n rdesk describe pods | tail -60
+          for c in api updates; do kubectl -n rdesk logs deploy/api -c $c --tail=30 || true; done
+          kubectl -n traefik logs deploy/traefik --tail=30 || true
+
+  publish:
+    needs: [compose, kubernetes]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Image names
+        id: names
+        run: echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/server/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ steps.names.outputs.owner }}/rdesk-api:latest
+            ghcr.io/${{ steps.names.outputs.owner }}/rdesk-api:${{ github.sha }}
+          cache-from: type=gha,scope=api
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:latest
+            ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:${{ github.sha }}
+          cache-from: type=gha,scope=web

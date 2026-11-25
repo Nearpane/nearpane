@@ -1,0 +1,29 @@
+# Traefik (any ingress controller works the same way): the API's paths to the
+# API, everything else to the web app, on one domain, so the app's session
+# cookie and same-origin checks work as they are. Websockets (/ws/) pass
+# through as they are.
+#
+# HTTPS: the certificate goes in the Secret named under tls, e.g. from
+# cert-manager (uncomment its annotation and name your ClusterIssuer), or
+# leave tls out and let Traefik's own ACME resolver handle the entrypoint.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rdesk
+  annotations:
+    # cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [rdesk.example.com]
+      secretName: rdesk-tls
+  rules:
+    - host: rdesk.example.com
+      http:
+        paths:
+          - { path: /api, pathType: Prefix, backend: { service: { name: api, port: { name: http } } } }
+          - { path: /ws, pathType: Prefix, backend: { service: { name: api, port: { name: http } } } }
+          - { path: /updates, pathType: Prefix, backend: { service: { name: api, port: { name: http } } } }
+          - { path: /download, pathType: Prefix, backend: { service: { name: api, port: { name: http } } } }
+          - { path: /healthz, pathType: Exact, backend: { service: { name: api, port: { name: http } } } }
+          - { path: /, pathType: Prefix, backend: { service: { name: web, port: { name: http } } } }

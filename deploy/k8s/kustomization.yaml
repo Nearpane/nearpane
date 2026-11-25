@@ -1,0 +1,42 @@
+# rdesk on Kubernetes, behind Traefik:
+#
+#   cp secrets.env.example secrets.env   # fill it in (never committed)
+#   # edit config.properties and ingress.yaml (your domain), and the images below
+#   kubectl apply -k deploy/k8s
+#
+# What runs: the API (one replica: signaling keeps who is online in memory),
+# the web app, PostgreSQL, and an Ingress that sends the API paths to the API
+# and the rest to the web app, on one domain. TURN is optional (turn.yaml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: rdesk
+
+resources:
+  - namespace.yaml
+  - api.yaml
+  - web.yaml
+  - ingress.yaml
+  # A small PostgreSQL in the cluster. Using a managed one instead? Drop this
+  # and set DATABASE_URL in secrets.env (see api.yaml).
+  - postgres.yaml
+  # The TURN relay, on a node with a public address (see turn.yaml).
+  # - turn.yaml
+
+configMapGenerator:
+  - name: rdesk-config
+    envs: [config.properties]
+
+secretGenerator:
+  - name: rdesk-secrets
+    envs: [secrets.env]
+
+# The images CI publishes on every push to main (GitHub Container Registry).
+# The repository is private, so the cluster needs a pull secret for ghcr.io
+# (see the README); or push the images to your own registry and name it here.
+images:
+  - name: rdesk-api
+    newName: ghcr.io/nearpane/rdesk-api
+    newTag: latest
+  - name: rdesk-web
+    newName: ghcr.io/nearpane/rdesk-web
+    newTag: latest

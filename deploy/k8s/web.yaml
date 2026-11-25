@@ -1,0 +1,42 @@
+# The rdesk web app (apps/web/Dockerfile): static files from nginx. Stateless,
+# so it can run several copies.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  labels: { app.kubernetes.io/name: rdesk-web }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: rdesk-web }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: rdesk-web }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      # Pulling the images from ghcr.io (a private repository); see the README.
+      imagePullSecrets: [{ name: ghcr }]
+      containers:
+        - name: web
+          image: rdesk-web
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  labels: { app.kubernetes.io/name: rdesk-web }
+spec:
+  selector: { app.kubernetes.io/name: rdesk-web }
+  ports: [{ name: http, port: 8080, targetPort: http }]

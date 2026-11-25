@@ -1,0 +1,91 @@
+# The rdesk API (apps/server/Dockerfile): accounts and dashboard API, signaling
+# websockets, agent updates and downloads. Applies database migrations when it
+# starts.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels: { app.kubernetes.io/name: rdesk-api }
+spec:
+  # Exactly one: which agents are online, and their browser sessions, live in
+  # this process's memory. Recreate, so two never overlap.
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: rdesk-api }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: rdesk-api }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000 # "node" in the image; a number, so Kubernetes can check it isn't root
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      # Pulling the images from ghcr.io (a private repository); see the README.
+      imagePullSecrets: [{ name: ghcr }]
+      containers:
+        - name: api
+          image: rdesk-api
+          ports: [{ name: http, containerPort: 8080 }]
+          envFrom:
+            - configMapRef: { name: rdesk-config }
+          env:
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: rdesk-secrets, key: DB_PASSWORD } }
+            # The in-cluster PostgreSQL (postgres.yaml). For a managed database,
+            # replace this with your URL (or a secretKeyRef to it).
+            - name: DATABASE_URL
+              value: postgresql://rdesk:$(DB_PASSWORD)@postgres:5432/rdesk
+            - name: TURN_SECRET
+              valueFrom: { secretKeyRef: { name: rdesk-secrets, key: TURN_SECRET, optional: true } }
+            - name: UPDATES_DIR
+              value: /updates
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 100m, memory: 192Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: updates, mountPath: /updates, readOnly: true }
+        # Fetches the newest signed agent builds every 15 minutes into the
+        # volume the API serves at /updates/ (agents check the signatures).
+        # Does nothing while UPDATES_REPO is empty.
+        - name: updates
+          image: rdesk-api
+          command: ["sh", "-c", "while :; do node /app/bin/rdesk-updates-sync.mjs || true; sleep 900; done"]
+          envFrom:
+            - configMapRef: { name: rdesk-config }
+          env:
+            - name: UPDATES_DIR
+              value: /updates
+            - name: GITHUB_TOKEN
+              valueFrom: { secretKeyRef: { name: rdesk-secrets, key: GITHUB_TOKEN, optional: true } }
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: updates, mountPath: /updates }
+      volumes:
+        - name: updates
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels: { app.kubernetes.io/name: rdesk-api }
+spec:
+  selector: { app.kubernetes.io/name: rdesk-api }
+  ports: [{ name: http, port: 8080, targetPort: http }]

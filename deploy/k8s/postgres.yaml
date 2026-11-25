@@ -1,0 +1,57 @@
+# A single PostgreSQL for rdesk (accounts, desktops, history). Back it up
+# like any database: kubectl -n rdesk exec postgres-0 -- pg_dump -U rdesk rdesk
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels: { app.kubernetes.io/name: rdesk-postgres }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: rdesk-postgres }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: rdesk-postgres }
+    spec:
+      securityContext:
+        runAsUser: 70 # postgres in the alpine image
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          ports: [{ name: postgres, containerPort: 5432 }]
+          env:
+            - { name: POSTGRES_USER, value: rdesk }
+            - { name: POSTGRES_DB, value: rdesk }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: rdesk-secrets, key: DB_PASSWORD } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "rdesk", "-d", "rdesk"] }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: { storage: 10Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels: { app.kubernetes.io/name: rdesk-postgres }
+spec:
+  selector: { app.kubernetes.io/name: rdesk-postgres }
+  ports: [{ name: postgres, port: 5432, targetPort: postgres }]

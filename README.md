@@ -160,7 +160,7 @@ cd agent && RDESK_PROD_SIGNAL_URL=wss://rdesk.example.com cargo build --release
 Another way to run the hosted service, with Docker Compose:
 - PostgreSQL;
 - the **API** (`apps/server/Dockerfile`: accounts, signaling, updates);
-- the **web app** (`apps/web/Dockerfile`: static files served by Caddy);
+- the **web app** (`apps/web/Dockerfile`: static files served by nginx);
 - Caddy in front for HTTPS. It sends `/api`, `/ws`, `/updates`, `/download`
   and `/healthz` to the API and everything else to the web app
   (`deploy/docker/routes.caddy`). Both stay on one domain, so the session
@@ -196,12 +196,51 @@ docker build -f apps/web/Dockerfile -t rdesk-web .
 
 - **`rdesk-api`:** needs only `DATABASE_URL`, applies migrations on start,
   and serves plain HTTP on 8080.
-- **`rdesk-web`:** serves the app on 8080. Unknown paths get `index.html`;
-  hashed assets are cached for good.
+- **`rdesk-web`:** serves the app with nginx on 8080. Unknown paths get
+  `index.html`; hashed assets are cached for good.
 - **In front:** a proxy that routes like `routes.caddy` and terminates TLS,
   with `TRUST_PROXY` on the API set to that proxy's address range
   (`uniquelocal` for a private network).
 - **TURN over TLS on 443** is only part of the `install-server.sh` setup.
+
+### On Kubernetes (Traefik)
+
+`deploy/k8s` is a kustomize folder:
+- **`api`:** exactly one replica, since signaling keeps who is online in
+  memory. It has a sidecar that fetches agent updates.
+- **`web`:** two replicas.
+- **`postgres`:** a StatefulSet.
+- **An Ingress for Traefik:** API paths go to `api`, everything else to
+  `web`, on one domain.
+- **`turn.yaml`:** optional. coturn on the host network of one node, because
+  TURN needs a large UDP port range that a Service can't expose.
+
+```bash
+cd deploy/k8s
+cp secrets.env.example secrets.env     # DB_PASSWORD, TURN_SECRET, GITHUB_TOKEN
+# your domain in ingress.yaml; settings in config.properties
+kubectl apply -k .
+```
+
+- **Images:** CI publishes `ghcr.io/<owner>/rdesk-api` and `rdesk-web`
+  (`:latest` and `:<commit>`) on every push to `main`. The repository is
+  private, so the cluster needs a pull secret:
+  - `kubectl -n rdesk create secret docker-registry ghcr
+    --docker-server=ghcr.io --docker-username=<user>
+    --docker-password=<token with read:packages>`;
+  - the pods already refer to a secret named `ghcr`. Or push the images to
+    your own registry and set it under `images:` in `kustomization.yaml`.
+- **HTTPS:** cert-manager (the annotation in `ingress.yaml`, certificate in
+  the `rdesk-tls` Secret), or Traefik's own ACME resolver.
+- **Database:** a managed one works too. Drop `postgres.yaml` and set
+  `DATABASE_URL` in `api.yaml`.
+- **Client addresses:** the API trusts forwarded headers from private
+  addresses (`TRUST_PROXY=uniquelocal`, where the ingress pods are). For real
+  client addresses, Traefik's Service needs `externalTrafficPolicy: Local` (or
+  the PROXY protocol from your load balancer).
+- **Tested:** CI deploys this folder on a kind cluster behind Traefik and
+  checks it end to end, with the same checks as the Compose setup
+  (`.github/scripts/check-deploy.sh`).
 
 ## Accounts and the dashboard
 

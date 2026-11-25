@@ -1,0 +1,58 @@
+# Optional: the TURN relay (coturn), for viewers whose network blocks direct
+# UDP. It hands out relay ports from a large UDP range, which a Service can't
+# expose, so it runs on the host network of one node with a public address:
+#
+#   kubectl label node <node> rdesk/turn=true
+#
+# Open 3478 tcp+udp and 49152-65535/udp to that node, set TURN_SECRET in
+# secrets.env and TURN_URLS in config.properties (the node's public address),
+# then add turn.yaml to kustomization.yaml.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: turn
+  labels: { app.kubernetes.io/name: rdesk-turn }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: rdesk-turn }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: rdesk-turn }
+    spec:
+      hostNetwork: true
+      nodeSelector: { rdesk/turn: "true" }
+      containers:
+        - name: coturn
+          image: coturn/coturn:4.6
+          env:
+            - name: TURN_SECRET
+              valueFrom: { secretKeyRef: { name: rdesk-secrets, key: TURN_SECRET } }
+          args:
+            - -n
+            - --log-file=stdout
+            - --listening-port=3478
+            - --min-port=49152
+            - --max-port=65535
+            - --fingerprint
+            - --use-auth-secret
+            - --static-auth-secret=$(TURN_SECRET)
+            - --realm=rdesk
+            - --total-quota=300
+            - --stale-nonce=600
+            - --no-cli
+            - --no-tls
+            - --no-dtls
+            - --no-multicast-peers
+            # Never relay into private networks (the cluster's or the node's).
+            - --denied-peer-ip=10.0.0.0-10.255.255.255
+            - --denied-peer-ip=172.16.0.0-172.31.255.255
+            - --denied-peer-ip=192.168.0.0-192.168.255.255
+            - --denied-peer-ip=127.0.0.0-127.255.255.255
+            - --denied-peer-ip=169.254.0.0-169.254.255.255
+            - --denied-peer-ip=::1
+            - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 512Mi }

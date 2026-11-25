@@ -16,6 +16,11 @@ const repo = process.env.UPDATES_REPO ?? '';
 const tag = process.env.UPDATES_TAG || 'nightly';
 const dir = process.env.UPDATES_DIR || '/opt/rdesk/updates';
 const token = process.env.GITHUB_TOKEN ?? '';
+if (!repo) {
+  // Not set up (e.g. the Kubernetes sidecar without UPDATES_REPO): nothing to do.
+  console.log('UPDATES_REPO not set; agent updates are off');
+  process.exit(0);
+}
 if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
   console.error('set UPDATES_REPO=owner/repo');
   process.exit(2);
