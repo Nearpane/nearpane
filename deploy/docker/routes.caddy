@@ -1,0 +1,10 @@
+# Which container answers what, on one domain (imported by Caddyfile and
+# Caddyfile.lan): the API for its paths, the web app for everything else.
+# One origin keeps the app's session cookie and same-origin checks working.
+@api path /api/* /ws/* /updates/* /download/* /healthz
+handle @api {
+	reverse_proxy api:8080
+}
+handle {
+	reverse_proxy web:8080
+}

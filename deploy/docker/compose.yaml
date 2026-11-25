@@ -1,5 +1,7 @@
-# The whole hosted service with Docker: PostgreSQL, the rdesk server, Caddy
-# (HTTPS from Let's Encrypt) and, optionally, a TURN relay and agent updates.
+# The whole hosted service with Docker: PostgreSQL, the rdesk API and web app
+# (two images, apps/server/Dockerfile and apps/web/Dockerfile), Caddy in front
+# (HTTPS from Let's Encrypt, and routes.caddy: API paths to `api`, the rest to
+# `web`) and, optionally, a TURN relay and agent updates.
 #
 #   cp .env.example .env    # then fill it in
 #   docker compose up -d --build
@@ -14,9 +16,9 @@
 
 name: rdesk
 
-x-server-build: &server-build
+x-api-build: &api-build
   context: ../..
-  dockerfile: Dockerfile
+  dockerfile: apps/server/Dockerfile
 
 services:
   db:
@@ -34,9 +36,9 @@ services:
       retries: 30
     restart: unless-stopped
 
-  server:
-    build: *server-build
-    image: rdesk-server
+  api:
+    build: *api-build
+    image: rdesk-api
     environment:
       DATABASE_URL: postgresql://rdesk:${DB_PASSWORD}@db:5432/rdesk
       # Caddy reaches it over the compose network (a private address).
@@ -55,6 +57,13 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  web:
+    build:
+      context: ../..
+      dockerfile: apps/web/Dockerfile
+    image: rdesk-web
+    restart: unless-stopped
+
   caddy:
     image: caddy:2
     ports:
@@ -65,10 +74,12 @@ services:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env}
     volumes:
       - ./${CADDYFILE:-Caddyfile}:/etc/caddy/Caddyfile:ro
+      - ./routes.caddy:/etc/caddy/routes.caddy:ro
       - caddy-data:/data
       - caddy-config:/config
     depends_on:
-      - server
+      - api
+      - web
     restart: unless-stopped
 
   # TURN relay for viewers whose network blocks direct UDP. Host networking:
@@ -132,11 +143,11 @@ services:
     restart: unless-stopped
 
   # Agent updates: copies the newest signed build from a GitHub release every
-  # 15 minutes into the volume the server offers at /updates/ (agents check the
+  # 15 minutes into the volume the API offers at /updates/ (agents check the
   # signatures themselves). Set UPDATES_REPO (and GITHUB_TOKEN if private).
   updates:
-    build: *server-build
-    image: rdesk-server
+    build: *api-build
+    image: rdesk-api
     profiles: [updates]
     entrypoint: []
     command: ["sh", "-c", "while :; do node /app/bin/rdesk-updates-sync.mjs || true; sleep 900; done"]

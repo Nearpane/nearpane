@@ -157,8 +157,14 @@ cd agent && RDESK_PROD_SIGNAL_URL=wss://rdesk.example.com cargo build --release
 
 ### With Docker
 
-Another way to run the hosted service: PostgreSQL, the server (one image: API,
-signaling, web app), and Caddy for HTTPS, all with Docker Compose:
+Another way to run the hosted service, with Docker Compose:
+- PostgreSQL;
+- the **API** (`apps/server/Dockerfile`: accounts, signaling, updates);
+- the **web app** (`apps/web/Dockerfile`: static files served by Caddy);
+- Caddy in front for HTTPS. It sends `/api`, `/ws`, `/updates`, `/download`
+  and `/healthz` to the API and everything else to the web app
+  (`deploy/docker/routes.caddy`). Both stay on one domain, so the session
+  cookie and same-origin checks need no changes.
 
 ```bash
 cd deploy/docker
@@ -180,10 +186,22 @@ docker compose --profile turn --profile updates up -d --build   # plus TURN and 
     `http://<domain>/rdesk-ca.crt`.
   - Agents get it from the dashboard's install command.
 
-The image alone (`docker build -t rdesk-server .`) needs only `DATABASE_URL`.
-It serves plain HTTP on 8080, so put a TLS proxy in front, and set
-`TRUST_PROXY` to that proxy's address range (`uniquelocal` for a private
-network). TURN over TLS on 443 is only part of the `install-server.sh` setup.
+The two images can also be run separately, for example on a container
+platform. Build both from the repository root (the pnpm workspace):
+
+```bash
+docker build -f apps/server/Dockerfile -t rdesk-api .
+docker build -f apps/web/Dockerfile -t rdesk-web .
+```
+
+- **`rdesk-api`:** needs only `DATABASE_URL`, applies migrations on start,
+  and serves plain HTTP on 8080.
+- **`rdesk-web`:** serves the app on 8080. Unknown paths get `index.html`;
+  hashed assets are cached for good.
+- **In front:** a proxy that routes like `routes.caddy` and terminates TLS,
+  with `TRUST_PROXY` on the API set to that proxy's address range
+  (`uniquelocal` for a private network).
+- **TURN over TLS on 443** is only part of the `install-server.sh` setup.
 
 ## Accounts and the dashboard
 

@@ -1,6 +1,6 @@
-# HTTPS for the rdesk server (deploy/docker/compose.yaml). Caddy gets and
+# HTTPS for the rdesk API and web app (deploy/docker/compose.yaml). Caddy gets and
 # renews the Let's Encrypt certificate for $DOMAIN on its own; websockets
 # (/ws/…) pass through reverse_proxy as they are.
 {$DOMAIN} {
-	reverse_proxy server:8080
+	import routes.caddy
 }

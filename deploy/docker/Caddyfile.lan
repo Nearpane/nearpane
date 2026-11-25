@@ -1,4 +1,4 @@
-# HTTPS for the rdesk server on a private network (deploy/docker/compose.yaml
+# HTTPS for the rdesk API and web app on a private network (deploy/docker/compose.yaml
 # with CADDYFILE=Caddyfile.lan): DNS points at a LAN address, so Let's Encrypt
 # can't reach it, and Caddy issues certificates from its own CA instead.
 # Browsers and agents trust that CA: http://$DOMAIN/rdesk-ca.crt, and the
@@ -18,7 +18,7 @@ http://{$DOMAIN} {
 		file_server
 	}
 	handle /download/* {
-		reverse_proxy server:8080
+		reverse_proxy api:8080
 	}
 	handle {
 		redir https://{$DOMAIN}{uri} permanent
@@ -26,10 +26,10 @@ http://{$DOMAIN} {
 }
 
 {$DOMAIN} {
-	reverse_proxy server:8080
+	import routes.caddy
 }
 
-# The same certificate for the rdesk server (CA_URL=http://caddy:8099/), on
+# The same certificate for the API (CA_URL=http://caddy:8099/), on
 # the compose network only: this port isn't published.
 :8099 {
 	root * /data/caddy/pki/authorities/local
