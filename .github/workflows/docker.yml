@@ -97,7 +97,10 @@ jobs:
       - run: |
           kind load docker-image rdesk-api:ci rdesk-web:ci --name rdesk
           helm repo add traefik https://traefik.github.io/charts >/dev/null
-          helm install traefik traefik/traefik -n traefik --create-namespace --set service.type=ClusterIP --wait
+          # Default values (its LoadBalancer Service stays pending on kind; the
+          # checks reach it with port-forward).
+          helm install traefik traefik/traefik -n traefik --create-namespace
+          kubectl -n traefik rollout status deployment/traefik --timeout=180s
 
       - name: Deploy deploy/k8s
         run: |
