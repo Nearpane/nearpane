@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Bootstrap script for rdesk production on DOKS.
+# Bootstrap script for rdesk staging on DOKS.
 # This creates the namespace, ServiceAccount, RBAC, and placeholder secrets.
 # See ../BOOTSTRAP.md for complete instructions and manual steps.
 set -euo pipefail
+
+# Work from script directory
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
 
 NAMESPACE="${NAMESPACE:-rdesk}"
 SA_NAME="${SA_NAME:-rdesk-deploy}"
@@ -71,20 +75,16 @@ sleep 3
 echo "==> Generating application secrets..."
 TURN_SECRET=$(openssl rand -hex 32)
 
-cat > /tmp/secrets.env <<EOF
-TURN_SECRET=$TURN_SECRET
-GITHUB_TOKEN=
-EOF
-
-kubectl create configmap rdesk-secrets-source \
-  --from-file=secrets.env=/tmp/secrets.env \
+# Create a Secret (not ConfigMap) for sensitive data
+kubectl create secret generic rdesk-secrets \
+  --from-literal=TURN_SECRET="$TURN_SECRET" \
+  --from-literal=GITHUB_TOKEN="" \
   --namespace=${NAMESPACE} \
   --dry-run=client -o yaml | kubectl apply -f -
 
-rm /tmp/secrets.env
 unset TURN_SECRET
 
-echo "✓ Application secrets created in ConfigMap: rdesk-secrets-source"
+echo "✓ Application secrets created in Secret: rdesk-secrets"
 
 # 3b. Create database secret placeholder (must be filled with actual Neon URL)
 echo "==> Creating database secret placeholder..."
@@ -111,7 +111,7 @@ fi
 echo
 echo "==> Generating kubeconfig for CI..."
 KUBECONFIG_FILE="/tmp/${SA_NAME}-kubeconfig.yaml"
-./deploy/k8s/scripts/create-kubeconfig.sh "${NAMESPACE}" "${SA_NAME}" "${SA_NAME}-token" > "$KUBECONFIG_FILE"
+"$SCRIPT_DIR/create-kubeconfig.sh" "${NAMESPACE}" "${SA_NAME}" "${SA_NAME}-token" > "$KUBECONFIG_FILE"
 echo "✓ Kubeconfig saved to: $KUBECONFIG_FILE"
 echo
 
@@ -149,9 +149,7 @@ echo "   - turn.askbeam.app A -> <node-public-ip> (get with: kubectl get nodes -
 echo
 echo "6. Deploy manually once to verify:"
 echo "   cd deploy/k8s/overlays/staging"
-echo "   kubectl get configmap rdesk-secrets-source -n ${NAMESPACE} -o jsonpath='{.data.secrets\.env}' > secrets.env"
 echo "   kubectl apply -k ."
-echo "   rm secrets.env"
 echo
 echo "7. Push to 'main' branch to trigger CI/CD"
 echo

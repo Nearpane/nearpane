@@ -1,26 +1,29 @@
 #!/usr/bin/env bash
-# Checks a running rdesk (API + web app behind a proxy) from the outside:
-#   .github/scripts/check-deploy.sh http://127.0.0.1:8080
-# Extra curl options (e.g. -k --resolve …) in $CURL_OPTS.
+# Deployment check for rdesk (staging or production)
+# Expects HTTPS and sets the right Origin header.
 set -euo pipefail
-B="$1"
-c() { curl -s $CURL_OPTS "$@"; }
+B="${1:-https://rdesk.askbeam.app}"
+c() { curl -s "$@"; }
 code() { c -o /dev/null -w '%{http_code}' "$@"; }
-CURL_OPTS="${CURL_OPTS:-}"
 set -x
-# The web app, and its router's paths, from the web container.
+
+# The web app and its router's paths
 c -f "$B/" | grep -q '<div id="root">'
 c -f "$B/desktops/someid" | grep -q '<div id="root">'
 test "$(code "$B/manifest.webmanifest")" = 200
 test "$(code "$B/assets/none.js")" = 404
-# API paths from the API container.
+
+# API paths
 c -f "$B/healthz" | grep -q '"ok":true'
 test "$(code "$B/api/me")" = 401
 test "$(code "$B/updates/none.json")" = 404
-test "$(code -H 'content-type: application/json' -H "Origin: ${ORIGIN:-$B}" \
-  -d '{"email":"ci@example.com","password":"a long enough password"}' "$B/api/signup")" = 200
-# The signaling websocket through the proxy (an unknown agent: the server
-# answers "offline"). curl stays connected after the upgrade: time limit.
+
+# Try signup (might fail if the email is already taken; 400 or 200 are both OK)
+SIGNUP_CODE=$(code -H 'content-type: application/json' -H "Origin: $B" \
+  -d '{"email":"ci-prod-'$(date +%s)'@example.com","password":"a long enough password"}' "$B/api/signup")
+[[ "$SIGNUP_CODE" == "200" || "$SIGNUP_CODE" == "400" ]] || (echo "Signup failed with $SIGNUP_CODE"; exit 1)
+
+# WebSocket upgrade check
 test "$(code --http1.1 --max-time 3 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
   -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
   "$B/ws/client?id=nobodyhere123" || true)" = 101

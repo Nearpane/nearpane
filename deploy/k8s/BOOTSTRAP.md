@@ -153,7 +153,7 @@ rm /tmp/secrets.env
 unset TURN_SECRET
 ```
 
-**Note:** CI's kustomize build references `secrets.env` as a local file. We work around this by extracting it from the ConfigMap during deployment (see the CD job).
+**Note:** Secrets are created directly in the cluster (not via kustomization secretGenerator), so CI doesn't need to extract them.
 
 ### Database Connection (Neon Postgres)
 

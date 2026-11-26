@@ -34,12 +34,9 @@ configMapGenerator:
       - UPDATES_REPO=
       - CA_URL=
 
-secretGenerator:
-  # Production secrets come from secrets.env in the cluster (created by bootstrap).
-  # CI does not set them; they're created once and left in place.
-  # DATABASE_URL and DIRECT_URL (optional, for migrations) are in a separate secret.
-  - name: rdesk-secrets
-    envs: [secrets.env]
+# Secrets are created directly in the cluster by bootstrap (not via secretGenerator).
+# - rdesk-secrets: TURN_SECRET, GITHUB_TOKEN (created by bootstrap-cluster.sh)
+# - rdesk-db-secret: DATABASE_URL, DIRECT_URL (created manually, see BOOTSTRAP.md)
 
 patches:
   # Staging host: rdesk.askbeam.app

@@ -193,30 +193,14 @@ jobs:
         env:
           KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
 
-      - name: Prepare overlay with secrets
-        run: |
-          cd deploy/k8s/overlays/staging
-          # Extract secrets.env from the cluster ConfigMap (created by bootstrap)
-          kubectl get configmap rdesk-secrets-source -n rdesk -o jsonpath='{.data.secrets\.env}' > secrets.env
-          # Verify it's not empty
-          test -s secrets.env || (echo "secrets.env is empty or missing from cluster"; exit 1)
-
       - name: Set image tags to commit SHA
         run: |
           cd deploy/k8s/overlays/staging
           OWNER=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')
-          # Update kustomization.yaml with SHA-tagged images
-          cat >> kustomization.yaml <<EOF
-
-          # Images pinned to this commit (overriding the placeholder tags above)
-          images:
-            - name: rdesk-api
-              newName: ghcr.io/${OWNER}/rdesk-api
-              newTag: ${{ github.sha }}
-            - name: rdesk-web
-              newName: ghcr.io/${OWNER}/rdesk-web
-              newTag: ${{ github.sha }}
-          EOF
+          # Update images to SHA-tagged versions using kustomize edit
+          kubectl kustomize edit set image \
+            rdesk-api=ghcr.io/${OWNER}/rdesk-api:${{ github.sha }} \
+            rdesk-web=ghcr.io/${OWNER}/rdesk-web:${{ github.sha }}
 
       - name: Deploy to staging
         run: |
@@ -224,7 +208,6 @@ jobs:
 
       - name: Wait for rollout
         run: |
-          kubectl -n rdesk rollout status statefulset/postgres --timeout=600s
           kubectl -n rdesk rollout status deployment/api --timeout=600s
           kubectl -n rdesk rollout status deployment/web --timeout=600s
           kubectl -n rdesk rollout status deployment/turn --timeout=600s
@@ -233,7 +216,7 @@ jobs:
         run: |
           # Wait a bit for the service to be ready
           sleep 10
-          .github/scripts/check-deploy-prod.sh https://rdesk.askbeam.app
+          .github/scripts/check-deploy.sh https://rdesk.askbeam.app
 
       - name: Show deployment status on success
         if: success()
