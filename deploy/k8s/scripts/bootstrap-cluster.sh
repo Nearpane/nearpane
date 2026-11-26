@@ -8,7 +8,7 @@ NAMESPACE="${NAMESPACE:-rdesk}"
 SA_NAME="${SA_NAME:-rdesk-deploy}"
 NODE_NAME="${NODE_NAME:-}"
 
-echo "==> Bootstrapping rdesk production on cluster: $(kubectl config current-context)"
+echo "==> Bootstrapping rdesk staging on cluster: $(kubectl config current-context)"
 echo
 
 # 1. Create namespace, ServiceAccount, and RBAC
@@ -148,7 +148,7 @@ echo "   - rdesk.askbeam.app A -> 144.126.242.42 (DO LB)"
 echo "   - turn.askbeam.app A -> <node-public-ip> (get with: kubectl get nodes -o wide)"
 echo
 echo "6. Deploy manually once to verify:"
-echo "   cd deploy/k8s/overlays/prod"
+echo "   cd deploy/k8s/overlays/staging"
 echo "   kubectl get configmap rdesk-secrets-source -n ${NAMESPACE} -o jsonpath='{.data.secrets\.env}' > secrets.env"
 echo "   kubectl apply -k ."
 echo "   rm secrets.env"

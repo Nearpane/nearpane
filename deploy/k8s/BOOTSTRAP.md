@@ -1,6 +1,8 @@
-# Production Bootstrap for rdesk on DOKS
+# Staging Bootstrap for rdesk on DOKS
 
-One-time setup for deploying rdesk to the DigitalOcean Kubernetes cluster `nearpane` (SGP1). After this, CI deploys automatically on every push to `main`.
+One-time setup for deploying rdesk to the **staging** environment on DigitalOcean Kubernetes cluster `nearpane` (SGP1). After this, CI deploys automatically on every push to `main`.
+
+**Note:** This is the STAGING environment. Production will use a separate overlay and cluster (see "Adding Production" section below).
 
 ## Prerequisites
 
@@ -155,7 +157,7 @@ unset TURN_SECRET
 
 ### Database Connection (Neon Postgres)
 
-Production uses an external **Neon Postgres** database (region: `aws ap-southeast-1`, pooled endpoint). Create the database secret from the GitHub Actions secret `DATABASE_URL`:
+Staging uses an external **Neon Postgres** database (region: `aws ap-southeast-1`, pooled endpoint). Create the database secret from the GitHub Actions secret `DATABASE_URL`:
 
 ```bash
 # Get DATABASE_URL from GitHub Actions secrets or your Neon dashboard
@@ -248,8 +250,8 @@ Before CI takes over, manually deploy once to verify everything works:
 # Ensure you're using the correct context
 kubectl config use-context <your-doks-context>
 
-# Apply the production overlay with current images
-cd deploy/k8s/overlays/prod
+# Apply the staging overlay with current images
+cd deploy/k8s/overlays/staging
 # Download secrets.env from the cluster
 kubectl get configmap rdesk-secrets-source -n rdesk -o jsonpath='{.data.secrets\.env}' > secrets.env
 
@@ -277,9 +279,47 @@ kubectl -n rdesk logs deployment/api -c api | grep -i "database\|migration"
 Push a change to `main` and watch the `deploy` job in GitHub Actions. It should:
 
 1. Run after `compose` and `kubernetes` tests pass
-2. Apply the overlay with SHA-pinned images
+2. Apply the staging overlay with SHA-pinned images
 3. Wait for rollout
 4. Run health checks against `https://rdesk.askbeam.app`
+
+## Adding Production Later
+
+To add a production overlay:
+
+1. **Create the overlay:**
+   ```bash
+   cp -r deploy/k8s/overlays/staging deploy/k8s/overlays/production
+   cd deploy/k8s/overlays/production
+   ```
+
+2. **Update the overlay:**
+   - Change host in `kustomization.yaml` (e.g. `rdesk-prod.askbeam.app`)
+   - Adjust resources if production cluster is larger
+   - Update namespace if using a different one
+   - Update comments to reference "production"
+
+3. **Set up production cluster:**
+   - Run bootstrap script on production cluster
+   - Create production database secret with production Neon URL
+   - Set up firewall rules, DNS, and certificates
+
+4. **Add GitHub secrets** (production-specific):
+   - `KUBE_CONFIG_PROD`: Production cluster kubeconfig
+   - `DATABASE_URL_PROD`: Production Neon database URL
+   - `DIRECT_URL_PROD`: Production Neon direct URL (optional)
+
+5. **Add production deploy job** in `.github/workflows/docker.yml`:
+   - Copy the `deploy` job and rename to `deploy-production`
+   - Change `environment: staging` to `environment: production`
+   - Use `KUBE_CONFIG_PROD` secret
+   - Apply `deploy/k8s/overlays/production`
+   - Optionally add manual approval via GitHub Environment protection rules
+
+6. **Configure GitHub Environment:**
+   - Go to Settings → Environments → New environment → `production`
+   - Add required reviewers for manual approval before deployment
+   - Set deployment branch rules (e.g. only `main`)
 
 ## Node IP Changes
 

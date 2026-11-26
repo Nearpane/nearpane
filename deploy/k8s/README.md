@@ -22,9 +22,9 @@ kubectl -n rdesk rollout status deployment/api --timeout=300s
 kubectl -n rdesk rollout status deployment/web --timeout=300s
 ```
 
-## Production on DigitalOcean Kubernetes
+## Staging on DigitalOcean Kubernetes
 
-The production overlay at `overlays/prod/` is designed for the DOKS cluster `nearpane` (SGP1) with:
+The staging overlay at `overlays/staging/` is designed for the DOKS cluster `nearpane` (SGP1) with:
 
 - **Host:** `rdesk.askbeam.app`
 - **TLS:** cert-manager with Let's Encrypt
@@ -85,7 +85,8 @@ If the repository is private, create a pull secret named `ghcr` (see BOOTSTRAP.m
 ## Overlays
 
 - **Base** (`deploy/k8s/`): Generic setup with `:latest` images, in-cluster PostgreSQL, and local secrets
-- **Production** (`overlays/prod/`): DOKS-specific with SHA-pinned images, cert-manager TLS, external Neon Postgres, TURN enabled
+- **Staging** (`overlays/staging/`): DOKS-specific with SHA-pinned images, cert-manager TLS, external Neon Postgres, TURN enabled
+- **Production** (future): Copy staging overlay and customize for production cluster (see BOOTSTRAP.md)
 
 ## Troubleshooting
 
@@ -111,7 +112,7 @@ kubectl -n rdesk exec -it postgres-0 -- psql -U rdesk
 
 1. **compose** and **kubernetes** jobs: Build images, test on compose and kind
 2. **publish** job: Push images to GHCR as `:latest` and `:$SHA`
-3. **deploy** job: Apply production overlay with SHA-pinned images, wait for rollout, run health checks
+3. **deploy** job: Apply staging overlay with SHA-pinned images, wait for rollout, run health checks (GitHub Environment: `staging`)
 
 Secrets required:
 - `KUBE_CONFIG`: ServiceAccount kubeconfig for the cluster (see BOOTSTRAP.md)

@@ -1,7 +1,14 @@
-# Production overlay for rdesk on DOKS cluster nearpane (SGP1).
+# Staging overlay for rdesk on DOKS cluster nearpane (SGP1).
 #
 # Applied by CI on every push to main. Images are pinned to the commit SHA,
 # and secrets come from the cluster (created once; see ../../BOOTSTRAP.md).
+#
+# To add a production overlay later:
+# 1. Copy this directory to overlays/production
+# 2. Update host, resources, and namespace as needed
+# 3. Create production secrets in the cluster
+# 4. Add a production deploy job in .github/workflows/docker.yml
+# 5. Set up GitHub Environment 'production' with required approvals
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -35,7 +42,7 @@ secretGenerator:
     envs: [secrets.env]
 
 patches:
-  # Production host: rdesk.askbeam.app
+  # Staging host: rdesk.askbeam.app
   - target:
       kind: Ingress
       name: rdesk
@@ -53,7 +60,7 @@ patches:
         path: /metadata/annotations/cert-manager.io~1cluster-issuer
         value: letsencrypt-prod
 
-  # Production resources: lean for single-node s-2vcpu-4gb (~3Gi allocatable).
+  # Staging resources: lean for single-node s-2vcpu-4gb (~3Gi allocatable).
   # web: 1 replica (down from 2 in base), API stays 1 replica Recreate.
   - target:
       kind: Deployment
@@ -63,7 +70,7 @@ patches:
         path: /spec/replicas
         value: 1
 
-  # External Neon Postgres: DATABASE_URL from rdesk-db-secret (created at bootstrap).
+  # External Neon Postgres: DATABASE_URL from rdesk-db-secret (created at bootstrap for staging).
   # DIRECT_URL (optional) for migrations: Neon's direct (non-pooler) endpoint.
   - target:
       kind: Deployment
