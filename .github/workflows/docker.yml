@@ -173,7 +173,7 @@ jobs:
           file: apps/server/Dockerfile
           push: true
           tags: |
-            ghcr.io/${{ steps.names.outputs.owner }}/rdesk-api:${{ github.sha }}
+            ghcr.io/${{ steps.names.outputs.owner }}/rdesk-api:${{ github.event.pull_request.head.sha }}
             ghcr.io/${{ steps.names.outputs.owner }}/rdesk-api:pr-${{ github.event.pull_request.number }}
           cache-from: type=gha,scope=api
       - uses: docker/build-push-action@v6
@@ -182,7 +182,7 @@ jobs:
           file: apps/web/Dockerfile
           push: true
           tags: |
-            ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:${{ github.sha }}
+            ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:${{ github.event.pull_request.head.sha }}
             ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:pr-${{ github.event.pull_request.number }}
           cache-from: type=gha,scope=web
 
@@ -213,12 +213,12 @@ jobs:
           OWNER=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')
           curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
           ./kustomize edit set image \
-            rdesk-api=ghcr.io/${OWNER}/rdesk-api:${{ github.sha }} \
-            rdesk-web=ghcr.io/${OWNER}/rdesk-web:${{ github.sha }}
+            rdesk-api=ghcr.io/${OWNER}/rdesk-api:${{ github.event.pull_request.head.sha }} \
+            rdesk-web=ghcr.io/${OWNER}/rdesk-web:${{ github.event.pull_request.head.sha }}
 
       - name: Deploy to staging
         run: |
-          kubectl apply -k deploy/k8s/overlays/staging --server-side --force-conflicts --load-restrictor=LoadRestrictionsNone
+          kubectl apply -k deploy/k8s/overlays/staging --server-side --force-conflicts
 
       - name: Wait for rollout
         run: |

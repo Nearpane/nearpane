@@ -15,11 +15,7 @@ kind: Kustomization
 namespace: rdesk
 
 resources:
-  - ../../namespace.yaml
-  - ../../api.yaml
-  - ../../web.yaml
-  - ../../ingress.yaml
-  - ../../turn.yaml
+  - ../../base
 
 configMapGenerator:
   - name: rdesk-config
@@ -95,8 +91,7 @@ patches:
               key: DIRECT_URL
               optional: true
 
-# Images: pinned to the commit SHA (set by CD).
-# CI overwrites these with --load-restrictor=LoadRestrictionsNone when it applies.
+# Images: pinned to the PR head commit SHA (set by CD).
 images:
   - name: rdesk-api
     newName: ghcr.io/nearpane/rdesk-api
