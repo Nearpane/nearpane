@@ -138,18 +138,13 @@ Generate and create the production secrets in the cluster (never committed to gi
 # Generate TURN secret
 TURN_SECRET=$(openssl rand -hex 32)
 
-# Create secrets.env in the cluster (for Kustomize secretGenerator)
-cat > /tmp/secrets.env <<EOF
-TURN_SECRET=$TURN_SECRET
-GITHUB_TOKEN=
-EOF
-
-kubectl create configmap rdesk-secrets-source \
-  --from-file=secrets.env=/tmp/secrets.env \
+# Create Secret (not ConfigMap) for sensitive data
+kubectl create secret generic rdesk-secrets \
+  --from-literal=TURN_SECRET="$TURN_SECRET" \
+  --from-literal=GITHUB_TOKEN="" \
   --namespace=rdesk \
   --dry-run=client -o yaml | kubectl apply -f -
 
-rm /tmp/secrets.env
 unset TURN_SECRET
 ```
 
@@ -252,15 +247,12 @@ kubectl config use-context <your-doks-context>
 
 # Apply the staging overlay with current images
 cd deploy/k8s/overlays/staging
-# Download secrets.env from the cluster
-kubectl get configmap rdesk-secrets-source -n rdesk -o jsonpath='{.data.secrets\.env}' > secrets.env
 
-kustomize edit set image \
+kubectl kustomize edit set image \
   rdesk-api=ghcr.io/nearpane/rdesk-api:latest \
   rdesk-web=ghcr.io/nearpane/rdesk-web:latest
 
 kubectl apply -k .
-rm secrets.env
 
 # Wait for rollout
 kubectl -n rdesk rollout status deployment/api --timeout=300s

@@ -106,9 +106,13 @@ jobs:
         run: |
           # deploy/k8s as it is, with this run's images and throwaway secrets.
           mkdir -p /tmp/overlay && cp -r deploy/k8s /tmp/overlay/base
-          printf 'DB_PASSWORD=%s\nTURN_SECRET=%s\nGITHUB_TOKEN=\n' "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" > /tmp/overlay/base/secrets.env
           cat > /tmp/overlay/kustomization.yaml <<'YAML'
           resources: [base]
+          secretGenerator:
+            - name: rdesk-secrets
+              literals:
+                - TURN_SECRET=$(openssl rand -hex 16)
+                - GITHUB_TOKEN=
           images:
             - { name: ghcr.io/nearpane/rdesk-api, newName: rdesk-api, newTag: ci }
             - { name: ghcr.io/nearpane/rdesk-web, newName: rdesk-web, newTag: ci }
