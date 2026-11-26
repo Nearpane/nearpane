@@ -211,7 +211,8 @@ jobs:
         run: |
           cd deploy/k8s/overlays/staging
           OWNER=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')
-          kubectl kustomize edit set image \
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          ./kustomize edit set image \
             rdesk-api=ghcr.io/${OWNER}/rdesk-api:${{ github.sha }} \
             rdesk-web=ghcr.io/${OWNER}/rdesk-web:${{ github.sha }}
 
@@ -273,7 +274,6 @@ jobs:
             ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:${{ github.sha }}
           cache-from: type=gha,scope=web
 
-  # Production: deploy to future production cluster (not nearpane/staging)
   deploy-production:
     # Disabled: will target a future production cluster with deploy/k8s/overlays/production.
     # Do NOT deploy to nearpane (rdesk.askbeam.app) from main — that's staging, deployed from PRs.
