@@ -106,6 +106,7 @@ jobs:
         run: |
           # deploy/k8s as it is, with this run's images and throwaway secrets.
           mkdir -p /tmp/overlay && cp -r deploy/k8s /tmp/overlay/base
+          DB_PASSWORD="$(openssl rand -hex 16)"
           TURN_SECRET="$(openssl rand -hex 16)"
           # Remove the base's secretGenerator reference to secrets.env
           sed -i '/^secretGenerator:/,/^$/d' /tmp/overlay/base/kustomization.yaml
@@ -114,6 +115,7 @@ jobs:
           secretGenerator:
             - name: rdesk-secrets
               literals:
+                - DB_PASSWORD=${DB_PASSWORD}
                 - TURN_SECRET=${TURN_SECRET}
                 - GITHUB_TOKEN=
           images:
