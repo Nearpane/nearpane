@@ -1,0 +1,83 @@
+# Production overlay for rdesk on DOKS cluster nearpane (SGP1).
+#
+# Applied by CI on every push to main. Images are pinned to the commit SHA,
+# and secrets come from the cluster (created once; see ../../BOOTSTRAP.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: rdesk
+
+resources:
+  - ../../namespace.yaml
+  - ../../api.yaml
+  - ../../web.yaml
+  - ../../ingress.yaml
+  - ../../postgres.yaml
+  - ../../turn.yaml
+
+configMapGenerator:
+  - name: rdesk-config
+    behavior: create
+    literals:
+      - SIGNUP=open
+      - TRUST_PROXY=uniquelocal
+      - STUN_URLS=stun:stun.l.google.com:19302
+      # TURN_URLS points at turn.askbeam.app (DNS-only A record to node IP).
+      # If the node IP changes, update Cloudflare DNS for turn.askbeam.app.
+      - TURN_URLS=turn:turn.askbeam.app:3478?transport=udp,turn:turn.askbeam.app:3478?transport=tcp
+      - UPDATES_REPO=
+      - CA_URL=
+
+secretGenerator:
+  # Production secrets come from secrets.env in the cluster (created by bootstrap).
+  # CI does not set them; they're created once and left in place.
+  - name: rdesk-secrets
+    envs: [secrets.env]
+
+patches:
+  # Production host: rdesk.askbeam.app
+  - target:
+      kind: Ingress
+      name: rdesk
+    patch: |-
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: rdesk.askbeam.app
+      - op: replace
+        path: /spec/tls/0/secretName
+        value: rdesk-tls
+      - op: replace
+        path: /spec/rules/0/host
+        value: rdesk.askbeam.app
+      - op: add
+        path: /metadata/annotations/cert-manager.io~1cluster-issuer
+        value: letsencrypt-prod
+
+  # Production resources: lean for single-node s-2vcpu-4gb (~3Gi allocatable).
+  # web: 1 replica (down from 2 in base), API stays 1 replica Recreate.
+  - target:
+      kind: Deployment
+      name: web
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+
+  # Postgres: persistent volume with DO block storage.
+  - target:
+      kind: StatefulSet
+      name: postgres
+    patch: |-
+      - op: add
+        path: /spec/volumeClaimTemplates/0/spec/storageClassName
+        value: do-block-storage
+
+# Images: pinned to the commit SHA (set by CD).
+# CI overwrites these with --load-restrictor=LoadRestrictionsNone when it applies.
+images:
+  - name: rdesk-api
+    newName: ghcr.io/nearpane/rdesk-api
+    newTag: latest
+  - name: rdesk-web
+    newName: ghcr.io/nearpane/rdesk-web
+    newTag: latest
