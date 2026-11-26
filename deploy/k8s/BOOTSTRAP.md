@@ -1,8 +1,11 @@
 # Staging Bootstrap for rdesk on DOKS
 
-One-time setup for deploying rdesk to the **staging** environment on DigitalOcean Kubernetes cluster `nearpane` (SGP1). After this, CI deploys automatically on every push to `main`.
+One-time setup for deploying rdesk to the **staging** environment on DigitalOcean Kubernetes cluster `nearpane` (SGP1). After this, CI deploys automatically **from pull requests** (not from `main`).
 
-**Note:** This is the STAGING environment. Production will use a separate overlay and cluster (see "Adding Production" section below).
+**Important deployment model:**
+- **Staging** (this cluster, `rdesk.askbeam.app`): Deploys automatically from PRs when tests pass
+- **Main branch**: Reserved for future production. Does NOT deploy to staging. Publishes `:latest` images for production use
+- **Production**: Will use a separate overlay, cluster, and deploy job (see "Adding Production" section below)
 
 ## Prerequisites
 
@@ -268,12 +271,15 @@ kubectl -n rdesk logs deployment/api -c api | grep -i "database\|migration"
 
 ## 10. Verify CI/CD
 
-Push a change to `main` and watch the `deploy` job in GitHub Actions. It should:
+**Staging deploys from PRs, not from main.** Open a pull request and watch the `deploy-staging` job in GitHub Actions. It should:
 
-1. Run after `compose` and `kubernetes` tests pass
-2. Apply the staging overlay with SHA-pinned images
-3. Wait for rollout
-4. Run health checks against `https://rdesk.askbeam.app`
+1. Run after `compose` tests pass (and `publish-pr` completes)
+2. Publish SHA-tagged images to GHCR (`:<sha>` and `:pr-<number>`)
+3. Apply the staging overlay with SHA-pinned images
+4. Wait for rollout
+5. Run health checks against `https://rdesk.askbeam.app`
+
+**Main branch behavior:** Pushing to `main` publishes `:latest` images but does NOT deploy to staging. The `deploy-production` job is disabled until a production cluster exists
 
 ## Adding Production Later
 
@@ -301,11 +307,12 @@ To add a production overlay:
    - `DATABASE_URL_PROD`: Production Neon database URL
    - `DIRECT_URL_PROD`: Production Neon direct URL (optional)
 
-5. **Add production deploy job** in `.github/workflows/docker.yml`:
-   - Copy the `deploy` job and rename to `deploy-production`
-   - Change `environment: staging` to `environment: production`
-   - Use `KUBE_CONFIG_PROD` secret
+5. **Enable production deploy job** in `.github/workflows/docker.yml`:
+   - Find the `deploy-production` job (currently `if: false`)
+   - Remove `if: false` to enable it
+   - Update to use `KUBE_CONFIG_PROD`, `DATABASE_URL_PROD`, etc.
    - Apply `deploy/k8s/overlays/production`
+   - Decide trigger: `push` to `main`, manual workflow_dispatch, or PR-based with environment protection
    - Optionally add manual approval via GitHub Environment protection rules
 
 6. **Configure GitHub Environment:**
