@@ -182,15 +182,16 @@ kubectl create secret generic rdesk-db-secret \
 
 **DIRECT_URL is optional:** If not provided, migrations will use DATABASE_URL (which works if you're using the direct endpoint there). The separate DIRECT_URL is only needed when DATABASE_URL points at the pooled endpoint.
 
-**Prisma configuration:** The API's `prisma/schema.prisma` supports `directUrl` for migrations:
+**Prisma 7 configuration:** The API uses Prisma 7, which reads connection URLs from `prisma.config.ts`:
 
-```prisma
-datasource db {
-  provider  = "postgresql"
-  url       = env("DATABASE_URL")
-  directUrl = env("DIRECT_URL")  // Falls back to DATABASE_URL if not set
+```typescript
+datasource: {
+  url: process.env.DATABASE_URL ?? '',
+  directUrl: process.env.DIRECT_URL ?? process.env.DATABASE_URL ?? '',
 }
 ```
+
+The `directUrl` falls back to `url` if `DIRECT_URL` is not set, so migrations work with either configuration.
 
 ## 7. GitHub Repository Secrets
 
