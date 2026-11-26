@@ -12,7 +12,6 @@ resources:
   - ../../api.yaml
   - ../../web.yaml
   - ../../ingress.yaml
-  - ../../postgres.yaml
   - ../../turn.yaml
 
 configMapGenerator:
@@ -31,6 +30,7 @@ configMapGenerator:
 secretGenerator:
   # Production secrets come from secrets.env in the cluster (created by bootstrap).
   # CI does not set them; they're created once and left in place.
+  # DATABASE_URL and DIRECT_URL (optional, for migrations) are in a separate secret.
   - name: rdesk-secrets
     envs: [secrets.env]
 
@@ -63,14 +63,33 @@ patches:
         path: /spec/replicas
         value: 1
 
-  # Postgres: persistent volume with DO block storage.
+  # External Neon Postgres: DATABASE_URL from rdesk-db-secret (created at bootstrap).
+  # DIRECT_URL (optional) for migrations: Neon's direct (non-pooler) endpoint.
   - target:
-      kind: StatefulSet
-      name: postgres
+      kind: Deployment
+      name: api
     patch: |-
+      - op: remove
+        path: /spec/template/spec/containers/0/env/0
+      - op: remove
+        path: /spec/template/spec/containers/0/env/0
       - op: add
-        path: /spec/volumeClaimTemplates/0/spec/storageClassName
-        value: do-block-storage
+        path: /spec/template/spec/containers/0/env/0
+        value:
+          name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: rdesk-db-secret
+              key: DATABASE_URL
+      - op: add
+        path: /spec/template/spec/containers/0/env/1
+        value:
+          name: DIRECT_URL
+          valueFrom:
+            secretKeyRef:
+              name: rdesk-db-secret
+              key: DIRECT_URL
+              optional: true
 
 # Images: pinned to the commit SHA (set by CD).
 # CI overwrites these with --load-restrictor=LoadRestrictionsNone when it applies.

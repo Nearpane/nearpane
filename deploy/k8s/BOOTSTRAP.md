@@ -133,21 +133,11 @@ rm /tmp/rdesk-kubeconfig.yaml
 Generate and create the production secrets in the cluster (never committed to git):
 
 ```bash
-# Generate secrets
-DB_PASSWORD=$(openssl rand -hex 24)
+# Generate TURN secret
 TURN_SECRET=$(openssl rand -hex 32)
 
-# Create secrets.env in the cluster
-kubectl create secret generic rdesk-secrets-env \
-  --from-literal=DB_PASSWORD="$DB_PASSWORD" \
-  --from-literal=TURN_SECRET="$TURN_SECRET" \
-  --from-literal=GITHUB_TOKEN="" \
-  --namespace=rdesk \
-  --dry-run=client -o yaml | kubectl apply -f -
-
-# Create a ConfigMap-like file for Kustomize secretGenerator
+# Create secrets.env in the cluster (for Kustomize secretGenerator)
 cat > /tmp/secrets.env <<EOF
-DB_PASSWORD=$DB_PASSWORD
 TURN_SECRET=$TURN_SECRET
 GITHUB_TOKEN=
 EOF
@@ -158,12 +148,67 @@ kubectl create configmap rdesk-secrets-source \
   --dry-run=client -o yaml | kubectl apply -f -
 
 rm /tmp/secrets.env
-unset DB_PASSWORD TURN_SECRET
+unset TURN_SECRET
 ```
 
-**Note:** CI's kustomize build references `secrets.env` as a local file. We'll work around this by extracting it from the ConfigMap during deployment (see the CD job).
+**Note:** CI's kustomize build references `secrets.env` as a local file. We work around this by extracting it from the ConfigMap during deployment (see the CD job).
 
-## 7. GHCR Pull Secret (if packages are private)
+### Database Connection (Neon Postgres)
+
+Production uses an external **Neon Postgres** database (region: `aws ap-southeast-1`, pooled endpoint). Create the database secret from the GitHub Actions secret `DATABASE_URL`:
+
+```bash
+# Get DATABASE_URL from GitHub Actions secrets or your Neon dashboard
+# Format: postgresql://user:password@ep-xxx-pooler.aws-ap-southeast-1.aws.neon.tech/dbname?sslmode=require&channel_binding=require
+
+# DIRECT_URL (optional, for migrations): Replace '-pooler' with direct endpoint
+# Format: postgresql://user:password@ep-xxx.aws-ap-southeast-1.aws.neon.tech/dbname?sslmode=require&channel_binding=require
+
+kubectl create secret generic rdesk-db-secret \
+  --from-literal=DATABASE_URL="<your-neon-pooled-url>" \
+  --from-literal=DIRECT_URL="<your-neon-direct-url>" \
+  --namespace=rdesk \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+**Neon Pooled vs Direct Endpoints:**
+
+- **Pooled endpoint** (with `-pooler` in hostname): Used by the API for application queries. Faster connection pooling via PgBouncer, but limited transaction mode.
+- **Direct endpoint** (without `-pooler`): Used by Prisma for `migrate deploy`. Full transaction support required for migrations.
+
+**Example:**
+- Pooled: `postgresql://user:pass@ep-abc123-pooler.aws-ap-southeast-1.aws.neon.tech/main?sslmode=require&channel_binding=require`
+- Direct: `postgresql://user:pass@ep-abc123.aws-ap-southeast-1.aws.neon.tech/main?sslmode=require&channel_binding=require`
+
+**DIRECT_URL is optional:** If not provided, migrations will use DATABASE_URL (which works if you're using the direct endpoint there). The separate DIRECT_URL is only needed when DATABASE_URL points at the pooled endpoint.
+
+**Prisma configuration:** The API's `prisma/schema.prisma` supports `directUrl` for migrations:
+
+```prisma
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")  // Falls back to DATABASE_URL if not set
+}
+```
+
+## 7. GitHub Repository Secrets
+
+Add these secrets in GitHub: **Settings** → **Secrets and variables** → **Actions** → **New repository secret**:
+
+| Name           | Value                                           | How to Obtain                                      |
+|----------------|-------------------------------------------------|---------------------------------------------------|
+| `KUBE_CONFIG`  | Contents of `/tmp/rdesk-deploy-kubeconfig.yaml` (step 5) | The kubeconfig with ServiceAccount token          |
+| `DATABASE_URL` | Neon Postgres pooled connection URL             | From Neon dashboard: Connection string with `-pooler` host, add `?sslmode=require&channel_binding=require` |
+| `DIRECT_URL`   | Neon Postgres direct connection URL (optional)  | Same as DATABASE_URL but without `-pooler` in hostname |
+| `GHCR_PAT`     | GitHub Personal Access Token with `read:packages` (optional) | Only if packages are private; create at [github.com/settings/tokens](https://github.com/settings/tokens) |
+
+**Note:** 
+- `github.token` (automatic) already has write access to this repository's packages for publishing.
+- `DATABASE_URL` and `DIRECT_URL` are created in the cluster from these GitHub secrets during bootstrap (step 6).
+- `GHCR_PAT` is only needed if you want CI to refresh the in-cluster pull secret for private packages.
+
+## 8. GHCR Pull Secret (if packages are private)
 
 If `ghcr.io/nearpane/rdesk-api` and `rdesk-web` are private packages, create a pull secret:
 
@@ -215,13 +260,15 @@ kubectl apply -k .
 rm secrets.env
 
 # Wait for rollout
-kubectl -n rdesk rollout status statefulset/postgres --timeout=300s
 kubectl -n rdesk rollout status deployment/api --timeout=300s
 kubectl -n rdesk rollout status deployment/web --timeout=300s
 kubectl -n rdesk rollout status deployment/turn --timeout=300s
 
 # Check health
 curl -f https://rdesk.askbeam.app/healthz
+
+# Verify database connection
+kubectl -n rdesk logs deployment/api -c api | grep -i "database\|migration"
 ```
 
 ## 10. Verify CI/CD
@@ -263,22 +310,33 @@ kubectl -n rdesk describe certificate rdesk-tls
 # This should respond with a "401 Unauthorized" (expected without credentials)
 curl -v telnet://201.79.120.215:3478
 
-# Access the database
-kubectl -n rdesk exec -it postgres-0 -- psql -U rdesk
+# Verify database connection
+kubectl -n rdesk logs deployment/api -c api | grep -i "database\|migration\|prisma"
+
+# Check database secret
+kubectl -n rdesk get secret rdesk-db-secret -o jsonpath='{.data.DATABASE_URL}' | base64 -d | head -c 50; echo "..."
 ```
 
 ## Backup and Recovery
 
 **Database backup:**
 
+Neon provides automatic backups and point-in-time recovery. See the Neon dashboard for backup settings and restore options.
+
+**Manual backup via pg_dump:**
+
 ```bash
-kubectl -n rdesk exec postgres-0 -- pg_dump -U rdesk rdesk > rdesk-backup-$(date +%Y%m%d).sql
+# Install a pod with psql client
+kubectl run -it --rm psql --image=postgres:17-alpine --restart=Never -- sh
+
+# Inside the pod:
+DATABASE_URL="<your-neon-direct-url>"
+pg_dump "$DATABASE_URL" > /tmp/rdesk-backup-$(date +%Y%m%d).sql
 ```
 
 **Restore:**
 
 ```bash
-cat rdesk-backup-20261126.sql | kubectl -n rdesk exec -i postgres-0 -- psql -U rdesk rdesk
+# From the same psql pod:
+psql "$DATABASE_URL" < /tmp/rdesk-backup-20261126.sql
 ```
-
-**PersistentVolume:** The Postgres data lives in a DO block storage volume. Snapshots can be taken via the DigitalOcean dashboard or API.

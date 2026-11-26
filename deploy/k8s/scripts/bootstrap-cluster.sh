@@ -69,11 +69,9 @@ sleep 3
 
 # 3. Generate and create application secrets
 echo "==> Generating application secrets..."
-DB_PASSWORD=$(openssl rand -hex 24)
 TURN_SECRET=$(openssl rand -hex 32)
 
 cat > /tmp/secrets.env <<EOF
-DB_PASSWORD=$DB_PASSWORD
 TURN_SECRET=$TURN_SECRET
 GITHUB_TOKEN=
 EOF
@@ -84,9 +82,20 @@ kubectl create configmap rdesk-secrets-source \
   --dry-run=client -o yaml | kubectl apply -f -
 
 rm /tmp/secrets.env
-unset DB_PASSWORD TURN_SECRET
+unset TURN_SECRET
 
 echo "✓ Application secrets created in ConfigMap: rdesk-secrets-source"
+
+# 3b. Create database secret placeholder (must be filled with actual Neon URL)
+echo "==> Creating database secret placeholder..."
+echo "⚠ WARNING: You must update rdesk-db-secret with your actual Neon Postgres URLs!"
+kubectl create secret generic rdesk-db-secret \
+  --from-literal=DATABASE_URL="postgresql://user:pass@ep-xxx-pooler.aws-ap-southeast-1.aws.neon.tech/main?sslmode=require&channel_binding=require" \
+  --from-literal=DIRECT_URL="postgresql://user:pass@ep-xxx.aws-ap-southeast-1.aws.neon.tech/main?sslmode=require&channel_binding=require" \
+  --namespace=${NAMESPACE} \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+echo "✓ Database secret created (PLACEHOLDER - update with real values!)"
 
 # 4. Label node for TURN (optional, if NODE_NAME is provided)
 if [[ -n "$NODE_NAME" ]]; then
@@ -112,31 +121,39 @@ echo "Bootstrap complete!"
 echo "======================================"
 echo
 echo "Next steps:"
-echo "1. Add the kubeconfig as a GitHub secret:"
-echo "   - Go to: https://github.com/<your-repo>/settings/secrets/actions"
-echo "   - Name: KUBE_CONFIG"
-echo "   - Value: (paste contents of $KUBECONFIG_FILE)"
+echo "1. Update the database secret with your actual Neon Postgres URLs:"
+echo "   kubectl create secret generic rdesk-db-secret \\"
+echo "     --from-literal=DATABASE_URL='<neon-pooled-url>' \\"
+echo "     --from-literal=DIRECT_URL='<neon-direct-url>' \\"
+echo "     --namespace=${NAMESPACE} \\"
+echo "     --dry-run=client -o yaml | kubectl apply -f -"
+echo "   (Get URLs from Neon dashboard; see BOOTSTRAP.md for format)"
 echo
-echo "2. If GHCR packages are private, create a pull secret:"
+echo "2. Add GitHub repository secrets (see BOOTSTRAP.md step 7):"
+echo "   - KUBE_CONFIG: (paste contents of $KUBECONFIG_FILE)"
+echo "   - DATABASE_URL: Neon pooled connection URL"
+echo "   - DIRECT_URL: Neon direct connection URL (optional)"
+echo
+echo "3. If GHCR packages are private, create a pull secret:"
 echo "   kubectl create secret docker-registry ghcr \\"
 echo "     --docker-server=ghcr.io \\"
 echo "     --docker-username=<your-github-username> \\"
 echo "     --docker-password=<your-github-pat> \\"
 echo "     --namespace=${NAMESPACE}"
 echo
-echo "3. Configure DigitalOcean firewall rules (see BOOTSTRAP.md step 2)"
+echo "4. Configure DigitalOcean firewall rules (see BOOTSTRAP.md step 2)"
 echo
-echo "4. Add Cloudflare DNS records (see BOOTSTRAP.md step 3):"
+echo "5. Add Cloudflare DNS records (see BOOTSTRAP.md step 3):"
 echo "   - rdesk.askbeam.app A -> 144.126.242.42 (DO LB)"
 echo "   - turn.askbeam.app A -> <node-public-ip> (get with: kubectl get nodes -o wide)"
 echo
-echo "5. Deploy manually once to verify:"
+echo "6. Deploy manually once to verify:"
 echo "   cd deploy/k8s/overlays/prod"
 echo "   kubectl get configmap rdesk-secrets-source -n ${NAMESPACE} -o jsonpath='{.data.secrets\.env}' > secrets.env"
 echo "   kubectl apply -k ."
 echo "   rm secrets.env"
 echo
-echo "6. Push to 'main' branch to trigger CI/CD"
+echo "7. Push to 'main' branch to trigger CI/CD"
 echo
 echo "⚠ Remember to delete the kubeconfig file after adding it to GitHub:"
 echo "   rm $KUBECONFIG_FILE"

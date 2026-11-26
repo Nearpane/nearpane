@@ -28,7 +28,7 @@ The production overlay at `overlays/prod/` is designed for the DOKS cluster `nea
 
 - **Host:** `rdesk.askbeam.app`
 - **TLS:** cert-manager with Let's Encrypt
-- **Database:** In-cluster PostgreSQL with DO block storage PersistentVolume
+- **Database:** External Neon Postgres (aws ap-southeast-1, pooled endpoint)
 - **TURN:** Enabled on `hostNetwork` (node labeled `rdesk/turn=true`)
 - **CD:** Automated deployment on every push to `main` via GitHub Actions
 
@@ -41,10 +41,11 @@ See **[BOOTSTRAP.md](./BOOTSTRAP.md)** for complete setup instructions:
 3. Cloudflare DNS records (rdesk.askbeam.app, turn.askbeam.app)
 4. ServiceAccount + kubeconfig for CI
 5. Application secrets in the cluster
-6. GHCR pull secret (if packages are private)
-7. GitHub repository secrets (KUBE_CONFIG, optionally GHCR_PAT)
-8. Initial manual deployment
-9. Verify CI/CD
+6. Database secret (Neon Postgres connection URLs)
+7. GitHub repository secrets (KUBE_CONFIG, DATABASE_URL, DIRECT_URL, optionally GHCR_PAT)
+8. GHCR pull secret (if packages are private)
+9. Initial manual deployment
+10. Verify CI/CD
 
 After bootstrap, every push to `main` deploys automatically.
 
@@ -52,7 +53,7 @@ After bootstrap, every push to `main` deploys automatically.
 
 - **API** (`apps/server/Dockerfile`): Accounts, dashboard, signaling WebSockets, agent updates. One replica (signaling state is in-process).
 - **Web** (`apps/web/Dockerfile`): Static frontend from nginx. Can scale horizontally (production: 1 replica on small node).
-- **PostgreSQL** (optional): `postgres:17-alpine`, PersistentVolume. For managed Postgres, remove this and set `DATABASE_URL` in secrets.
+- **Database**: External Neon Postgres (production) or in-cluster PostgreSQL (dev/testing). Production uses `DATABASE_URL` from a Kubernetes Secret.
 - **TURN** (optional): coturn relay for viewers behind restrictive NATs. Runs on `hostNetwork` with node selector `rdesk/turn=true`.
 
 ## Ingress Routing
@@ -77,13 +78,14 @@ If the repository is private, create a pull secret named `ghcr` (see BOOTSTRAP.m
 
 ## Configuration
 
-- **secrets.env**: `DB_PASSWORD`, `TURN_SECRET`, `GITHUB_TOKEN` (never committed; see `secrets.env.example`)
+- **secrets.env**: `TURN_SECRET`, `GITHUB_TOKEN` (never committed; see `secrets.env.example`)
 - **config.properties**: `SIGNUP`, `TRUST_PROXY`, `STUN_URLS`, `TURN_URLS`, `UPDATES_REPO`, `CA_URL`
+- **Database** (production): `DATABASE_URL` and optional `DIRECT_URL` from Kubernetes Secret `rdesk-db-secret`
 
 ## Overlays
 
-- **Base** (`deploy/k8s/`): Generic setup with `:latest` images and local secrets
-- **Production** (`overlays/prod/`): DOKS-specific with SHA-pinned images, cert-manager TLS, DO block storage, TURN enabled
+- **Base** (`deploy/k8s/`): Generic setup with `:latest` images, in-cluster PostgreSQL, and local secrets
+- **Production** (`overlays/prod/`): DOKS-specific with SHA-pinned images, cert-manager TLS, external Neon Postgres, TURN enabled
 
 ## Troubleshooting
 
@@ -113,4 +115,6 @@ kubectl -n rdesk exec -it postgres-0 -- psql -U rdesk
 
 Secrets required:
 - `KUBE_CONFIG`: ServiceAccount kubeconfig for the cluster (see BOOTSTRAP.md)
+- `DATABASE_URL`: Neon Postgres pooled connection URL (created in cluster from GitHub secret)
+- `DIRECT_URL`: Neon Postgres direct connection URL for migrations (optional)
 - `GHCR_PAT` (optional): For refreshing the GHCR pull secret if packages are private
