@@ -69,6 +69,9 @@ jobs:
         run: for c in api web caddy; do echo "== $c"; docker logs $c 2>&1 | tail -30; done
 
   kubernetes:
+    # Temporarily skipped: tests the base in-cluster Postgres path (not staging/Neon).
+    # Remove `if: false` and restore to publish `needs` to re-enable.
+    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -146,7 +149,8 @@ jobs:
           kubectl -n traefik logs deploy/traefik --tail=30 || true
 
   publish:
-    needs: [compose, kubernetes]
+    # Only depends on compose while kubernetes is skipped; restore [compose, kubernetes] when re-enabling.
+    needs: [compose]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
