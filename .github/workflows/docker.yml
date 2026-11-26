@@ -218,7 +218,7 @@ jobs:
 
       - name: Deploy to staging
         run: |
-          kubectl apply -k deploy/k8s/overlays/staging --server-side --force-conflicts
+          kubectl apply -k deploy/k8s/overlays/staging --server-side --force-conflicts --load-restrictor=LoadRestrictionsNone
 
       - name: Wait for rollout
         run: |
