@@ -203,7 +203,7 @@ jobs:
           echo "$KUBE_CONFIG" > ~/.kube/config
           chmod 600 ~/.kube/config
           kubectl version --client
-          kubectl cluster-info
+          kubectl -n rdesk get deploy
         env:
           KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
 
