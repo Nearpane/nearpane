@@ -19,6 +19,7 @@ mod machine;
 mod media;
 mod platform;
 mod rate;
+mod repair;
 mod tls;
 mod update;
 
@@ -191,6 +192,40 @@ const REQUIRED_ELEMENTS: &[&str] = &[
     "rtpbin", "rtpfunnel", "rtprtxsend", "rtpstorage", "rtpulpfecenc", "rtpredenc",
 ];
 
+/// Encrypts one RTP packet with srtpenc, as every call does once it connects.
+/// Elements can be present while their crypto library can't start (libsrtp
+/// built on NSS, whose softoken module is loaded at run time), which only
+/// shows up here or as a "stream error" in the first call.
+fn srtp_self_test() -> Result<()> {
+    use gst::prelude::*;
+    let pipeline = gst::parse::launch(
+        "appsrc name=src caps=\"application/x-rtp,media=video,clock-rate=90000,encoding-name=H264,payload=96,ssrc=(uint)1\" \
+         ! srtpenc name=enc ! appsink name=sink",
+    )?
+    .downcast::<gst::Pipeline>()
+    .map_err(|_| anyhow::anyhow!("not a pipeline"))?;
+    let src = pipeline.by_name("src").context("no appsrc")?;
+    let sink = pipeline.by_name("sink").context("no appsink")?;
+    // AES-128-ICM: a 16-byte key and a 14-byte salt.
+    pipeline.by_name("enc").context("no srtpenc")?.set_property("key", gst::Buffer::from_slice(vec![0u8; 30]));
+    pipeline.set_state(gst::State::Playing)?;
+    // RTP version 2, payload type 96, sequence 1, timestamp 0, SSRC 1.
+    let mut packet = vec![0x80, 96, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1];
+    packet.extend_from_slice(&[0u8; 32]);
+    let _ = src.emit_by_name::<gst::FlowReturn>("push-buffer", &[&gst::Buffer::from_slice(packet)]);
+    let sample = sink.emit_by_name::<Option<gst::Sample>>("try-pull-sample", &[&gst::ClockTime::from_seconds(5).nseconds()]);
+    let error = pipeline.bus().and_then(|b| b.pop_filtered(&[gst::MessageType::Error])).and_then(|m| match m.view() {
+        gst::MessageView::Error(e) => Some(e.error().to_string()),
+        _ => None,
+    });
+    let _ = pipeline.set_state(gst::State::Null);
+    match (sample, error) {
+        (_, Some(e)) => anyhow::bail!("{e}"),
+        (None, None) => anyhow::bail!("srtpenc produced nothing"),
+        (Some(_), None) => Ok(()),
+    }
+}
+
 /// Dashboard tokens look like `rdt_` + 32 base64url characters.
 fn check_token(t: &str) -> Result<String> {
     let t = t.trim();
@@ -296,6 +331,8 @@ fn main() -> Result<()> {
                 anyhow::bail!("missing GStreamer elements: {}", missing.join(" "));
             }
             println!("all {} required elements present", REQUIRED_ELEMENTS.len() + platform::CAPTURE_ELEMENTS.len());
+            srtp_self_test().context("SRTP doesn't work (libsrtp's crypto library failed to start)")?;
+            println!("SRTP encryption works");
             #[cfg(target_os = "macos")]
             {
                 let p = platform::macos::permissions();

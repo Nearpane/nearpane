@@ -67,6 +67,26 @@ ldd "$STAGE/bin/rdesk-agent" "$STAGE"/lib/gstreamer-1.0/*.so |
     [[ "$name" =~ $SYSTEM_LIBS ]] && continue
     install -m 0644 "$(readlink -f "$path")" "$STAGE/lib/$name"
   done
+# Libraries loaded with dlopen, which ldd doesn't see. libsrtp (Debian's is
+# built on NSS) needs NSS's softoken and freebl, which libnss3 loads from its
+# own directory at run time; without them every call fails as it connects
+# ("Could not initialize SRTP encoder"). They must be the same NSS version as
+# libnss3, so they come from the build machine too. The .chk files are their
+# integrity checksums.
+if [[ -f "$STAGE/lib/libnss3.so" ]]; then
+  NSS_DIR="$(dirname "$(ldd "$STAGE"/lib/gstreamer-1.0/libgstsrtp.so | awk '$1 == "libnss3.so" { print $3 }')")"
+  for f in libsoftokn3 libfreebl3 libfreeblpriv3; do
+    [[ -f "$NSS_DIR/$f.so" ]] || { echo "missing NSS module: $NSS_DIR/$f.so (libnss3 package)" >&2; exit 1; }
+    install -m 0644 "$NSS_DIR/$f.so" "$STAGE/lib/"
+    [[ ! -f "$NSS_DIR/$f.chk" ]] || install -m 0644 "$NSS_DIR/$f.chk" "$STAGE/lib/"
+  done
+  # And what they link to (softokn3: sqlite3).
+  ldd "$STAGE"/lib/lib{softokn3,freebl3,freeblpriv3}.so | awk '/=> \// { print $1, $3 }' | sort -u |
+    while read -r name path; do
+      [[ "$name" =~ $SYSTEM_LIBS || -f "$STAGE/lib/$name" ]] && continue
+      install -m 0644 "$(readlink -f "$path")" "$STAGE/lib/$name"
+    done
+fi
 if ldd "$STAGE/bin/rdesk-agent" "$STAGE"/lib/gstreamer-1.0/*.so | grep -q "not found"; then
   echo "unresolved libraries:" >&2
   ldd "$STAGE/bin/rdesk-agent" "$STAGE"/lib/gstreamer-1.0/*.so | grep "not found" | sort -u >&2
