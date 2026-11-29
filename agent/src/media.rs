@@ -125,6 +125,19 @@ impl Peer {
         // still held then goes back into its pool when released. Every grab
         // into it fails from then on: half the frames stale, a flickering
         // picture (at whatever sizes the timing hit).
+        // Sound, when there's a working source. Sent only while the browser
+        // asks for it ({"t":"audio","on":true}): see `agate`.
+        let audio = opts.desktop.audio_source().filter(|src| {
+            ["opusenc", "rtpopuspay", "audioresample"].iter().all(|e| gst::ElementFactory::find(e).is_some())
+                && crate::platform::audio_works(src)
+        });
+        let audio_branch = audio.as_ref().map_or_else(String::new, |src| {
+            format!(
+                " {src} name=asrc ! queue max-size-time=200000000 leaky=downstream ! audioconvert ! audioresample \
+                 ! audio/x-raw,rate=48000,channels=2 ! valve name=agate ! opusenc bitrate=64000 \
+                 ! rtpopuspay pt=111 ! application/x-rtp,media=audio,encoding-name=OPUS,payload=111,clock-rate=48000 ! webrtc."
+            )
+        });
         let desc = format!(
             "webrtcbin name=webrtc bundle-policy=max-bundle latency=0 \
              {src} \
@@ -134,7 +147,7 @@ impl Peer {
              ! {enc} \
              ! h264parse ! rtph264pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
              ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 \
-             ! webrtc.",
+             ! webrtc.{audio_branch}",
             src = opts.desktop.capture_source(),
             fps = opts.fps,
             enc = enc.replace("{gop}", &gop.to_string()),
@@ -159,6 +172,12 @@ impl Peer {
             // with FEC (10% or 20%), none without.
         }
 
+        if audio.is_some() {
+            if let Some(t) = webrtc.emit_by_name::<Option<gst_webrtc::WebRTCRTPTransceiver>>("get-transceiver", &[&1i32]) {
+                t.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);
+            }
+        }
+
         // Data channels must be created once webrtcbin is at least READY.
         pipeline.set_state(gst::State::Ready)?;
         let input_dc = create_dc(&webrtc, "input", None)?;
@@ -172,9 +191,14 @@ impl Peer {
         wire_data_channel(&mouse_dc, sid, links, opts, &pinger, &pipeline);
         {
             let latest = links.cursor.clone();
+            let gate = pipeline.by_name("agate").map(|g| g.downgrade());
             input_dc.connect_on_open(move |dc| {
                 // What this agent understands beyond keys and clicks.
-                dc.send_string(Some(r#"{"t":"caps","text":true}"#));
+                dc.send_string(Some(&json!({ "t": "caps", "text": true, "audio": gate.is_some() }).to_string()));
+                // Negotiated by now: no sound until the browser asks.
+                if let Some(g) = gate.as_ref().and_then(|g| g.upgrade()) {
+                    g.set_property("drop", true);
+                }
                 if let Some(msg) = latest.lock().unwrap().as_deref() {
                     dc.send_string(Some(msg));
                 }
@@ -253,12 +277,30 @@ impl Peer {
             let bus = pipeline.bus().context("pipeline bus")?;
             let sid = sid.to_string();
             let ctl = links.ctl.clone();
+            let started = std::time::Instant::now();
             std::thread::Builder::new().name("gst-bus".into()).spawn(move || {
                 for msg in bus.iter_timed(gst::ClockTime::NONE) {
                     match msg.view() {
                         gst::MessageView::Error(e) => {
                             tracing::error!("[{sid}] pipeline error: {} ({:?})", e.error(), e.debug());
-                            let _ = ctl.send(Ctl::EndSession { sid: sid.clone(), reason: "stream error".into() });
+                            // "src" is the capture element (`Desktop::capture_source`).
+                            let capture = e.src().is_some_and(|s| s.name() == "src");
+                            // The data channels' transport gave up (its own
+                            // retransmissions ran out, or the peer aborted).
+                            let sctp = e.src().is_some_and(|s| s.name().starts_with("sctp"));
+                            if sctp {
+                                tracing::warn!(
+                                    "[{sid}] data channels lost after {} s (GST_DEBUG=sctp*:3 logs why); the browser reconnects",
+                                    started.elapsed().as_secs()
+                                );
+                            }
+                            let _ = ctl.send(if capture {
+                                Ctl::CaptureFailed { sid: sid.clone() }
+                            } else if sctp {
+                                Ctl::EndSession { sid: sid.clone(), reason: "connection lost".into() }
+                            } else {
+                                Ctl::EndSession { sid: sid.clone(), reason: "stream error".into() }
+                            });
                             break;
                         }
                         gst::MessageView::Eos(_) => break,
@@ -391,7 +433,7 @@ fn spawn_rate_control(
     let (webrtc, sid) = (webrtc.downgrade(), sid.to_string());
     let spawned = std::thread::Builder::new().name("rate".into()).spawn(move || {
         let mut ctl = rate::Controller::new(MIN_KBPS, enc.max_kbps);
-        let mut prev: Option<(u64, i64)> = None; // (packets sent, packets lost)
+        let mut meter = rate::LossMeter::default();
         let mut prev_sent: u64 = 0;
         let mut path: Option<String> = None; // the ICE pair in use, logged when it changes
         let mut applied = ctl.target_kbps();
@@ -412,13 +454,7 @@ fn spawn_rate_control(
             }
             let Some(fb) = read_feedback(&webrtc) else { continue };
             // Loss over this interval, from cumulative counters.
-            let loss = match prev {
-                Some((sent0, lost0)) if fb.sent > sent0 => {
-                    ((fb.lost - lost0).max(0) as f64 / (fb.sent - sent0) as f64).min(1.0)
-                }
-                _ => 0.0,
-            };
-            prev = Some((fb.sent, fb.lost));
+            let loss = meter.update(fb.sent, fb.lost);
             if fb.path.is_some() && fb.path != path {
                 tracing::info!("[{sid}] network path: {}", fb.path.as_deref().unwrap_or_default());
                 path = fb.path.clone();
@@ -497,7 +533,9 @@ struct Feedback {
 /// Pull the video stream's send counters and the receiver's report out of `get-stats`.
 fn read_feedback(webrtc: &gst::Element) -> Option<Feedback> {
     let promise = gst::Promise::new();
-    webrtc.emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
+    // The video's stats only (the transport's come along): with sound there
+    // are two streams, and the controller steers the video.
+    webrtc.emit_by_name::<()>("get-stats", &[&webrtc.static_pad("sink_0"), &promise]);
     if promise.wait() != gst::PromiseResult::Replied {
         return None;
     }
@@ -711,6 +749,11 @@ fn wire_data_channel(
                     }
                 }
             }
+            Some("audio") => {
+                if let Some(gate) = pipeline.upgrade().and_then(|p| p.by_name("agate")) {
+                    gate.set_property("drop", v.get("on").and_then(Value::as_bool) != Some(true));
+                }
+            }
             Some("resize") => {
                 if !gates.resize() {
                     return;
@@ -773,15 +816,13 @@ fn encoder_desc(opts: &MediaOpts) -> Result<(String, &'static str, u32)> {
             1,
         ),
         Encoder::X264 => (
-            // Constant quality with `bitrate` as the ceiling (VBV), so simple
-            // screens use far less than the cap: fewer packets to lose on a
-            // poor link. On recorded typing, scrolling and window drags,
-            // veryfast at CRF 25 used 45% less than ultrafast CBR, with
-            // sharper motion, for about 5 ms more CPU time a frame.
-            // Constrained baseline because every browser decodes it.
+            // ultrafast, not a slower preset: veryfast saves data at good
+            // bitrates, but when a large screen changes at a low one (2560x1352
+            // under 900 kbps) it often sends the first frames as grey blocks
+            // (8 dB against ultrafast's 16+), in CBR and constant-quality mode.
             format!(
-                "x264enc name=enc tune=zerolatency speed-preset=veryfast pass=qual quantizer=25 bitrate={kbps} vbv-buf-capacity=150 \
-                 key-int-max={{gop}} bframes=0 ! video/x-h264,profile=constrained-baseline"
+                "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} vbv-buf-capacity=150 key-int-max={{gop}} bframes=0 \
+                 ! video/x-h264,profile=constrained-baseline"
             ),
             // NV12 too: GPU capture paths deliver it, and videoconvert then passes it through.
             "(string){I420,NV12}", // no spaces: parse::launch splits on them

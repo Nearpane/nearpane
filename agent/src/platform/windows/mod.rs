@@ -115,6 +115,11 @@ impl Desktop for WindowsDesktop {
         if gpu_convert_works() { CAPTURE_GPU_CONVERT } else { CAPTURE_CPU_CONVERT }.into()
     }
 
+    fn audio_source(&self) -> Option<String> {
+        // Loopback of the default output: what the user hears.
+        Some("wasapi2src loopback=true low-latency=true".into())
+    }
+
     fn screen_size(&self) -> Result<(u32, u32)> {
         display::current_size()
     }

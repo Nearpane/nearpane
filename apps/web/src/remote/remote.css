@@ -271,3 +271,16 @@
 .remote .keysrow button.on,
 .remote .keysrow button:active { background: #ffd400; border-color: #ffd400; color: #0b0b0c; }
 .remote.touch.keys .screen { height: calc(100% - var(--touchbar) - var(--touchhead) - 49px); }
+
+/* Connection quality: green, amber or red. */
+.quality-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: #71717a;
+  flex: none;
+}
+.quality-dot.good { background: #22c55e; }
+.quality-dot.fair { background: #f59e0b; }
+.quality-dot.poor { background: #ef4444; }

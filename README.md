@@ -128,8 +128,10 @@ firewalls only pass TLS on 443). nginx owns port 443 and routes by hostname
 without decrypting: `turn.<domain>` goes to coturn, everything else to Caddy
 (on 8443, with the PROXY protocol so the client address survives). Caddy also
 keeps the TURN hostname's certificate, which `rdesk-turn-cert` copies to coturn daily.
-Add `?relay=1` to a connect link (before the `#`) to force the relay; the stats
-overlay shows whether media goes direct or via the relay, and over which protocol.
+The viewer's connection menu (the coloured dot in the toolbar, "More" on phones)
+can force the relay, as can `?relay=1` on a connect link (before the `#`); the
+stats overlay shows whether media goes direct or via the relay, and over which
+protocol.
 
 **Server on a private network** (DNS pointing at a LAN address): Let's Encrypt
 can't reach it, so install with `--lan`. Caddy then issues the certificates from
@@ -521,7 +523,14 @@ Agents update themselves from builds CI signed:
 4. Compare against RDP / RustDesk under the same conditions.
 
 The client's stats overlay (ⓘ, or Ctrl+Alt+Shift+S) shows RTT, fps, bitrate, loss
-and jitter-buffer delay.
+and jitter-buffer delay (and the sound's bitrate and level).
+
+**Connection menu.** The dot in the toolbar is green, amber or red for the round
+trip and packet loss. The menu also picks the route (direct or relay), a smaller
+remote screen (75% or 50%, less data on a poor link) and the remote machine's
+sound: the agent records what the desktop plays (PulseAudio/PipeWire monitor on
+Linux, WASAPI loopback on Windows; not yet on macOS) and sends Opus only while a
+viewer has sound on.
 
 ## Known gaps (next steps)
 

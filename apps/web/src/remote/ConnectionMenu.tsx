@@ -1,0 +1,78 @@
+// The connection choices in the viewer's menus: how good the link is, the
+// route, the remote screen size and remote sound.
+
+import type { ReactNode } from 'react';
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import type { Prefs } from './prefs';
+import type { Quality } from './quality';
+
+export interface ConnectionProps {
+  quality: Quality | null;
+  prefs: Prefs;
+  features: { relay: boolean; sound: boolean };
+  onRoute(route: Prefs['route']): void;
+  onScale(scale: Prefs['scale']): void;
+  onSound(sound: boolean): void;
+}
+
+export function QualityDot({ quality }: { quality: Quality | null }) {
+  return <span className={`quality-dot ${quality?.level ?? 'unknown'}`} aria-hidden />;
+}
+
+/** The menu's items, for the floating toolbar and the phone's "More" menu. */
+export function ConnectionItems({ quality, prefs, features, onRoute, onScale, onSound }: ConnectionProps) {
+  return (
+    <>
+      <DropdownMenuLabel className="flex items-center gap-2 font-normal">
+        <QualityDot quality={quality} />
+        {quality?.text ?? 'Measuring…'}
+      </DropdownMenuLabel>
+      {quality?.level === 'poor' && (
+        <DropdownMenuLabel className="text-muted-foreground pt-0 text-xs font-normal">
+          {quality.lossPct >= 8 && features.relay && prefs.route === 'auto'
+            ? 'Try the relay route or a smaller screen.'
+            : 'A smaller screen needs less data.'}
+        </DropdownMenuLabel>
+      )}
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel>Route</DropdownMenuLabel>
+      <DropdownMenuRadioGroup value={prefs.route} onValueChange={(v) => onRoute(v as Prefs['route'])}>
+        <DropdownMenuRadioItem value="auto">Automatic (direct if possible)</DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="relay" disabled={!features.relay}>
+          Through the relay{features.relay ? '' : ' (none set up)'}
+        </DropdownMenuRadioItem>
+      </DropdownMenuRadioGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel>Remote screen size</DropdownMenuLabel>
+      <DropdownMenuRadioGroup value={String(prefs.scale)} onValueChange={(v) => onScale(Number(v) as Prefs['scale'])}>
+        <DropdownMenuRadioItem value="1">Match this window</DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="0.75">75% (less data)</DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="0.5">50% (slow networks)</DropdownMenuRadioItem>
+      </DropdownMenuRadioGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuCheckboxItem checked={prefs.sound && features.sound} disabled={!features.sound} onCheckedChange={(v) => onSound(v === true)}>
+        Remote sound{features.sound ? '' : ' (not available)'}
+      </DropdownMenuCheckboxItem>
+    </>
+  );
+}
+
+export function ConnectionMenu({ children, ...props }: ConnectionProps & { children: ReactNode }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="dark w-64">
+        <ConnectionItems {...props} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

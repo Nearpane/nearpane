@@ -92,6 +92,18 @@ impl Desktop for X11Desktop {
         format!("ximagesrc name=src display-name=\"{}\" use-damage=false show-pointer=false", self.display)
     }
 
+    fn audio_source(&self) -> Option<String> {
+        // What the user's PulseAudio (or PipeWire) plays: the default output's
+        // monitor. A system service has no XDG_RUNTIME_DIR, so name the socket.
+        let mut src = "pulsesrc device=@DEFAULT_MONITOR@ provide-clock=false".to_string();
+        if std::env::var_os("PULSE_SERVER").is_none() && std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+            use std::os::unix::fs::MetadataExt;
+            let uid = std::fs::metadata("/proc/self").ok()?.uid();
+            src.push_str(&format!(" server=unix:/run/user/{uid}/pulse/native"));
+        }
+        Some(src)
+    }
+
     fn screen_size(&self) -> Result<(u32, u32)> {
         xrandr::current_size(&self.display)
     }

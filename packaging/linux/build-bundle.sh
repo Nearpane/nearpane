@@ -11,7 +11,8 @@
 # oldest system you want to support (see README, "Single-file agent").
 #
 # Needs on the build machine: Rust, GStreamer 1.22+ with the plugins below
-# (gstreamer1.0-plugins-{base,good,bad,ugly}, gstreamer1.0-x, gstreamer1.0-nice).
+# (gstreamer1.0-plugins-{base,good,bad,ugly}, gstreamer1.0-x, gstreamer1.0-nice,
+# gstreamer1.0-pulseaudio).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -31,6 +32,8 @@ PLUGINS=(
   app               # appsrc/appsink, used inside webrtcbin's data channels
   nice              # ICE
   dtls srtp sctp    # WebRTC transport and data channels
+  pulseaudio        # pulsesrc: the desktop's sound (PulseAudio or PipeWire)
+  audioconvert audioresample opus
 )
 
 # Never bundled: glibc and the compiler runtime, which every system has and
@@ -101,7 +104,8 @@ echo "    $(ls "$STAGE/lib" | grep -c '\.so') libraries, ${#PLUGINS[@]} plugins"
 # version check: libnice's plugin is versioned 0.1.x, not 1.x).
 ELEMENTS="queue capsfilter ximagesrc videoconvert x264enc h264parse rtph264pay webrtcbin
   appsrc appsink nicesrc nicesink dtlssrtpenc dtlssrtpdec srtpenc srtpdec sctpenc sctpdec
-  rtpbin rtpfunnel rtprtxsend rtpstorage rtpulpfecenc rtpredenc"
+  rtpbin rtpfunnel rtprtxsend rtpstorage rtpulpfecenc rtpredenc
+  pulsesrc audioconvert audioresample valve opusenc rtpopuspay"
 if command -v gst-inspect-1.0 >/dev/null; then
   REG="$(mktemp -u)"
   for e in $ELEMENTS; do

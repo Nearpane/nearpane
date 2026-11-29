@@ -173,6 +173,44 @@ impl Controller {
     }
 }
 
+/// Packets an interval needs before its loss ratio means anything.
+const LOSS_MIN_PACKETS: u64 = 50;
+/// Intervals the meter collects packets over before giving up on a window.
+const LOSS_MAX_INTERVALS: u32 = 5;
+
+/// Loss from the receiver's cumulative counters. On a still screen only a few
+/// packets a second go out, so losing one or two would read as 30% loss and
+/// cut the bitrate right before the next window switch; intervals are pooled
+/// until there are enough packets, and a pool that stays thin counts as none.
+#[derive(Debug, Default)]
+pub struct LossMeter {
+    /// (packets sent, packets lost) where the current window began.
+    base: Option<(u64, i64)>,
+    intervals: u32,
+}
+
+impl LossMeter {
+    /// Feed the cumulative counters once an interval; returns the loss
+    /// fraction (0.0..=1.0) to act on.
+    pub fn update(&mut self, sent: u64, lost: i64) -> f64 {
+        let Some((sent0, lost0)) = self.base else {
+            self.base = Some((sent, lost));
+            return 0.0;
+        };
+        self.intervals += 1;
+        let packets = sent.saturating_sub(sent0);
+        if packets < LOSS_MIN_PACKETS && self.intervals < LOSS_MAX_INTERVALS {
+            return 0.0;
+        }
+        self.base = Some((sent, lost));
+        self.intervals = 0;
+        if packets < LOSS_MIN_PACKETS {
+            return 0.0;
+        }
+        ((lost - lost0).max(0) as f64 / packets as f64).min(1.0)
+    }
+}
+
 /// Tells whether the path is a fast local network (LAN-like RTT, no loss), so
 /// the session can afford a higher frame rate and bitrate than the defaults
 /// meant for the internet. Switches after a run of agreeing intervals, so one
@@ -426,5 +464,26 @@ mod tests {
             });
         }
         assert_eq!(c.target_kbps(), 300);
+    }
+
+    #[test]
+    fn loss_needs_enough_packets() {
+        let mut m = LossMeter::default();
+        assert_eq!(m.update(1000, 10), 0.0);
+        // A busy interval: measured at once.
+        assert_eq!(m.update(1100, 20), 0.10);
+        // A still screen: 6 packets with 2 lost says nothing about the path.
+        let (mut sent, mut lost) = (1100, 20);
+        for _ in 0..20 {
+            sent += 6;
+            lost += 2;
+            let l = m.update(sent, lost);
+            assert_eq!(l, 0.0, "thin windows don't count");
+        }
+        // Slower traffic is pooled until it adds up.
+        let mut m = LossMeter::default();
+        m.update(0, 0);
+        assert_eq!(m.update(30, 3), 0.0);
+        assert_eq!(m.update(60, 6), 0.10);
     }
 }

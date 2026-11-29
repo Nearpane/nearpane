@@ -34,7 +34,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::session::{EXIT_TO_DEFAULT, EXIT_TO_SCREENSAVER, EXIT_TO_WINLOGON};
-use crate::update::{self, EXIT_FOR_UPDATE};
+use crate::update::{self, EXIT_CAPTURE_BROKEN, EXIT_FOR_UPDATE};
 
 pub const SERVICE_NAME: &str = "rdesk-agent";
 const NO_SESSION: u32 = 0xFFFF_FFFF;
@@ -161,6 +161,15 @@ fn supervise(stop: &mpsc::Receiver<()>) {
                         EXIT_TO_DEFAULT => "Default",
                         EXIT_TO_WINLOGON => "Winlogon",
                         EXIT_TO_SCREENSAVER => "Screen-saver",
+                        // A fresh process captures again; same desktop, with
+                        // backoff in case it doesn't.
+                        EXIT_CAPTURE_BROKEN => {
+                            failures += 1;
+                            let wait = Duration::from_secs((1u64 << failures.min(5)).min(30));
+                            tracing::warn!("screen capture broke; restarting the agent in {wait:?}");
+                            retry_at = Instant::now() + wait;
+                            desktop
+                        }
                         _ => {
                             // Crashed or quit: back off, up to 30 s.
                             failures += 1;

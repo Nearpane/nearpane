@@ -6,6 +6,8 @@ import { importDeviceKey, mac, randomNonce, verifyMac } from '@rdesk/protocol';
 import { createRemoteCursor, type RemoteCursor } from './cursor';
 import { attachFiles, createTransferUi, type FileChannel, type TransferUi } from './files';
 import { attachInput, type Channels } from './input';
+import { loadPrefs, savePrefs, type Prefs } from './prefs';
+import { judge, type Quality } from './quality';
 
 export interface Status {
   text: string;
@@ -27,6 +29,10 @@ export interface RemoteView {
   onStats(text: string): void;
   /** Round trip to the remote machine in ms, about once a second while connected. */
   onRtt?(ms: number | null): void;
+  /** How the connection is doing, about once a second while connected. */
+  onQuality?(q: Quality | null): void;
+  /** What this session offers: a TURN relay to choose, remote sound. */
+  onFeatures?(f: { relay: boolean; sound: boolean }): void;
   /** No key and no pass, and not logged in: send them to the login page. */
   onLoginNeeded(): void;
   /** The remembered key failed: stop using it. */
@@ -42,6 +48,9 @@ export class RemoteController {
   private retryTimer?: ReturnType<typeof setTimeout>;
   resizedThisSession = false;
   readonly cursor: RemoteCursor;
+  prefs: Prefs = loadPrefs();
+  /** Plays the remote sound, apart from the video so it can stay muted. */
+  readonly audio = new Audio();
   readonly transfers: TransferUi;
   /** Remote clipboard item waiting for this window to get focus. */
   pendingClip: { text?: string; png?: Blob } | null = null;
@@ -67,8 +76,31 @@ export class RemoteController {
     void this.connect();
   }
 
+  setRoute(route: Prefs['route']) {
+    if (route === this.prefs.route) return;
+    this.save({ route });
+    this.resume(); // the route is chosen when the connection is made
+  }
+
+  setScale(scale: Prefs['scale']) {
+    this.save({ scale });
+    this.fit();
+  }
+
+  /** Call from a click: browsers only start sound on a user gesture. */
+  setSound(sound: boolean) {
+    this.save({ sound });
+    this.session?.applySound();
+  }
+
+  private save(change: Partial<Prefs>) {
+    this.prefs = { ...this.prefs, ...change };
+    savePrefs(this.prefs);
+  }
+
   stop() {
     this.stopped = true;
+    this.audio.srcObject = null;
     clearTimeout(this.retryTimer);
     this.session?.close();
     this.cursor.dispose();
@@ -211,7 +243,8 @@ class Session {
   closed = false;
   files: FileChannel | null = null;
   /** What the agent said it understands beyond keys and clicks. */
-  caps = { text: false };
+  caps = { text: false, audio: false };
+  private lossWindow: number[] = [];
   private ws!: WebSocket;
   private pc: RTCPeerConnection | null = null;
   private channels: Channels = {};
@@ -223,6 +256,7 @@ class Session {
   private done!: (reason: string) => void;
   private rate: { kbps: number; fast?: boolean; queueMs?: number; rttMs?: number; loss: number } | null = null;
   private lastBytes: number | null = null;
+  private lastAudioBytes: number | null = null;
   private incomingImage = { id: null as number | null, parts: [] as Uint8Array<ArrayBuffer>[] };
 
   constructor(
@@ -230,8 +264,23 @@ class Session {
     private key: CryptoKey | null,
   ) {}
 
+  /** Tell the agent whether to send sound, and play or stop it here. */
+  applySound() {
+    const on = this.ctl.prefs.sound && this.caps.audio;
+    const dc = this.channels.input;
+    if (this.caps.audio && dc?.readyState === 'open') dc.send(JSON.stringify({ t: 'audio', on }));
+    if (on) this.ctl.audio.play().catch(() => {});
+    else this.ctl.audio.pause();
+  }
+
+  private features() {
+    const urls = this.iceServers.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
+    this.ctl.view.onFeatures?.({ relay: urls.some((u) => /^turns?:/.test(u)), sound: this.caps.audio });
+  }
+
   close() {
     this.closed = true;
+    this.ctl.view.onQuality?.(null);
     this.detachInput?.();
     clearInterval(this.statsTimer);
     this.pc?.close();
@@ -265,6 +314,7 @@ class Session {
       case 'config': {
         this.sid = msg.sid;
         this.iceServers = msg.iceServers;
+        this.features();
         this.cnonce = randomNonce();
         let pass: string | undefined;
         if (!this.key) {
@@ -326,9 +376,8 @@ class Session {
 
   private async answer(offerSdp: string) {
     const { video } = this.ctl.view;
-    // ?relay=1 forces the TURN relay, to test the path that firewalled and
-    // VPN users get.
-    const relayOnly = new URLSearchParams(location.search).get('relay') === '1';
+    // The toolbar's choice, or ?relay=1: force the TURN relay.
+    const relayOnly = this.ctl.prefs.route === 'relay' || new URLSearchParams(location.search).get('relay') === '1';
     const pc = (this.pc = new RTCPeerConnection({
       iceServers: this.iceServers,
       bundlePolicy: 'max-bundle',
@@ -349,7 +398,12 @@ class Session {
       } catch {
         // unsupported
       }
-      video.srcObject = e.streams[0] ?? new MediaStream([e.track]);
+      if (e.track.kind === 'audio') {
+        this.ctl.audio.srcObject = new MediaStream([e.track]);
+        if (this.ctl.prefs.sound) this.ctl.audio.play().catch(() => {});
+        return;
+      }
+      video.srcObject = new MediaStream([e.track]);
       video.play().catch(() => {});
     };
     pc.ondatachannel = (e) => {
@@ -390,7 +444,9 @@ class Session {
 
   private onAgentMessage(msg: any) {
     if (msg.t === 'caps') {
-      this.caps = { text: msg.text === true };
+      this.caps = { text: msg.text === true, audio: msg.audio === true };
+      this.features();
+      this.applySound();
     } else if (msg.t === 'cursor') {
       this.ctl.cursor.set(msg);
     } else if (msg.t === 'rate') {
@@ -429,8 +485,9 @@ class Session {
     if (!dc || dc.readyState !== 'open') return;
     const { video } = this.ctl.view;
     // Round down: a remote screen larger than the window would be scaled down a bit.
-    const w = Math.floor(window.innerWidth / 8) * 8;
-    const h = Math.floor(window.innerHeight / 8) * 8;
+    const { scale } = this.ctl.prefs;
+    const w = Math.floor((window.innerWidth * scale) / 8) * 8;
+    const h = Math.floor((window.innerHeight * scale) / 8) * 8;
     const off = Math.abs(video.videoWidth - w) > 32 || Math.abs(video.videoHeight - h) > 32;
     let autofit = true;
     try {
@@ -452,6 +509,12 @@ class Session {
       if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded' && r.currentRoundTripTime != null) rttMs = Math.round(r.currentRoundTripTime * 1000);
     });
     this.ctl.view.onRtt?.(rttMs);
+    if (this.rate) {
+      // Loss over the last few reports, so one bad second doesn't flash red.
+      this.lossWindow = [...this.lossWindow.slice(-4), this.rate.loss];
+      const loss = this.lossWindow.reduce((a, b) => a + b, 0) / this.lossWindow.length;
+      this.ctl.view.onQuality?.(judge(rttMs ?? this.rate.rttMs ?? null, loss));
+    }
     if (!this.ctl.view.statsVisible()) return;
     const { video } = this.ctl.view;
     let rtt = '-';
@@ -462,6 +525,7 @@ class Session {
     let jitter = '-';
     let repair = '';
     let path = '';
+    let audio = '';
     report.forEach((r) => {
       if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') {
         if (r.currentRoundTripTime != null) rtt = `${Math.round(r.currentRoundTripTime * 1000)} ms`;
@@ -469,6 +533,11 @@ class Session {
         // reach the relay: udp, tcp or tls).
         const local = report.get(r.localCandidateId);
         if (local) path = local.candidateType === 'relay' ? `  via relay (${local.relayProtocol ?? '?'})` : `  direct (${local.protocol})`;
+      }
+      if (r.type === 'inbound-rtp' && r.kind === 'audio') {
+        const sound = this.lastAudioBytes != null ? Math.round(((r.bytesReceived - this.lastAudioBytes) * 8) / 1000) : '-';
+        this.lastAudioBytes = r.bytesReceived;
+        audio = `\nsound ${sound} kbps  level ${r.audioLevel != null ? r.audioLevel.toFixed(3) : '-'}`;
       }
       if (r.type === 'inbound-rtp' && r.kind === 'video') {
         fps = r.framesPerSecond ?? '-';
@@ -484,6 +553,6 @@ class Session {
     });
     const r = this.rate;
     const target = r ? `\ntarget ${r.kbps} kbps${r.fast ? ' (LAN)' : ''}  queue ${r.queueMs ?? '-'} ms\nagent rtt ${r.rttMs ?? '-'} ms  loss ${r.loss}%` : '';
-    this.ctl.view.onStats(`${video.videoWidth}x${video.videoHeight}  ${codec}${path}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${repair}${target}`);
+    this.ctl.view.onStats(`${video.videoWidth}x${video.videoHeight}  ${codec}${path}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${repair}${audio}${target}`);
   }
 }

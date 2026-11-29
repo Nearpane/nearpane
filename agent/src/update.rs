@@ -47,6 +47,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Exit code asking the supervisor (systemd, the Windows service) to start
 /// the agent again, now from the staged build.
 pub const EXIT_FOR_UPDATE: i32 = 13;
+/// Screen capture is broken in this process (it failed again on a new session,
+/// e.g. after a resolution change on Windows); a fresh one works.
+pub const EXIT_CAPTURE_BROKEN: i32 = 14;
 
 /// Build number: the commit time (Unix seconds) CI built from, so later
 /// builds have larger numbers. 0 for local builds, which never update.

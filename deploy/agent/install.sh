@@ -81,7 +81,7 @@ apt-get update -qq
 PKGS=(x11-xserver-utils x11-utils)
 if [[ "$(tail -c 8 "$BINARY" | tr -d '\0')" != RDESKPK1 ]]; then
   PKGS+=(gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly
-    gstreamer1.0-x gstreamer1.0-nice)
+    gstreamer1.0-x gstreamer1.0-nice gstreamer1.0-pulseaudio)
 fi
 apt-get install -y -qq "${PKGS[@]}" >/dev/null
 

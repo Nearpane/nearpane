@@ -39,13 +39,16 @@ $Plugins = @(
     'app'               # appsrc/appsink, used inside webrtcbin's data channels
     'nice'              # ICE
     'dtls', 'srtp', 'sctp'
+    'wasapi2'           # wasapi2src: the machine's sound (loopback)
+    'audioconvert', 'audioresample', 'opus'
 )
 # Every element the pipeline and webrtcbin create.
 $Elements = @(
     'queue', 'capsfilter', 'd3d11screencapturesrc', 'd3d11convert', 'd3d11download', 'videoconvert', 'x264enc',
     'h264parse', 'rtph264pay', 'webrtcbin', 'appsrc', 'appsink', 'nicesrc', 'nicesink',
     'dtlssrtpenc', 'dtlssrtpdec', 'srtpenc', 'srtpdec', 'sctpenc', 'sctpdec', 'rtpbin',
-    'rtpfunnel', 'rtprtxsend', 'rtpstorage', 'rtpulpfecenc', 'rtpredenc'
+    'rtpfunnel', 'rtprtxsend', 'rtpstorage', 'rtpulpfecenc', 'rtpredenc',
+    'wasapi2src', 'audioconvert', 'audioresample', 'valve', 'opusenc', 'rtpopuspay'
 )
 
 # Names of the DLLs a PE file imports (normal and delay-loaded).

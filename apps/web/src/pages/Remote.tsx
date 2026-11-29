@@ -4,10 +4,13 @@ import { useParams } from 'react-router';
 import { parseConnectLocation } from '@rdesk/protocol';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { api } from '@/lib/api';
 import { useMedia } from '@/lib/media';
+import { ConnectionItems, ConnectionMenu, QualityDot } from '@/remote/ConnectionMenu';
 import { plainFiles } from '@/remote/files';
+import { loadPrefs, type Prefs } from '@/remote/prefs';
+import type { Quality } from '@/remote/quality';
 import { RemoteController, type Status } from '@/remote/session';
 import { attachSoftKeyboard, tap } from '@/remote/softkeys';
 import { makeDraggable } from '@/remote/toolbar';
@@ -103,6 +106,21 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
   };
   const [hint, setHint] = useState(true);
   const [rtt, setRtt] = useState<number | null>(null);
+  const [quality, setQuality] = useState<Quality | null>(null);
+  const [features, setFeatures] = useState({ relay: false, sound: false });
+  const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
+  const choose = (change: Partial<Prefs>, apply: (ctl: RemoteController) => void) => {
+    setPrefs((p) => ({ ...p, ...change }));
+    if (ctlRef.current) apply(ctlRef.current);
+  };
+  const connection = {
+    quality,
+    prefs,
+    features,
+    onRoute: (route: Prefs['route']) => choose({ route }, (c) => c.setRoute(route)),
+    onScale: (scale: Prefs['scale']) => choose({ scale }, (c) => c.setScale(scale)),
+    onSound: (sound: boolean) => choose({ sound }, (c) => c.setSound(sound)),
+  };
   const [name, setName] = useState<string | null>(null);
 
   // The desktop's name for the phone header, when this account can see it
@@ -131,6 +149,8 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
       statsVisible: () => statsOn.current,
       onStats: setStatsText,
       onRtt: setRtt,
+      onQuality: setQuality,
+      onFeatures: setFeatures,
       onLoginNeeded: () => location.assign(`/login?next=${encodeURIComponent(`/c/${deviceId}`)}`),
       onKeyRejected: () => {
         try {
@@ -369,7 +389,9 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
                   More
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" side="top" className="dark w-56">
+              <DropdownMenuContent align="end" side="top" className="dark max-h-[70dvh] w-64 overflow-y-auto">
+                <ConnectionItems {...connection} />
+                <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => ctlRef.current?.fit()}>
                   <Expand /> Fit remote screen to this one
                 </DropdownMenuItem>
@@ -404,6 +426,11 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
         <Button variant="ghost" size="icon" title="Show stats (Ctrl+Alt+Shift+S)" onClick={toggleStats}>
           <BarChart3 />
         </Button>
+        <ConnectionMenu {...connection}>
+          <Button variant="ghost" size="icon" title={quality?.text ?? 'Connection'} aria-label="Connection">
+            <QualityDot quality={quality} />
+          </Button>
+        </ConnectionMenu>
       </div>
 
       {showStats && <pre className="stats">{statsText}</pre>}

@@ -54,6 +54,12 @@ pub trait Desktop: Send + Sync {
     /// `appsrc name=src` from their own thread.
     fn capture_source(&self) -> String;
 
+    /// GStreamer element that records what the desktop plays (its sound), or
+    /// None where there's no way to. Tried before use (`audio_works`).
+    fn audio_source(&self) -> Option<String> {
+        None
+    }
+
     /// Make capture pick up a new screen size without ending the session.
     /// Default: cycle the source element through NULL, which suits elements
     /// that read the geometry when they start (ximagesrc).
@@ -151,6 +157,12 @@ mod capture_tests {
         assert!(super::try_capture("videotestsrc name=src ! video/x-raw,format=NOPE").is_err());
         assert!(super::try_capture("nosuchelement name=src").is_err());
     }
+}
+
+/// Whether `source` (`Desktop::audio_source`) delivers sound here: no audio
+/// server, or a plugin missing, means a session without sound.
+pub fn audio_works(source: &str) -> bool {
+    try_capture(&format!("{source} name=src ! audioconvert")).is_ok()
 }
 
 /// A cursor image: straight-alpha RGBA, row-major.

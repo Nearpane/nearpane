@@ -249,9 +249,15 @@ fn read_ca(path: &std::path::Path) -> Result<String> {
     Ok(pem)
 }
 
+/// A second capture failure within this long restarts the agent.
+const CAPTURE_RETRY_WINDOW: Duration = Duration::from_secs(180);
+
 /// Internal control messages from GStreamer/data-channel threads to the main loop.
 pub enum Ctl {
     EndSession { sid: String, reason: String },
+    /// The capture element failed; the session ends, and if it keeps failing
+    /// the agent restarts (see `Agent::capture_failed`).
+    CaptureFailed { sid: String },
 }
 
 fn main() -> Result<()> {
@@ -494,6 +500,7 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts) -> Result<()> 
     let mut lockout = Lockout::default();
     // Settings from the dashboard override the command line while connected.
     let mut current_opts = opts.clone();
+    let mut capture_failed_at = None;
     loop {
         let started = Instant::now();
         let (ws_tx, ws_rx) = mpsc::unbounded_channel();
@@ -508,6 +515,7 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts) -> Result<()> 
             cfg: &mut cfg,
             cfg_path: &cfg_path,
             upd: &mut upd,
+            capture_failed_at: &mut capture_failed_at,
             shared: shared.clone(),
             out: out_tx.clone(),
         };
@@ -702,6 +710,8 @@ struct Agent<'a> {
     links: Links,
     sessions: HashMap<String, Session>,
     lockout: &'a mut Lockout,
+    /// When screen capture last failed (across reconnects to the server).
+    capture_failed_at: &'a mut Option<std::time::Instant>,
     cfg: &'a mut Config,
     cfg_path: &'a std::path::Path,
     upd: &'a mut Updates,
@@ -878,7 +888,32 @@ impl Agent<'_> {
                     self.bye(&sid, &reason);
                 }
             }
+            Ctl::CaptureFailed { sid } => self.capture_failed(&sid),
         }
+    }
+
+    /// Capture failing once ends that session; failing again soon after means
+    /// this process can't capture any more, so a supervised agent restarts.
+    fn capture_failed(&mut self, sid: &str) {
+        if !self.sessions.contains_key(sid) {
+            return;
+        }
+        self.bye(sid, "stream error");
+        let again = self.capture_failed_at.is_some_and(|t| t.elapsed() < CAPTURE_RETRY_WINDOW);
+        *self.capture_failed_at = Some(std::time::Instant::now());
+        if !again {
+            return;
+        }
+        if !update::supervised() {
+            tracing::error!("screen capture keeps failing; restart the agent");
+            return;
+        }
+        tracing::error!("screen capture keeps failing; restarting the agent");
+        tokio::spawn(async {
+            // Let the goodbye go out first.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            std::process::exit(update::EXIT_CAPTURE_BROKEN);
+        });
     }
 
     fn handle(&mut self, text: &str) {
