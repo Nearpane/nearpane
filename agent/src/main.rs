@@ -19,7 +19,6 @@ mod machine;
 mod media;
 mod platform;
 mod rate;
-mod repair;
 mod tls;
 mod update;
 

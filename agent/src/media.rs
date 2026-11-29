@@ -21,7 +21,6 @@ use crate::display;
 use crate::platform::Desktop;
 use crate::input::InputEvent;
 use crate::rate;
-use crate::repair;
 use crate::Ctl;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -120,14 +119,20 @@ impl Peer {
     pub fn start(sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Self> {
         let (enc, fmt, bitrate_unit) = encoder_desc(opts)?;
         let gop = opts.fps * 10; // long GOP; browsers request keyframes via PLI when needed
+        // Nothing past the converter may hold a capture buffer, so the queue
+        // comes after it. ximagesrc's buffers are shared memory tied to its X
+        // connection; restarting it for a resize opens a new one, and a buffer
+        // still held then goes back into its pool when released. Every grab
+        // into it fails from then on: half the frames stale, a flickering
+        // picture (at whatever sizes the timing hit).
         let desc = format!(
             "webrtcbin name=webrtc bundle-policy=max-bundle latency=0 \
              {src} \
              ! capsfilter name=fps caps=video/x-raw,framerate={fps}/1 \
-             ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream \
              ! videoconvert name=convert n-threads=0 ! video/x-raw,format={fmt} \
+             ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream \
              ! {enc} \
-             ! h264parse ! rtph264pay name=pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
+             ! h264parse ! rtph264pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
              ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 \
              ! webrtc.",
             src = opts.desktop.capture_source(),
@@ -140,21 +145,18 @@ impl Peer {
             .map_err(|_| anyhow!("launch line did not produce a pipeline"))?;
         let webrtc = pipeline.by_name("webrtc").context("webrtcbin missing")?;
         skip_still_frames(&pipeline)?;
-        let pacer = Arc::new(repair::Pacer::new(opts.bitrate_kbps));
-        pace_packets(&pipeline, pacer.clone())?;
 
         configure_ice(&webrtc, ice);
 
         if let Some(t) = webrtc.emit_by_name::<Option<gst_webrtc::WebRTCRTPTransceiver>>("get-transceiver", &[&0i32]) {
             t.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);
             t.set_property("do-nack", true);
-            // Forward error correction: on a long path a retransmission (NACK)
-            // takes a full RTT (~400 ms cross-border) and the picture freezes
-            // until it arrives; FEC lets the browser rebuild a lost packet
-            // right away. Matters most behind VPNs that drop UDP at random.
-            t.set_property("fec-type", gst_webrtc::WebRTCFECType::UlpRed);
-            // The level follows the loss (rate control, `repair::FecPolicy`).
-            t.set_property("fec-percentage", repair::FEC_MIN);
+            // No FEC: lost packets come back by retransmission only. GStreamer's
+            // ULPFEC goes in after the retransmission buffer, so a lost FEC
+            // packet can never be resent; in H.264 the browser can't tell it
+            // from video, waits for it, gives up and asks for a keyframe.
+            // Measured on a path with 11% loss: ~16 picture breaks a minute
+            // with FEC (10% or 20%), none without.
         }
 
         // Data channels must be created once webrtcbin is at least READY.
@@ -278,12 +280,12 @@ impl Peer {
             fast_fps: opts.fast_fps.max(opts.fps),
             fast_max_kbps: opts.fast_bitrate_kbps.max(opts.bitrate_kbps),
         };
-        spawn_rate_control(sid, &webrtc, enc, links.active_dc.clone(), mouse_dc, pinger, pacer);
+        spawn_rate_control(sid, &webrtc, enc, links.active_dc.clone(), mouse_dc, pinger);
         Ok(Self { pipeline, webrtc })
     }
 
     pub fn set_answer(&self, sdp: &str) -> Result<()> {
-        // Which codecs / repair schemes (red, ulpfec, rtx) the browser accepted.
+        // Which codecs and repair schemes (rtx) the browser accepted.
         let accepted: Vec<&str> = sdp.lines().filter_map(|l| l.strip_prefix("a=rtpmap:")).collect();
         tracing::debug!("answer codecs: {}", accepted.join(", "));
         let msg = gst_sdp::SDPMessage::parse_buffer(sdp.as_bytes()).map_err(|e| anyhow!("bad answer SDP: {e}"))?;
@@ -307,9 +309,6 @@ impl Drop for Peer {
         let _ = self.pipeline.set_state(gst::State::Null);
     }
 }
-
-/// How long sent packets stay available for retransmission.
-const RTX_HISTORY_MS: u32 = 2000;
 
 /// Lowest bitrate the controller will go to.
 const MIN_KBPS: u32 = 300;
@@ -388,7 +387,6 @@ fn spawn_rate_control(
     dc: Arc<Mutex<Option<WebRTCDataChannel>>>,
     probe_dc: WebRTCDataChannel,
     pinger: Arc<Pinger>,
-    pacer: Arc<repair::Pacer>,
 ) {
     let (webrtc, sid) = (webrtc.downgrade(), sid.to_string());
     let spawned = std::thread::Builder::new().name("rate".into()).spawn(move || {
@@ -397,8 +395,6 @@ fn spawn_rate_control(
         let mut prev_sent: u64 = 0;
         let mut path: Option<String> = None; // the ICE pair in use, logged when it changes
         let mut applied = ctl.target_kbps();
-        let mut fec = repair::FecPolicy::default();
-        let mut fec_set = false; // the FEC encoder exists once the browser answered
         let mut fast = rate::FastLink::default();
         let can_go_faster = enc.fast_fps > enc.fps || enc.fast_max_kbps > enc.max_kbps;
         let open = |dc: &WebRTCDataChannel| dc.ready_state() == gst_webrtc::WebRTCDataChannelState::Open;
@@ -427,13 +423,6 @@ fn spawn_rate_control(
                 tracing::info!("[{sid}] network path: {}", fb.path.as_deref().unwrap_or_default());
                 path = fb.path.clone();
             }
-            let fec_changed = fec.update(loss);
-            if fec_changed.is_some() || !fec_set {
-                fec_set = set_fec(&webrtc, fec.percent());
-                if let Some(p) = fec_changed {
-                    tracing::debug!("[{sid}] FEC {p}% (loss {:.1}%)", loss * 100.0);
-                }
-            }
             let rtt = pinger.take().or(fb.rtt.filter(|r| *r > 0.0));
             let sample = rate::Sample { loss, rtt };
             let (mut target, verdict) = ctl.update(sample);
@@ -458,27 +447,21 @@ fn spawn_rate_control(
                 }
             }
             tracing::debug!(
-                "[{sid}] {} pkts/s, loss {:.1}%, rtt {:?} ms, pli {}, nack {}, target {target} kbps, fec {}% ({verdict:?})",
+                "[{sid}] {} pkts/s, loss {:.1}%, rtt {:?} ms, pli {}, nack {}, target {target} kbps ({verdict:?})",
                 fb.sent.saturating_sub(prev_sent),
                 loss * 100.0,
                 rtt.map(|r| (r * 1000.0).round()),
                 fb.pli,
-                fb.nack,
-                fec.percent()
+                fb.nack
             );
             prev_sent = fb.sent;
-            if target != applied || fec_changed.is_some() {
-                // The target is what goes on the wire: media plus FEC.
-                let media = repair::media_kbps(target, fec.percent());
-                encoder.set_property("bitrate", media * 1000 / enc.unit);
-                pacer.set_kbps(target);
-                if target != applied {
-                    tracing::debug!(
-                        "[{sid}] bitrate {applied} -> {target} kbps, video {media} ({verdict:?}, loss {:.1}%, rtt {:?} ms)",
-                        loss * 100.0,
-                        rtt.map(|r| (r * 1000.0).round())
-                    );
-                }
+            if target != applied {
+                encoder.set_property("bitrate", target * 1000 / enc.unit);
+                tracing::debug!(
+                    "[{sid}] bitrate {applied} -> {target} kbps ({verdict:?}, loss {:.1}%, rtt {:?} ms)",
+                    loss * 100.0,
+                    rtt.map(|r| (r * 1000.0).round())
+                );
                 applied = target;
             }
             if let Some(dc) = dc.lock().unwrap().as_ref().filter(|dc| open(dc)) {
@@ -550,7 +533,6 @@ fn read_feedback(webrtc: &gst::Element) -> Option<Feedback> {
                 candidates.insert(id.to_string(), format!("{kind} {}:{port} ({})", text("address"), text("protocol")));
             }
             "candidate-pair" => {
-                tracing::trace!("candidate pair: {st}");
                 pair = Some((st.get::<String>("local-candidate-id").ok(), st.get::<String>("remote-candidate-id").ok()));
             }
             _ => {}
@@ -791,9 +773,15 @@ fn encoder_desc(opts: &MediaOpts) -> Result<(String, &'static str, u32)> {
             1,
         ),
         Encoder::X264 => (
+            // Constant quality with `bitrate` as the ceiling (VBV), so simple
+            // screens use far less than the cap: fewer packets to lose on a
+            // poor link. On recorded typing, scrolling and window drags,
+            // veryfast at CRF 25 used 45% less than ultrafast CBR, with
+            // sharper motion, for about 5 ms more CPU time a frame.
+            // Constrained baseline because every browser decodes it.
             format!(
-                "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} vbv-buf-capacity=150 key-int-max={{gop}} bframes=0 \
-                 ! video/x-h264,profile=constrained-baseline"
+                "x264enc name=enc tune=zerolatency speed-preset=veryfast pass=qual quantizer=25 bitrate={kbps} vbv-buf-capacity=150 \
+                 key-int-max={{gop}} bframes=0 ! video/x-h264,profile=constrained-baseline"
             ),
             // NV12 too: GPU capture paths deliver it, and videoconvert then passes it through.
             "(string){I420,NV12}", // no spaces: parse::launch splits on them
@@ -818,60 +806,6 @@ const STILL_KEEPALIVE: std::time::Duration = std::time::Duration::from_millis(10
 /// Comparing two raw frames costs a fraction of converting one. (Desktop
 /// Duplication and XDamage know what changed, but the GStreamer capture
 /// elements don't pass that on.)
-/// Set the FEC level on the video transceiver and on webrtcbin's ULPFEC
-/// encoders (keyframes get more). False while there's no encoder yet.
-fn set_fec(webrtc: &gst::Element, percent: u32) -> bool {
-    if let Some(t) = webrtc.emit_by_name::<Option<gst_webrtc::WebRTCRTPTransceiver>>("get-transceiver", &[&0i32]) {
-        t.set_property("fec-percentage", percent);
-    }
-    let Some(bin) = webrtc.downcast_ref::<gst::Bin>() else { return false };
-    let mut found = false;
-    for e in bin.iterate_recurse().into_iter().flatten() {
-        match e.factory().map(|f| f.name()).as_deref() {
-            Some("rtpulpfecenc") => {
-                e.set_property("percentage", percent);
-                e.set_property("percentage-important", repair::important_percent(percent));
-                found = true;
-            }
-            // What a NACK can still get back: on a long path the request
-            // arrives a few hundred ms after the packet left (more when it's
-            // asked for again).
-            Some("rtprtxsend") => {
-                let (time, packets) = (e.property::<u32>("max-size-time"), e.property::<u32>("max-size-packets"));
-                if time != RTX_HISTORY_MS || packets != 0 {
-                    tracing::debug!("retransmission history was {packets} packets / {time} ms; now {RTX_HISTORY_MS} ms");
-                    e.set_property("max-size-time", RTX_HISTORY_MS);
-                    e.set_property("max-size-packets", 0u32);
-                }
-            }
-            _ => {}
-        }
-    }
-    found
-}
-
-/// Spread big frames out (`repair::Pacer`): holds each RTP packet from the
-/// payloader as long as the pacer says. This runs on the encoder's thread,
-/// so while a burst drains, new captures wait in the leaky queue before the
-/// encoder (the newest one wins) instead of piling up.
-fn pace_packets(pipeline: &gst::Pipeline, pacer: Arc<repair::Pacer>) -> Result<()> {
-    let pay = pipeline.by_name("pay").context("payloader missing")?;
-    let pad = pay.static_pad("src").context("payloader src pad")?;
-    pad.add_probe(gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST, move |_, info| {
-        let bytes = match &info.data {
-            Some(gst::PadProbeData::Buffer(b)) => b.size(),
-            Some(gst::PadProbeData::BufferList(l)) => l.calculate_size(),
-            _ => 0,
-        };
-        let wait = pacer.delay(bytes, std::time::Instant::now());
-        if !wait.is_zero() {
-            std::thread::sleep(wait);
-        }
-        gst::PadProbeReturn::Ok
-    });
-    Ok(())
-}
-
 fn skip_still_frames(pipeline: &gst::Pipeline) -> Result<()> {
     use std::time::Instant;
     let convert = pipeline.by_name("convert").context("videoconvert missing")?;
@@ -883,14 +817,21 @@ fn skip_still_frames(pipeline: &gst::Pipeline) -> Result<()> {
         let now = Instant::now();
         let same = st.0.as_ref().is_some_and(|prev| same_pixels(prev, buf));
         if !same {
-            st.0 = Some(buf.clone());
+            // A copy: keeping the capture's own buffer breaks it on a resize
+            // (see `start` above).
+            st.0 = buf.copy_deep().ok();
             st.1 = now;
         }
         if now.duration_since(st.1) < STILL_REFINE || now.duration_since(st.2) >= STILL_KEEPALIVE {
             st.2 = now;
             gst::PadProbeReturn::Ok
         } else {
-            gst::PadProbeReturn::Drop
+            // Drop the frame by taking it and returning Handled: with
+            // `Drop`, GStreamer 1.22 (what the single-file build ships) logs
+            // "gst_mini_object_unref: assertion" for every skipped frame.
+            info.data = None;
+            info.flow_res = Ok(gst::FlowSuccess::Ok);
+            gst::PadProbeReturn::Handled
         }
     });
     Ok(())

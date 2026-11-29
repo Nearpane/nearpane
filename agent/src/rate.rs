@@ -15,7 +15,7 @@
 //! the floor and stay there (seen in the field: 300 kbps with 10% loss and a
 //! flat RTT). So moderate loss only counts as congestion together with a
 //! growing queue; on its own it just stops increases. Heavy loss always cuts.
-//! FEC on the video stream absorbs the random loss.
+//! Retransmissions (NACK) repair the random loss.
 
 use std::collections::VecDeque;
 
