@@ -4,15 +4,17 @@
 #   kubernetes  deploy/k8s on a kind cluster behind Traefik
 # Both run .github/scripts/check-deploy.sh. On main, the images go to the
 # GitHub Container Registry as ghcr.io/<owner>/rdesk-api and rdesk-web
-# (:latest and :<commit>), which deploy/k8s pulls.
+# (:latest and :<commit>), which deploy/k8s pulls; then, if the KUBE_CONFIG
+# secret is set (deploy/k8s/deploy-access.sh), the cluster is updated to them.
+# Only images: changes to the manifests still need `kubectl apply -k`.
 name: docker
 
 on:
   push:
     branches: [main]
-    paths: ['apps/**', 'packages/**', 'pnpm-lock.yaml', '.dockerignore', 'deploy/docker/**', 'deploy/k8s/**', 'deploy/server/rdesk-updates-sync.mjs', '.github/workflows/docker.yml', '.github/scripts/check-deploy.sh']
+    paths: ['apps/**', 'packages/**', 'pnpm-lock.yaml', '.dockerignore', 'deploy/docker/**', 'deploy/k8s/**', 'deploy/server/rdesk-updates-sync.mjs', '.github/workflows/docker.yml', '.github/scripts/check-deploy.sh', '.github/scripts/deploy-images.sh']
   pull_request:
-    paths: ['apps/**', 'packages/**', 'pnpm-lock.yaml', '.dockerignore', 'deploy/docker/**', 'deploy/k8s/**', '.github/workflows/docker.yml', '.github/scripts/check-deploy.sh']
+    paths: ['apps/**', 'packages/**', 'pnpm-lock.yaml', '.dockerignore', 'deploy/docker/**', 'deploy/k8s/**', '.github/workflows/docker.yml', '.github/scripts/check-deploy.sh', '.github/scripts/deploy-images.sh']
   workflow_dispatch:
 
 jobs:
@@ -128,6 +130,22 @@ jobs:
           kubectl -n rdesk logs deploy/api -c api | grep -q 'Applying migration'
           kubectl -n rdesk logs deploy/api -c updates | grep -q 'UPDATES_REPO not set'
 
+      # The deploy job's script, with the limited account it uses.
+      - name: Deploy with the CI account
+        run: |
+          for p in api web; do docker tag rdesk-$p:ci rdesk-$p:ci2; done
+          kind load docker-image rdesk-api:ci2 rdesk-web:ci2 --name rdesk
+          # kind's API is on 127.0.0.1, which is reachable from here.
+          ALLOW_LOCAL=1 OUT=/tmp/deployer.kubeconfig deploy/k8s/deploy-access.sh
+          KUBECONFIG=/tmp/deployer.kubeconfig IMAGE=rdesk TAG=ci2 .github/scripts/deploy-images.sh
+          kubectl -n rdesk get deployment api web -o wide | grep -c ci2 | grep -qx 2
+          # And no more than it needs.
+          for denied in "-n rdesk get secrets" "-n kube-system get deployments"; do
+            if KUBECONFIG=/tmp/deployer.kubeconfig kubectl $denied; then
+              echo "the deploy account may: $denied" >&2; exit 1
+            fi
+          done
+
       - name: State on failure
         if: failure()
         run: |
@@ -172,3 +190,31 @@ jobs:
             ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:latest
             ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:${{ github.sha }}
           cache-from: type=gha,scope=web
+
+  # Off until the KUBE_CONFIG secret exists.
+  deploy:
+    needs: publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # One deploy at a time, and none cut off halfway.
+    concurrency: { group: deploy-k8s, cancel-in-progress: false }
+    permissions:
+      contents: read
+    env:
+      KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+    steps:
+      - name: Configured?
+        if: env.KUBE_CONFIG == ''
+        run: echo "::notice::No KUBE_CONFIG secret, so nothing was deployed (see deploy/k8s/deploy-access.sh)."
+      - uses: actions/checkout@v4
+        if: env.KUBE_CONFIG != ''
+        with:
+          fetch-depth: 0 # to compare with the commit the cluster runs
+      - name: Deploy
+        if: env.KUBE_CONFIG != ''
+        run: |
+          umask 077
+          printf '%s\n' "$KUBE_CONFIG" > "$RUNNER_TEMP/kubeconfig"
+          owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          KUBECONFIG="$RUNNER_TEMP/kubeconfig" IMAGE="ghcr.io/$owner/rdesk" TAG='${{ github.sha }}' \
+            .github/scripts/deploy-images.sh

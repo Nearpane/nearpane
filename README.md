@@ -234,6 +234,18 @@ kubectl apply -k .
     your own registry and set it under `images:` in `kustomization.yaml`.
 - **HTTPS:** cert-manager (the annotation in `ingress.yaml`, certificate in
   the `rdesk-tls` Secret), or Traefik's own ACME resolver.
+- **Deploying from CI** (optional): after publishing, CI can point the
+  cluster at the new images. Once, with `kubectl` on your cluster:
+  ```bash
+  deploy/k8s/deploy-access.sh   # a deploy-only account and its kubeconfig
+  gh secret set KUBE_CONFIG < rdesk-deploy.kubeconfig && rm rdesk-deploy.kubeconfig
+  ```
+  The account can only change and watch Deployments in `rdesk`. A push then
+  updates whatever changed (the API only when its sources did, since restarting
+  it drops sessions) and undoes a rollout that doesn't come up. Manifest changes
+  still need `kubectl apply -k`, which puts the images back to `:latest`.
+  The cluster's API must be reachable from GitHub; delete the `deployer-token`
+  Secret to revoke.
 - **Database:** a managed one works too. Drop `postgres.yaml` and set
   `DATABASE_URL` in `api.yaml`.
 - **Client addresses:** the API trusts forwarded headers from private

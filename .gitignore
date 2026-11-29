@@ -11,3 +11,4 @@ agent.json
 deploy/local/
 node_modules/
 apps/server/src/generated/
+*.kubeconfig
