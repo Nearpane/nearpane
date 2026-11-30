@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">rdesk</string>
+    <string name="a11y_label">rdesk remote control</string>
+    <string name="a11y_description">Lets people you gave this phone\'s rdesk connect link tap, swipe and type on it while you share the screen. rdesk only acts on input from an authenticated viewer, and does nothing when you are not sharing.</string>
+</resources>

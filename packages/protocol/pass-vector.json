@@ -1,0 +1,9 @@
+{
+  "serverKey": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+  "deviceId": "vectorDevice01",
+  "sid": "00000000-0000-4000-8000-000000000001",
+  "now": 1800000000,
+  "pass": "eyJ2IjoxLCJkIjoidmVjdG9yRGV2aWNlMDEiLCJzIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiayI6IkNRa0pDUWtKQ1FrSkNRa0pDUWtKQ1FrSkNRa0pDUWtKQ1FrSkNRa0pDUWsiLCJlIjoxODAwMDAwMTIwLCJ1IjoidXNlckBleGFtcGxlLmNvbSJ9.zJDs2OjaLpDrNRBM2b564PcgsIwnG-N9t_SOr7HPHLQPat8Gl7QNOj9d7g9Ffa7mJKrUM1BuGDFNudpG8Zx_Dg",
+  "sessionKey": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
+  "user": "user@example.com"
+}

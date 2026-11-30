@@ -132,6 +132,18 @@ mod tests {
         assert!(!verify(&key, "client", "sid-1", "nonce", "!!notbase64"));
     }
 
+    /// A pass signed like the server does (packages/protocol/scripts/pass-vector.mjs);
+    /// the Android agent checks the same file.
+    #[test]
+    fn matches_pass_vector() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../packages/protocol/pass-vector.json")).unwrap();
+        let s = |k: &str| v[k].as_str().unwrap().to_string();
+        let now = v["now"].as_u64().unwrap();
+        let p = verify_pass(&s("serverKey"), &s("pass"), &s("deviceId"), &s("sid"), now).unwrap();
+        assert_eq!((b64(&p.session_key), p.user), (s("sessionKey"), s("user")));
+        assert_eq!(verify_pass(&s("serverKey"), &s("pass"), &s("deviceId"), &s("sid"), now + 1000).err(), Some("pass expired"));
+    }
+
     /// Vector computed with WebCrypto by packages/protocol keeps both sides in sync.
     #[test]
     fn matches_js_vector() {
