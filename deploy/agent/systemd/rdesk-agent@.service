@@ -12,6 +12,9 @@ Environment=RUST_LOG=info
 ExecStart=/usr/local/bin/rdesk-agent --profile prod run
 Restart=always
 RestartSec=3
+# /run/rdesk-<user>: the socket the tray icon talks to (src/ipc.rs).
+RuntimeDirectory=rdesk-%i
+RuntimeDirectoryMode=0700
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only

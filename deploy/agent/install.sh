@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # rdesk agent installer (Debian 12+/Ubuntu 22.04+).
 #
-#   sudo ./install.sh --user alice [--signal wss://rdesk.example.com] [--binary ./rdesk-agent] [--desktop] [--ca-file rdesk-ca.crt]
+#   sudo ./install.sh --user alice [--signal wss://rdesk.example.com] [--binary ./rdesk-agent] [--desktop] [--ca-file rdesk-ca.crt] [--no-tray]
 #   sudo ./install.sh --uninstall --user alice
 #
 # The agent carries this script and runs it for `sudo rdesk-agent install …`
@@ -16,6 +16,9 @@
 #            network (install-server.sh --lan); trusted next to the public CAs.
 # --token    one-time token from the dashboard ("Add desktop"): the desktop
 #            joins that account. Works on an existing install too.
+# --no-tray  don't start the tray icon (`rdesk-agent tray`) at the user's
+#            login; the agent still runs as a service. Removes it if an
+#            earlier install added it.
 #
 # --binary: the single-file agent (packaging/linux/build-bundle.sh, which
 # carries its own GStreamer) or a plain `cargo build --release` binary (then
@@ -29,6 +32,7 @@ DESKTOP=0
 CA_FILE=""
 UNINSTALL=0
 TOKEN=""
+NO_TRAY=0
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 while [[ $# -gt 0 ]]; do
@@ -40,7 +44,8 @@ while [[ $# -gt 0 ]]; do
     --ca-file) CA_FILE="$2"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     --token) TOKEN="$2"; shift 2 ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    --no-tray) NO_TRAY=1; shift ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -51,6 +56,11 @@ if [[ -z "$USER_NAME" && -n "${SUDO_USER:-}" && "${SUDO_USER}" != root ]]; then
 fi
 [[ -n "$USER_NAME" ]] || { echo "--user is required (the user whose desktop is shared)" >&2; exit 2; }
 id "$USER_NAME" >/dev/null 2>&1 || { echo "no such user: $USER_NAME (create it first: adduser $USER_NAME)" >&2; exit 1; }
+HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
+AUTOSTART="$HOME_DIR/.config/autostart/rdesk-tray.desktop"
+
+# A running tray icon (from an earlier install) uses the old binary; stop it.
+stop_tray() { pkill -u "$USER_NAME" -f '^/usr/local/bin/rdesk-agent( --profile [a-z0-9-]+)? tray$' 2>/dev/null || true; }
 
 if [[ $UNINSTALL -eq 1 ]]; then
   echo "==> Removing the rdesk agent for $USER_NAME"
@@ -62,8 +72,9 @@ if [[ $UNINSTALL -eq 1 ]]; then
     rm -f /etc/systemd/system/rdesk-agent@.service /etc/systemd/system/rdesk-desktop@.service \
       /etc/systemd/system/rdesk-xorg.service /etc/X11/rdesk-dummy.conf /usr/local/bin/rdesk-agent
   fi
+  stop_tray
+  rm -f "$AUTOSTART"
   systemctl daemon-reload
-  HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
   echo "Done. The device id and key are kept in $HOME_DIR/.config/rdesk (delete it to forget them)."
   exit 0
 fi
@@ -97,7 +108,6 @@ echo "==> Installing agent"
 install -m 0755 "$BINARY" /usr/local/bin/rdesk-agent
 install -m 0644 "$HERE/systemd/rdesk-agent@.service" /etc/systemd/system/
 
-HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
 # The service may write only these (see rdesk-agent@.service).
 WRITABLE=()
 for d in .config/rdesk .cache/rdesk .local/share/rdesk Downloads; do
@@ -131,6 +141,33 @@ if [[ $DESKTOP -eq 1 ]]; then
 fi
 systemctl enable "rdesk-agent@$USER_NAME.service" >/dev/null
 systemctl restart "rdesk-agent@$USER_NAME.service" # picks up a new binary or CA
+
+# The tray icon: starts at the user's login (any desktop that follows the XDG
+# autostart spec), and now if they're logged in to a graphical session.
+stop_tray
+if [[ $NO_TRAY -eq 1 ]]; then
+  rm -f "$AUTOSTART"
+else
+  sudo -u "$USER_NAME" mkdir -p "$(dirname "$AUTOSTART")"
+  cat >"$AUTOSTART" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=rdesk
+Comment=Shows whether this computer is shared, and lets you stop it
+Exec=/usr/local/bin/rdesk-agent --profile prod tray
+Icon=preferences-desktop-remote-desktop
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+DESKTOP
+  chown "$USER_NAME:" "$AUTOSTART"
+  USER_ID="$(id -u "$USER_NAME")"
+  if [[ -S "/run/user/$USER_ID/bus" ]]; then
+    sudo -u "$USER_NAME" env HOME="$HOME_DIR" DISPLAY=:0 XDG_RUNTIME_DIR="/run/user/$USER_ID" \
+      DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$USER_ID/bus" LANG="${LANG:-C.UTF-8}" \
+      setsid -f /usr/local/bin/rdesk-agent --profile prod tray >/dev/null 2>&1 </dev/null || true
+  fi
+fi
 
 echo
 if [[ -n "$TOKEN" ]]; then

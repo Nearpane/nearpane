@@ -44,6 +44,10 @@ pub struct Config {
     /// server and then dropped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enroll_token: Option<String>,
+    /// Sharing stopped from the tray icon: the agent stays off the service
+    /// (across restarts) until the tray resumes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +70,7 @@ impl Config {
             account: None,
             link_only: false,
             enroll_token: None,
+            paused: false,
         }
     }
 

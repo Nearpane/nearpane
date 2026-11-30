@@ -16,6 +16,8 @@ What it does:
     stops), which runs the agent as SYSTEM in the console session: the login
     and lock screens, UAC prompts and every signed-in user's desktop are
     reachable, and Ctrl+Alt+Del works (the SoftwareSASGeneration policy)
+  - starts the tray icon (rdesk-agent.exe tray) at every user's login, and
+    now; -NoTray leaves it out (the service runs either way)
   - prints the connect link
 
 Updates: the agent fetches signed updates from its server and keeps them in
@@ -31,7 +33,9 @@ param(
     # The service's own CA root certificate (PEM), trusted next to the public CAs.
     [string]$CaFile = '',
     # One-time token from the dashboard ("Add desktop"): joins that account.
-    [string]$Token = ''
+    [string]$Token = '',
+    # Don't start the tray icon at login; only the service.
+    [switch]$NoTray
 )
 $ErrorActionPreference = 'Stop'
 $Service = 'rdesk-agent'
@@ -39,6 +43,8 @@ $Dest = Join-Path $env:ProgramFiles 'rdesk'
 $Exe = Join-Path $Dest 'rdesk-agent.exe'
 $Data = Join-Path $env:ProgramData 'rdesk'
 $Config = Join-Path $Data 'prod.json'
+$RunKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+$TrayValue = 'rdesk-tray'
 
 function Stop-Agent {
     if (Get-Service $Service -ErrorAction SilentlyContinue) {
@@ -49,6 +55,7 @@ function Stop-Agent {
         Stop-ScheduledTask -TaskName $Service -ErrorAction SilentlyContinue
         Unregister-ScheduledTask -TaskName $Service -Confirm:$false
     }
+    # Tray icons too (they use the files being replaced).
     Get-Process rdesk-agent -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 800
 }
@@ -56,6 +63,7 @@ function Stop-Agent {
 if ($Uninstall) {
     Stop-Agent
     if (Get-Service $Service -ErrorAction SilentlyContinue) { sc.exe delete $Service | Out-Null }
+    Remove-ItemProperty -Path $RunKey -Name $TrayValue -ErrorAction SilentlyContinue
     Remove-NetFirewallRule -DisplayName 'rdesk-agent' -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $Dest -ErrorAction SilentlyContinue
     Write-Host "Removed. The device id and key are kept in $Data (delete it to forget them)."
@@ -124,6 +132,24 @@ if (Get-Service $Service -ErrorAction SilentlyContinue) {
 # Restart after 5 s if it stops (counter resets daily).
 sc.exe failure $Service reset= 86400 actions= restart/5000/restart/5000/restart/30000 | Out-Null
 Start-Service $Service
+
+# The tray icon, for every user at login; and now for whoever is signed in
+# (a scheduled task is how an elevated script starts a program as them).
+if ($NoTray) {
+    Remove-ItemProperty -Path $RunKey -Name $TrayValue -ErrorAction SilentlyContinue
+} else {
+    New-ItemProperty -Path $RunKey -Name $TrayValue -PropertyType String -Value "`"$Exe`" tray" -Force | Out-Null
+    $user = (Get-CimInstance Win32_ComputerSystem).UserName
+    if ($user) {
+        $task = 'rdesk-tray-now'
+        $action = New-ScheduledTaskAction -Execute $Exe -Argument 'tray'
+        $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
+        Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Force | Out-Null
+        Start-ScheduledTask -TaskName $task
+        Start-Sleep -Seconds 1
+        Unregister-ScheduledTask -TaskName $task -Confirm:$false
+    }
+}
 
 Write-Host "Installed to $Dest as the service '$Service' (starts with Windows)."
 Write-Host "Logs: $Data\agent.log, $Data\service.log"

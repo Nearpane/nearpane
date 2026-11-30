@@ -31,6 +31,10 @@ pub struct Opts {
     /// to that account. Works on an existing install too.
     #[arg(long)]
     token: Option<String>,
+    /// Don't start the tray icon at login (`rdesk-agent tray`); the agent
+    /// still runs as a service. For servers and people who don't want it.
+    #[arg(long)]
+    no_tray: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -56,7 +60,7 @@ pub fn install(o: Opts) -> Result<()> {
 }
 
 pub fn uninstall(user: Option<String>) -> Result<()> {
-    run(true, Opts { user, desktop: false, signal: None, ca_file: None, token: None })
+    run(true, Opts { user, desktop: false, signal: None, ca_file: None, token: None, no_tray: false })
 }
 
 #[cfg(target_os = "linux")]
@@ -99,6 +103,9 @@ fn run(uninstall: bool, o: Opts) -> Result<()> {
         if let Some(t) = &o.token {
             cmd.args(["--token", t]);
         }
+        if o.no_tray {
+            cmd.arg("--no-tray");
+        }
         cmd.status().context("run the installer (bash)")
     })();
     let _ = std::fs::remove_dir_all(&dir);
@@ -133,6 +140,9 @@ fn run(uninstall: bool, o: Opts) -> Result<()> {
     if let Some(t) = &o.token {
         cmd.args(["-Token", t]);
     }
+    if o.no_tray {
+        cmd.arg("-NoTray");
+    }
     let status = cmd.status().context("run install.ps1")?;
     if !status.success() {
         bail!("installer failed ({status})");
@@ -152,6 +162,8 @@ fn run(uninstall: bool, o: Opts) -> Result<()> {
     if o.user.is_some() || o.desktop {
         tracing::warn!("--user and --desktop are for Linux; macOS installs for the signed-in user");
     }
+    // No tray icon on macOS yet, so nothing to leave out.
+    let _ = o.no_tray;
     let home = crate::platform::dirs::home()?;
     let dir = home.join("Library/Application Support/rdesk/agent");
     let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));

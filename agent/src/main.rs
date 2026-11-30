@@ -15,11 +15,13 @@ mod display;
 mod files;
 mod input;
 mod install;
+mod ipc;
 mod machine;
 mod media;
 mod platform;
 mod rate;
 mod tls;
+mod tray;
 mod update;
 
 use anyhow::{Context, Result};
@@ -143,6 +145,9 @@ enum Cmd {
         #[arg(long, hide = true)]
         session_child: bool,
     },
+    /// Show a tray icon for the agent on this machine: whether it's online,
+    /// who's connected, and to stop sharing. Installs start it at login.
+    Tray,
     /// Windows: the service entry point (started by the Service Control Manager).
     #[command(hide = true)]
     Service,
@@ -352,6 +357,7 @@ fn main() -> Result<()> {
             cfg.save(&path)?;
             println!("New key saved; old links no longer work. Restart the agent, then use:\n\n  {}\n", cfg.connect_link());
         }
+        Cmd::Tray => tray::run(&cli.profile)?,
         Cmd::Service => {
             #[cfg(windows)]
             platform::windows::service::run()?;
@@ -416,13 +422,13 @@ fn main() -> Result<()> {
                 fast_bitrate_kbps: fast_bitrate_kbps.clamp(300, 100_000),
                 allow_resize: !no_resize,
             };
-            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run(cfg, path, opts))?;
+            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run(cfg, path, opts, &cli.profile))?;
         }
     }
     Ok(())
 }
 
-async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts) -> Result<()> {
+async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str) -> Result<()> {
     gst::init()?;
     match opts.desktop.screen_size() {
         Ok((w, h)) => tracing::info!("sharing {} at {w}x{h}", opts.desktop.describe()),
@@ -496,12 +502,44 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts) -> Result<()> 
         tokio::time::sleep(update::GOOD_AFTER).await;
         let _ = tokio::task::spawn_blocking(update::mark_good).await;
     });
+    let (tray, mut tray_rx) = ipc::serve(
+        profile,
+        ipc::Status {
+            version: update::VERSION.into(),
+            // The Windows service keeps the key from non-administrators.
+            link: cfg!(unix).then(|| cfg.connect_link()),
+            ..Default::default()
+        },
+    );
     let mut backoff = Duration::from_secs(1);
     let mut lockout = Lockout::default();
     // Settings from the dashboard override the command line while connected.
     let mut current_opts = opts.clone();
     let mut capture_failed_at = None;
     loop {
+        if cfg.paused {
+            tray.set(|s| {
+                s.state = ipc::State::Paused;
+                s.error = None;
+                s.viewer = None;
+            });
+            tracing::info!("sharing is paused (from the tray icon); not connecting until it resumes");
+            loop {
+                match tray_rx.recv().await {
+                    Some(ipc::Command::Resume) => break,
+                    Some(_) => {}
+                    // No tray channel: nothing can resume us but a restart.
+                    None => std::future::pending::<()>().await,
+                }
+            }
+            cfg.paused = false;
+            if let Err(e) = cfg.save(&cfg_path) {
+                tracing::error!("saving {}: {e:#}", cfg_path.display());
+            }
+            tracing::info!("sharing resumed");
+            backoff = Duration::from_secs(1);
+        }
+        tray.set(|s| s.state = ipc::State::Connecting);
         let started = Instant::now();
         let (ws_tx, ws_rx) = mpsc::unbounded_channel();
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
@@ -518,18 +556,46 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts) -> Result<()> 
             capture_failed_at: &mut capture_failed_at,
             shared: shared.clone(),
             out: out_tx.clone(),
+            tray: tray.clone(),
         };
-        let result = connection(&mut agent, ws_rx, ctl_rx, &mut upd_rx, &mut out_rx).await;
+        let result = connection(&mut agent, ws_rx, ctl_rx, &mut upd_rx, &mut out_rx, &mut tray_rx).await;
         current_opts = agent.opts.clone();
-        match result {
-            Ok(()) => tracing::warn!("signaling connection closed"),
-            Err(e) => tracing::warn!("signaling error: {e:#}"),
-        }
         agent.end_all();
+        if cfg.paused {
+            continue;
+        }
+        let error = match result {
+            Ok(()) => {
+                tracing::warn!("signaling connection closed");
+                "connection closed".to_string()
+            }
+            Err(e) => {
+                tracing::warn!("signaling error: {e:#}");
+                format!("{e:#}")
+            }
+        };
+        tray.set(|s| {
+            s.state = ipc::State::Offline;
+            s.error = Some(error);
+        });
         if started.elapsed() > Duration::from_secs(60) {
             backoff = Duration::from_secs(1);
         }
-        tokio::time::sleep(backoff).await;
+        // Wait before reconnecting; the tray may pause sharing meanwhile.
+        let wait = tokio::time::sleep(backoff);
+        tokio::pin!(wait);
+        loop {
+            tokio::select! {
+                _ = &mut wait => break,
+                Some(c) = tray_rx.recv() => if c == ipc::Command::Pause {
+                    cfg.paused = true;
+                    if let Err(e) = cfg.save(&cfg_path) {
+                        tracing::error!("saving {}: {e:#}", cfg_path.display());
+                    }
+                    break;
+                },
+            }
+        }
         backoff = (backoff * 2).min(Duration::from_secs(30));
     }
 }
@@ -540,6 +606,7 @@ async fn connection(
     mut ctl_rx: mpsc::UnboundedReceiver<Ctl>,
     upd_rx: &mut mpsc::UnboundedReceiver<Result<update::Outcome, String>>,
     out_rx: &mut mpsc::UnboundedReceiver<Value>,
+    tray_rx: &mut mpsc::UnboundedReceiver<ipc::Command>,
 ) -> Result<()> {
     let tls = tls::connector(agent.cfg.ca_cert.as_deref()).context("CA certificate in the config")?;
     let (ws, _) = tokio_tungstenite::connect_async_tls_with_config(agent.cfg.agent_ws_url(), None, false, tls)
@@ -568,6 +635,22 @@ async fn connection(
             Some(c) = ctl_rx.recv() => agent.handle_ctl(c),
             Some(r) = upd_rx.recv() => agent.update_result(r),
             Some(v) = out_rx.recv() => sink.send(Message::Text(v.to_string())).await?,
+            Some(c) = tray_rx.recv() => match c {
+                ipc::Command::Disconnect => agent.end_viewing("disconnected at the remote computer"),
+                ipc::Command::Pause => {
+                    tracing::info!("pausing sharing, as asked from the tray icon");
+                    agent.end_viewing("sharing was stopped at the remote computer");
+                    agent.cfg.paused = true;
+                    agent.save_config();
+                    // Let the goodbyes out before closing.
+                    while let Ok(v) = ws_rx.try_recv() {
+                        sink.send(Message::Text(v.to_string())).await?;
+                    }
+                    let _ = sink.close().await;
+                    return Ok(());
+                }
+                ipc::Command::Resume => {}
+            },
             _ = system.tick() => agent.report_status(),
             // Writing regularly also flushes queued pongs to the server's pings.
             _ = keepalive.tick() => sink.send(Message::Text(json!({ "type": "keepalive" }).to_string())).await?,
@@ -701,6 +784,8 @@ struct Session {
     state: State,
     /// The handshake key: the device key, or the session key of a server pass.
     key: Arc<Vec<u8>>,
+    /// Who it is, for the tray icon: the account member, or "link".
+    who: String,
 }
 
 struct Agent<'a> {
@@ -718,6 +803,7 @@ struct Agent<'a> {
     shared: Arc<Shared>,
     /// For answers sent from background tasks.
     out: mpsc::UnboundedSender<Value>,
+    tray: ipc::Publisher,
 }
 
 impl Agent<'_> {
@@ -739,6 +825,7 @@ impl Agent<'_> {
                 tracing::info!("[{sid}] session ended");
                 self.send(json!({ "type": "status", "active": false }));
                 self.shared.viewing.store(false, Relaxed);
+                self.tray.set(|s| s.viewer = None);
                 self.restart_if_ready();
             }
         }
@@ -874,6 +961,15 @@ impl Agent<'_> {
         std::process::exit(update::EXIT_FOR_UPDATE);
     }
 
+    /// Ends the streaming session, if any (from the tray icon).
+    fn end_viewing(&mut self, reason: &str) {
+        let active: Vec<String> = self.sessions.iter().filter(|(_, v)| matches!(v.state, State::Active(_))).map(|(k, _)| k.clone()).collect();
+        for sid in active {
+            tracing::info!("[{sid}] {reason}");
+            self.bye(&sid, reason);
+        }
+    }
+
     fn end_all(&mut self) {
         let sids: Vec<String> = self.sessions.keys().cloned().collect();
         for sid in sids {
@@ -923,11 +1019,17 @@ impl Agent<'_> {
         let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default();
 
         match ty {
-            "registered" => match &self.cfg.account {
-                Some(a) if !self.cfg.link_only => tracing::info!("registered; in account workspace {:?}; waiting for browsers", a.workspace),
-                Some(_) => tracing::info!("registered; link only (the dashboard can't connect); waiting for browsers"),
-                None => tracing::info!("registered with signaling server; waiting for browsers"),
-            },
+            "registered" => {
+                self.tray.set(|s| {
+                    s.state = ipc::State::Online;
+                    s.error = None;
+                });
+                match &self.cfg.account {
+                    Some(a) if !self.cfg.link_only => tracing::info!("registered; in account workspace {:?}; waiting for browsers", a.workspace),
+                    Some(_) => tracing::info!("registered; link only (the dashboard can't connect); waiting for browsers"),
+                    None => tracing::info!("registered with signaling server; waiting for browsers"),
+                }
+            }
             "enrolled" => {
                 let (Some(key), Some(ws)) = (v.get("serverKey").and_then(Value::as_str), v.get("workspace").and_then(Value::as_str)) else { return };
                 if auth::unb64(key).is_none_or(|k| k.len() != 32) {
@@ -963,7 +1065,7 @@ impl Agent<'_> {
             ),
             "client-joined" => {
                 let ice = serde_json::from_value(v.get("iceServers").cloned().unwrap_or_default()).unwrap_or_default();
-                self.sessions.insert(sid, Session { ice, state: State::Joined, key: self.links.key.clone() });
+                self.sessions.insert(sid, Session { ice, state: State::Joined, key: self.links.key.clone(), who: "link".into() });
             }
             "client-left" | "bye" => self.drop_session(&sid),
             "hello" => {
@@ -985,6 +1087,7 @@ impl Agent<'_> {
                         Ok(p) => {
                             tracing::info!("[{sid}] connect pass for {}", p.user);
                             sess.key = Arc::new(p.session_key);
+                            sess.who = p.user;
                         }
                         Err(e) => {
                             tracing::warn!("[{sid}] rejected connect pass: {e}");
@@ -1022,7 +1125,13 @@ impl Agent<'_> {
                 match Peer::start(&sid, &self.opts, &ice, &links) {
                     Ok(peer) => {
                         tracing::info!("[{sid}] authenticated; streaming");
-                        self.sessions.get_mut(&sid).unwrap().state = State::Active(peer);
+                        let sess = self.sessions.get_mut(&sid).unwrap();
+                        sess.state = State::Active(peer);
+                        let viewer = ipc::Viewer {
+                            who: sess.who.clone(),
+                            since: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+                        };
+                        self.tray.set(|s| s.viewer = Some(viewer));
                         self.send(json!({ "type": "status", "active": true }));
                         self.shared.viewing.store(true, Relaxed);
                     }
