@@ -8,6 +8,25 @@ import { attachFiles, createTransferUi, type FileChannel, type TransferUi } from
 import { attachInput, type Channels } from './input';
 import { loadPrefs, savePrefs, type Prefs } from './prefs';
 import { judge, type Quality } from './quality';
+import { nearestRelay, type RelayChoice } from './relay';
+
+export interface Features {
+  /** A TURN relay is set up. */
+  relay: boolean;
+  /** Automatic route is using the relay right now (it lost fewer packets). */
+  autoRelay: boolean;
+  sound: boolean;
+}
+
+/** Automatic route: lose this much (%, averaged) on a direct path... */
+const AUTO_RELAY_LOSS = 6;
+/** ...for this many seconds in a row, and the relay is tried. */
+const AUTO_RELAY_AFTER_S = 15;
+/** The relay is judged on this many seconds, after a few to settle. */
+const AUTO_RELAY_TRIAL_S = 20;
+const AUTO_RELAY_SETTLE_S = 5;
+/** A connection not up by then is given up on (and retried). */
+const CONNECT_TIMEOUT_MS = 20_000;
 
 export interface Status {
   text: string;
@@ -32,7 +51,7 @@ export interface RemoteView {
   /** How the connection is doing, about once a second while connected. */
   onQuality?(q: Quality | null): void;
   /** What this session offers: a TURN relay to choose, remote sound. */
-  onFeatures?(f: { relay: boolean; sound: boolean }): void;
+  onFeatures?(f: Features): void;
   /** No key and no pass, and not logged in: send them to the login page. */
   onLoginNeeded(): void;
   /** The remembered key failed: stop using it. */
@@ -54,6 +73,14 @@ export class RemoteController {
   readonly transfers: TransferUi;
   /** Remote clipboard item waiting for this window to get focus. */
   pendingClip: { text?: string; png?: Blob } | null = null;
+  /**
+   * Automatic route trying the relay instead of a lossy direct path: 'off'
+   * (direct), 'trying' (on the relay, measuring), 'on' (the relay was
+   * better: stay), 'done' (it wasn't: direct, and not tried again).
+   */
+  autoRelay: 'off' | 'trying' | 'on' | 'done' = 'off';
+  private poorSecs = 0;
+  private trial: { directLoss: number; directRtt: number | null; loss: number[]; rtt: number[] } | null = null;
 
   constructor(
     readonly deviceId: string,
@@ -66,6 +93,7 @@ export class RemoteController {
     this.cursor = createRemoteCursor(view.video, view.cursorImg);
     this.transfers = createTransferUi(view.transfers);
     window.addEventListener('focus', this.onFocus);
+    window.addEventListener('pagehide', this.onPageHide);
   }
 
   private onFocus = () => {
@@ -79,6 +107,9 @@ export class RemoteController {
   setRoute(route: Prefs['route']) {
     if (route === this.prefs.route) return;
     this.save({ route });
+    this.autoRelay = 'off';
+    this.poorSecs = 0;
+    this.closing('route changed');
     this.resume(); // the route is chosen when the connection is made
   }
 
@@ -98,7 +129,19 @@ export class RemoteController {
     savePrefs(this.prefs);
   }
 
+  /** Why the current connection is being replaced (the agent is told). */
+  private closing(reason: string) {
+    if (this.session) this.session.reason ||= reason;
+  }
+
+  private onPageHide = () => {
+    this.closing('page closed');
+    this.session?.close();
+  };
+
   stop() {
+    this.closing('viewer closed');
+    window.removeEventListener('pagehide', this.onPageHide);
     this.stopped = true;
     this.audio.srcObject = null;
     clearTimeout(this.retryTimer);
@@ -174,6 +217,12 @@ export class RemoteController {
       console.warn('session ended:', e);
     }
     if (this.session !== s || this.stopped) return; // superseded
+    if (this.autoRelay === 'trying' && !s.wasConnected) {
+      // The relay didn't work at all: back to direct, and don't try again.
+      console.info('route: the relay did not connect; going back');
+      this.autoRelay = 'done';
+      this.trial = null;
+    }
     if (s.fatal === 'no access' && this.shareToken) {
       return this.view.onStatus({
         text: 'No access',
@@ -214,7 +263,54 @@ export class RemoteController {
     this.retryTimer = setTimeout(() => void this.connect(), delay);
   }
 
+  /** Whether this connection is to go through the relay only. */
+  get relayOnly() {
+    return (
+      this.prefs.route === 'relay' ||
+      this.autoRelay === 'trying' ||
+      this.autoRelay === 'on' ||
+      new URLSearchParams(location.search).get('relay') === '1'
+    );
+  }
+
+  /**
+   * Automatic route, once a second while connected: after a stretch of heavy
+   * loss on a direct path, reconnect through the relay; keep it if it loses
+   * clearly fewer packets (without adding much delay), else go back.
+   */
+  checkRoute(onRelay: boolean, lossPct: number, rttMs: number | null, hasRelay: boolean) {
+    if (this.prefs.route !== 'auto' || !hasRelay) return;
+    if (this.autoRelay === 'off' && !onRelay) {
+      this.poorSecs = lossPct >= AUTO_RELAY_LOSS ? this.poorSecs + 1 : 0;
+      if (this.poorSecs < AUTO_RELAY_AFTER_S) return;
+      this.poorSecs = 0;
+      this.autoRelay = 'trying';
+      this.trial = { directLoss: lossPct, directRtt: rttMs, loss: [], rtt: [] };
+      console.info(`route: ${lossPct.toFixed(1)}% loss direct; trying the relay`);
+      this.closing('trying the relay route');
+      this.resume();
+    } else if (this.autoRelay === 'trying' && onRelay && this.trial) {
+      const t = this.trial;
+      t.loss.push(lossPct);
+      if (rttMs != null) t.rtt.push(rttMs);
+      if (t.loss.length < AUTO_RELAY_TRIAL_S) return;
+      const avg = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
+      const loss = avg(t.loss.slice(AUTO_RELAY_SETTLE_S));
+      const rtt = t.rtt.length ? avg(t.rtt.slice(AUTO_RELAY_SETTLE_S)) : null;
+      const better = loss < t.directLoss * 0.6 && (rtt == null || t.directRtt == null || rtt < t.directRtt + 150);
+      console.info(`route: relay ${loss.toFixed(1)}% loss / ${rtt?.toFixed(0)} ms vs direct ${t.directLoss.toFixed(1)}% / ${t.directRtt} ms: ${better ? 'staying' : 'going back'}`);
+      this.trial = null;
+      this.autoRelay = better ? 'on' : 'done';
+      if (better) this.session?.features();
+      else {
+        this.closing('back to the direct route');
+        this.resume();
+      }
+    }
+  }
+
   connected() {
+    if (this.session) this.session.wasConnected = true;
     this.attempt = 0;
     this.view.onStatus(null);
     this.view.onToolbar(true);
@@ -239,6 +335,7 @@ export class RemoteController {
 
 class Session {
   reason = '';
+  wasConnected = false;
   fatal = '';
   closed = false;
   files: FileChannel | null = null;
@@ -251,6 +348,10 @@ class Session {
   private sid = '';
   private cnonce = '';
   private iceServers: RTCIceServer[] = [];
+  /** The nearest relay, measured while the handshake runs. */
+  private relay: Promise<RelayChoice> | null = null;
+  private relayInfo: RelayChoice | null = null;
+  private onRelay = false;
   private detachInput?: () => void;
   private statsTimer?: ReturnType<typeof setInterval>;
   private done!: (reason: string) => void;
@@ -273,9 +374,13 @@ class Session {
     else this.ctl.audio.pause();
   }
 
-  private features() {
-    const urls = this.iceServers.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
-    this.ctl.view.onFeatures?.({ relay: urls.some((u) => /^turns?:/.test(u)), sound: this.caps.audio });
+  get hasRelay() {
+    return this.iceServers.some((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]).some((u) => /^turns?:/.test(u)));
+  }
+
+  features() {
+    const autoRelay = this.ctl.prefs.route === 'auto' && (this.ctl.autoRelay === 'trying' || this.ctl.autoRelay === 'on');
+    this.ctl.view.onFeatures?.({ relay: this.hasRelay, autoRelay, sound: this.caps.audio });
   }
 
   close() {
@@ -283,7 +388,18 @@ class Session {
     this.ctl.view.onQuality?.(null);
     this.detachInput?.();
     clearInterval(this.statsTimer);
-    this.pc?.close();
+    // Tell the agent why, so it can tell this from a broken link; and give
+    // the message a moment to leave before the connection goes.
+    const dc = this.channels.input;
+    const pc = this.pc;
+    if (pc && dc?.readyState === 'open') {
+      try {
+        dc.send(JSON.stringify({ t: 'bye', reason: this.reason || 'closed' }));
+      } catch {
+        // closing anyway
+      }
+      setTimeout(() => pc.close(), 200);
+    } else pc?.close();
     this.ws?.close();
   }
 
@@ -314,6 +430,7 @@ class Session {
       case 'config': {
         this.sid = msg.sid;
         this.iceServers = msg.iceServers;
+        this.relay = nearestRelay(this.iceServers).catch(() => ({ servers: this.iceServers, host: null, rttMs: null }));
         this.features();
         this.cnonce = randomNonce();
         let pass: string | undefined;
@@ -376,10 +493,12 @@ class Session {
 
   private async answer(offerSdp: string) {
     const { video } = this.ctl.view;
-    // The toolbar's choice, or ?relay=1: force the TURN relay.
-    const relayOnly = this.ctl.prefs.route === 'relay' || new URLSearchParams(location.search).get('relay') === '1';
+    // The toolbar's choice, the automatic route, or ?relay=1: force the TURN relay.
+    const relayOnly = this.ctl.relayOnly;
+    this.relayInfo = this.relay ? await this.relay : null;
+    if (this.closed) return;
     const pc = (this.pc = new RTCPeerConnection({
-      iceServers: this.iceServers,
+      iceServers: this.relayInfo?.servers ?? this.iceServers,
       bundlePolicy: 'max-bundle',
       iceTransportPolicy: relayOnly ? 'relay' : 'all',
     }));
@@ -408,6 +527,12 @@ class Session {
     };
     pc.ondatachannel = (e) => {
       channels[e.channel.label] = e.channel;
+      // Why the channels died, when they do: on lossy links the agent
+      // sometimes sees the association lost, and this says which side gave up.
+      e.channel.onerror = (ev) => {
+        const err = (ev as RTCErrorEvent).error;
+        console.warn(`data channel ${e.channel.label}: ${err?.errorDetail ?? 'error'} (sctp cause ${err?.sctpCauseCode ?? '-'}) ${err?.message ?? ''}`);
+      };
       if (e.channel.label === 'input') {
         e.channel.onmessage = (m) => this.onAgentMessage(JSON.parse(m.data));
       } else if (e.channel.label === 'file') {
@@ -423,7 +548,13 @@ class Session {
     pc.onicecandidate = (e) => {
       if (e.candidate) this.send({ type: 'ice', candidate: e.candidate.candidate, sdpMLineIndex: e.candidate.sdpMLineIndex ?? 0 });
     };
+    // A path that never comes up (an unreachable relay gathers no candidates,
+    // so the connection never even fails): give up and start over.
+    const connectTimer = setTimeout(() => {
+      if (pc.connectionState !== 'connected') this.done(relayOnly ? 'the relay did not answer' : 'network path timed out');
+    }, CONNECT_TIMEOUT_MS);
     pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') clearTimeout(connectTimer);
       if (pc.connectionState === 'connected') this.ctl.connected();
       else if (pc.connectionState === 'failed') this.done('network path failed (is a TURN relay configured?)');
     };
@@ -506,7 +637,9 @@ class Session {
     const report = await this.pc.getStats();
     let rttMs: number | null = null;
     report.forEach((r) => {
-      if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded' && r.currentRoundTripTime != null) rttMs = Math.round(r.currentRoundTripTime * 1000);
+      if (r.type !== 'candidate-pair' || !r.nominated || r.state !== 'succeeded') return;
+      if (r.currentRoundTripTime != null) rttMs = Math.round(r.currentRoundTripTime * 1000);
+      this.onRelay = report.get(r.localCandidateId)?.candidateType === 'relay';
     });
     this.ctl.view.onRtt?.(rttMs);
     if (this.rate) {
@@ -514,6 +647,7 @@ class Session {
       this.lossWindow = [...this.lossWindow.slice(-4), this.rate.loss];
       const loss = this.lossWindow.reduce((a, b) => a + b, 0) / this.lossWindow.length;
       this.ctl.view.onQuality?.(judge(rttMs ?? this.rate.rttMs ?? null, loss));
+      if (this.lossWindow.length >= 5) this.ctl.checkRoute(this.onRelay, loss, rttMs ?? this.rate.rttMs ?? null, this.hasRelay);
     }
     if (!this.ctl.view.statsVisible()) return;
     const { video } = this.ctl.view;
@@ -532,7 +666,9 @@ class Session {
         // How media travels: direct UDP, or via the TURN relay (and how we
         // reach the relay: udp, tcp or tls).
         const local = report.get(r.localCandidateId);
-        if (local) path = local.candidateType === 'relay' ? `  via relay (${local.relayProtocol ?? '?'})` : `  direct (${local.protocol})`;
+        const relay = this.relayInfo?.host ? ` ${this.relayInfo.host}, ${this.relayInfo.rttMs} ms` : '';
+        const auto = this.ctl.prefs.route === 'auto' && this.ctl.autoRelay === 'trying' ? ', trying' : this.ctl.autoRelay === 'on' ? ', auto' : '';
+        if (local) path = local.candidateType === 'relay' ? `  via relay (${local.relayProtocol ?? '?'}${relay}${auto})` : `  direct (${local.protocol})`;
       }
       if (r.type === 'inbound-rtp' && r.kind === 'audio') {
         const sound = this.lastAudioBytes != null ? Math.round(((r.bytesReceived - this.lastAudioBytes) * 8) / 1000) : '-';

@@ -14,11 +14,12 @@ import {
 } from '@/components/ui/dropdown-menu';
 import type { Prefs } from './prefs';
 import type { Quality } from './quality';
+import type { Features } from './session';
 
 export interface ConnectionProps {
   quality: Quality | null;
   prefs: Prefs;
-  features: { relay: boolean; sound: boolean };
+  features: Features;
   onRoute(route: Prefs['route']): void;
   onScale(scale: Prefs['scale']): void;
   onSound(sound: boolean): void;
@@ -46,7 +47,9 @@ export function ConnectionItems({ quality, prefs, features, onRoute, onScale, on
       <DropdownMenuSeparator />
       <DropdownMenuLabel>Route</DropdownMenuLabel>
       <DropdownMenuRadioGroup value={prefs.route} onValueChange={(v) => onRoute(v as Prefs['route'])}>
-        <DropdownMenuRadioItem value="auto">Automatic (direct if possible)</DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="auto">
+          {features.autoRelay ? 'Automatic (now via the relay: fewer losses)' : 'Automatic (direct if possible)'}
+        </DropdownMenuRadioItem>
         <DropdownMenuRadioItem value="relay" disabled={!features.relay}>
           Through the relay{features.relay ? '' : ' (none set up)'}
         </DropdownMenuRadioItem>

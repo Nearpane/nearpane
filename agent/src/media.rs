@@ -134,7 +134,8 @@ impl Peer {
         let audio_branch = audio.as_ref().map_or_else(String::new, |src| {
             format!(
                 " {src} name=asrc ! queue max-size-time=200000000 leaky=downstream ! audioconvert ! audioresample \
-                 ! audio/x-raw,rate=48000,channels=2 ! valve name=agate ! opusenc bitrate=64000 \
+                 ! audio/x-raw,rate=48000,channels=2 ! valve name=agate \
+                 ! opusenc name=aenc bitrate=64000 inband-fec=true packet-loss-percentage={AUDIO_START_LOSS_PCT} \
                  ! rtpopuspay pt=111 ! application/x-rtp,media=audio,encoding-name=OPUS,payload=111,clock-rate=48000 ! webrtc."
             )
         });
@@ -290,7 +291,7 @@ impl Peer {
                             let sctp = e.src().is_some_and(|s| s.name().starts_with("sctp"));
                             if sctp {
                                 tracing::warn!(
-                                    "[{sid}] data channels lost after {} s (GST_DEBUG=sctp*:3 logs why); the browser reconnects",
+                                    "[{sid}] data channels lost after {} s, the browser not having said goodbye (GST_DEBUG=sctp*:3,sctplib:7 shows which side gave up); it reconnects",
                                     started.elapsed().as_secs()
                                 );
                             }
@@ -318,6 +319,7 @@ impl Peer {
             unit: bitrate_unit,
             max_kbps: opts.bitrate_kbps,
             fps_caps: fps_caps.downgrade(),
+            audio: pipeline.by_name("aenc").map(|a| a.downgrade()),
             fps: opts.fps,
             fast_fps: opts.fast_fps.max(opts.fps),
             fast_max_kbps: opts.fast_bitrate_kbps.max(opts.bitrate_kbps),
@@ -399,6 +401,9 @@ struct EncCtl {
     max_kbps: u32,
     /// The capsfilter that sets the capture frame rate.
     fps_caps: gst::glib::WeakRef<gst::Element>,
+    /// The Opus encoder, if there's sound: told the loss rate, so its
+    /// in-band FEC covers what goes missing.
+    audio: Option<gst::glib::WeakRef<gst::Element>>,
     fps: u32,
     /// Frame rate and bitrate cap on a fast local network.
     fast_fps: u32,
@@ -412,6 +417,16 @@ impl EncCtl {
             f.set_property("caps", gst::Caps::builder("video/x-raw").field("framerate", gst::Fraction::new(fps as i32, 1)).build());
         }
     }
+}
+
+/// Loss the Opus encoder plans for until the first measurement: its in-band
+/// FEC (a low-rate copy of each 20 ms frame in the next packet, which the
+/// browser decodes when one goes missing) is only sent while this is above 0.
+const AUDIO_START_LOSS_PCT: i32 = 5;
+
+/// The loss to tell Opus: what's measured, rounded up, at most 30%.
+fn audio_loss_pct(loss: f64) -> i32 {
+    ((loss * 100.0).ceil() as i32).clamp(0, 30)
 }
 
 /// RTT probes per controller interval. The controller sees the minimum, so a
@@ -437,6 +452,7 @@ fn spawn_rate_control(
         let mut prev_sent: u64 = 0;
         let mut path: Option<String> = None; // the ICE pair in use, logged when it changes
         let mut applied = ctl.target_kbps();
+        let mut audio_loss = AUDIO_START_LOSS_PCT;
         let mut fast = rate::FastLink::default();
         let can_go_faster = enc.fast_fps > enc.fps || enc.fast_max_kbps > enc.max_kbps;
         let open = |dc: &WebRTCDataChannel| dc.ready_state() == gst_webrtc::WebRTCDataChannelState::Open;
@@ -491,6 +507,14 @@ fn spawn_rate_control(
                 fb.nack
             );
             prev_sent = fb.sent;
+            // Audio shares the path, so the video's loss is its loss too.
+            let pct = audio_loss_pct(loss);
+            if pct != audio_loss {
+                if let Some(a) = enc.audio.as_ref().and_then(|a| a.upgrade()) {
+                    a.set_property("packet-loss-percentage", pct);
+                }
+                audio_loss = pct;
+            }
             if target != applied {
                 encoder.set_property("bitrate", target * 1000 / enc.unit);
                 tracing::debug!(
@@ -749,6 +773,14 @@ fn wire_data_channel(
                     }
                 }
             }
+            Some("bye") => {
+                // The browser is closing the connection, and says why (a
+                // reconnect, a route change, its server connection dropped):
+                // end here first, so it isn't taken for a broken link.
+                let reason = v.get("reason").and_then(Value::as_str).unwrap_or("").chars().take(120).collect::<String>();
+                tracing::info!("[{sid}] browser is closing the connection: {reason}");
+                let _ = links.ctl.send(Ctl::EndSession { sid: sid.clone(), reason: format!("browser: {reason}") });
+            }
             Some("audio") => {
                 if let Some(gate) = pipeline.upgrade().and_then(|p| p.by_name("agate")) {
                     gate.set_property("drop", v.get("on").and_then(Value::as_bool) != Some(true));
@@ -820,8 +852,15 @@ fn encoder_desc(opts: &MediaOpts) -> Result<(String, &'static str, u32)> {
             // bitrates, but when a large screen changes at a low one (2560x1352
             // under 900 kbps) it often sends the first frames as grey blocks
             // (8 dB against ultrafast's 16+), in CBR and constant-quality mode.
+            // One slice per frame (zerolatency would cut it into one per
+            // thread). With several, a keyframe missing its first slices can
+            // still be decoded (Chrome doesn't check keyframes for gaps), and
+            // the area those slices covered stays garbage until it changes:
+            // seen in Chrome on a Mac as a green top part on a lossy direct
+            // path. One slice arrives whole or not at all. It also means fewer
+            // packets. Costs encoding speed: 1080p in one thread, ~70 fps here.
             format!(
-                "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} vbv-buf-capacity=150 key-int-max={{gop}} bframes=0 \
+                "x264enc name=enc tune=zerolatency speed-preset=ultrafast sliced-threads=false threads=1 bitrate={kbps} vbv-buf-capacity=150 key-int-max={{gop}} bframes=0 \
                  ! video/x-h264,profile=constrained-baseline"
             ),
             // NV12 too: GPU capture paths deliver it, and videoconvert then passes it through.

@@ -24,6 +24,7 @@ browser ──WebRTC (UDP, DTLS-SRTP)── direct or via TURN ──► agent o
 | `android/` | Android app that shares the phone's screen (Kotlin, libwebrtc, accessibility-service input) |
 | `deploy/agent/` | End-user side: agent installer, systemd units, headless Xorg config |
 | `deploy/server/` | Hosted-service side: server installer, Caddy, coturn, PostgreSQL, service unit + env template |
+| `deploy/turn/` | A TURN relay on its own server, for viewers in another region |
 | `scripts/dev.sh` | Whole stack locally in one command |
 | `bench/` | Latency tools: `netem.sh` link simulator, `clock.html` glass-to-glass clock |
 
@@ -131,7 +132,28 @@ keeps the TURN hostname's certificate, which `rdesk-turn-cert` copies to coturn 
 The viewer's connection menu (the coloured dot in the toolbar, "More" on phones)
 can force the relay, as can `?relay=1` on a connect link (before the `#`); the
 stats overlay shows whether media goes direct or via the relay, and over which
-protocol.
+protocol. On the automatic route, a direct path that loses 6% or more for 15
+seconds is swapped for the relay, which stays only if it loses clearly fewer
+packets (40% fewer, and at most 150 ms more delay); otherwise the viewer goes
+back to direct and doesn't try again on that page.
+
+#### Relays in more than one region
+
+For viewers far from the service (mainland China to a server in Europe, say),
+the lossy stretch is usually the long-haul one. A relay close to them puts
+that stretch on the relay's connection instead (Hong Kong or Tokyo hosts with
+good mainland routes, such as CN2 GIA, work well). Put a relay on its own small
+server with the service's `TURN_SECRET`:
+
+```bash
+sudo TURN_SECRET=<the service's TURN_SECRET> deploy/turn/install-turn.sh --domain turn-hk.rdesk.example.com
+```
+
+and add the addresses it prints to `TURN_URLS`. Browsers measure every relay
+(the time to get a relay address) while connecting, and use the nearest; the
+names of one relay (say `rdesk.example.com` for UDP and `turn.rdesk.example.com`
+for TLS) are grouped by the address they lead to. Remote machines get every
+relay in the list.
 
 **Server on a private network** (DNS pointing at a LAN address): Let's Encrypt
 can't reach it, so install with `--lan`. Caddy then issues the certificates from
@@ -542,7 +564,9 @@ trip and packet loss. The menu also picks the route (direct or relay), a smaller
 remote screen (75% or 50%, less data on a poor link) and the remote machine's
 sound: the agent records what the desktop plays (PulseAudio/PipeWire monitor on
 Linux, WASAPI loopback on Windows; not yet on macOS) and sends Opus only while a
-viewer has sound on.
+viewer has sound on. Opus carries in-band FEC sized to the measured loss: each
+packet holds a low-rate copy of the one before, so a single lost packet
+doesn't cut the sound.
 
 ## Known gaps (next steps)
 

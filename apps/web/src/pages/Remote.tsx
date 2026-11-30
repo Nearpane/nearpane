@@ -11,7 +11,7 @@ import { ConnectionItems, ConnectionMenu, QualityDot } from '@/remote/Connection
 import { plainFiles } from '@/remote/files';
 import { loadPrefs, type Prefs } from '@/remote/prefs';
 import type { Quality } from '@/remote/quality';
-import { RemoteController, type Status } from '@/remote/session';
+import { RemoteController, type Features, type Status } from '@/remote/session';
 import { attachSoftKeyboard, tap } from '@/remote/softkeys';
 import { makeDraggable } from '@/remote/toolbar';
 import '@/remote/remote.css';
@@ -107,7 +107,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
   const [hint, setHint] = useState(true);
   const [rtt, setRtt] = useState<number | null>(null);
   const [quality, setQuality] = useState<Quality | null>(null);
-  const [features, setFeatures] = useState({ relay: false, sound: false });
+  const [features, setFeatures] = useState<Features>({ relay: false, autoRelay: false, sound: false });
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
   const choose = (change: Partial<Prefs>, apply: (ctl: RemoteController) => void) => {
     setPrefs((p) => ({ ...p, ...change }));
