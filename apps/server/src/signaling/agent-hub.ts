@@ -127,13 +127,18 @@ export class AgentHub {
     };
   }
 
-  /** End a browser's session (the agent hears client-left when its socket closes). */
+  /**
+   * End a browser's session. The agent is told directly: once connected, a
+   * session runs peer to peer and outlives the browser's link to the server
+   * (client-left alone doesn't end it).
+   */
   disconnect(id: string, sid: string, reason: string) {
     const a = this.agents.get(id);
     const c = a?.clients.get(sid);
     if (!a || !c) return false;
     const v = a.viewers.get(sid);
     if (v) v.endReason = reason;
+    if (a.ws.readyState === a.ws.OPEN) a.ws.send(JSON.stringify({ type: 'bye', sid, reason }));
     if (c.readyState === c.OPEN) c.send(JSON.stringify({ type: 'bye', reason }));
     c.close(4005, reason.slice(0, 100));
     return true;

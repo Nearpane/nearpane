@@ -35,6 +35,10 @@ PLUGINS=(
   pulseaudio        # pulsesrc: the desktop's sound (PulseAudio or PipeWire)
   audioconvert audioresample opus
 )
+# GPU encoders, bundled when the build machine has them (the agent tries
+# them and falls back to x264): va (vah264enc: Intel/AMD, through the
+# system's VA-API driver) and nvcodec (nvh264enc: loads NVIDIA's driver).
+OPTIONAL_PLUGINS=(va nvcodec)
 
 # Never bundled: glibc and the compiler runtime, which every system has and
 # which must match the kernel/loader of the machine it runs on.
@@ -59,6 +63,10 @@ for p in "${PLUGINS[@]}"; do
   f="$PLUGIN_DIR/libgst$p.so"
   [[ -f "$f" ]] || { echo "missing GStreamer plugin: $f" >&2; exit 1; }
   install -m 0644 "$f" "$STAGE/lib/gstreamer-1.0/"
+done
+for p in "${OPTIONAL_PLUGINS[@]}"; do
+  f="$PLUGIN_DIR/libgst$p.so"
+  if [[ -f "$f" ]]; then install -m 0644 "$f" "$STAGE/lib/gstreamer-1.0/"; else echo "    (no $p plugin here: left out)"; fi
 done
 
 echo "==> Libraries"

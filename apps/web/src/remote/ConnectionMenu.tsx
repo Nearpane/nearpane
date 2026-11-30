@@ -23,6 +23,8 @@ export interface ConnectionProps {
   onRoute(route: Prefs['route']): void;
   onScale(scale: Prefs['scale']): void;
   onSound(sound: boolean): void;
+  onPicture(picture: Prefs['picture']): void;
+  onFps(fps: Prefs['fps']): void;
 }
 
 export function QualityDot({ quality }: { quality: Quality | null }) {
@@ -30,7 +32,7 @@ export function QualityDot({ quality }: { quality: Quality | null }) {
 }
 
 /** The menu's items, for the floating toolbar and the phone's "More" menu. */
-export function ConnectionItems({ quality, prefs, features, onRoute, onScale, onSound }: ConnectionProps) {
+export function ConnectionItems({ quality, prefs, features, onRoute, onScale, onSound, onPicture, onFps }: ConnectionProps) {
   return (
     <>
       <DropdownMenuLabel className="flex items-center gap-2 font-normal">
@@ -54,6 +56,24 @@ export function ConnectionItems({ quality, prefs, features, onRoute, onScale, on
           Through the relay{features.relay ? '' : ' (none set up)'}
         </DropdownMenuRadioItem>
       </DropdownMenuRadioGroup>
+      {features.view && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel>When bandwidth is short</DropdownMenuLabel>
+          <DropdownMenuRadioGroup value={prefs.picture} onValueChange={(v) => onPicture(v as Prefs['picture'])}>
+            <DropdownMenuRadioItem value="balanced">Balanced</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="sharp">Sharper picture (fewer frames)</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="smooth">Less delay (softer picture)</DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+          <DropdownMenuLabel>Frame rate</DropdownMenuLabel>
+          <DropdownMenuRadioGroup value={String(prefs.fps ?? 'auto')} onValueChange={(v) => onFps(v === 'auto' ? null : (Number(v) as Prefs['fps']))}>
+            <DropdownMenuRadioItem value="auto">Automatic</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="15">15 fps</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="30">30 fps</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="60">60 fps</DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+        </>
+      )}
       <DropdownMenuSeparator />
       <DropdownMenuLabel>Remote screen size</DropdownMenuLabel>
       <DropdownMenuRadioGroup value={String(prefs.scale)} onValueChange={(v) => onScale(Number(v) as Prefs['scale'])}>
@@ -73,7 +93,7 @@ export function ConnectionMenu({ children, ...props }: ConnectionProps & { child
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="dark w-64">
+      <DropdownMenuContent align="end" className="dark max-h-[85vh] w-64 overflow-y-auto">
         <ConnectionItems {...props} />
       </DropdownMenuContent>
     </DropdownMenu>

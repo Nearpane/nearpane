@@ -7,10 +7,13 @@ metadata:
   name: api
   labels: { app.kubernetes.io/name: rdesk-api }
 spec:
-  # Exactly one: which agents are online, and their browser sessions, live in
-  # this process's memory. Recreate, so two never overlap.
+  # One: which agents are online, and their browser sessions, live in this
+  # process's memory. On an update the new one starts first and the old one
+  # stops once the new one is ready, so the service is never down; the old
+  # one's agents and browsers then reconnect to the new one. Sessions already
+  # connected don't notice: they run peer to peer.
   replicas: 1
-  strategy: { type: Recreate }
+  strategy: { type: RollingUpdate, rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } }
   selector:
     matchLabels: { app.kubernetes.io/name: rdesk-api }
   template:
@@ -43,7 +46,11 @@ spec:
               value: /updates
           readinessProbe:
             httpGet: { path: /healthz, port: http }
-            periodSeconds: 10
+            periodSeconds: 3
+          # Stopping: wait until the ingress has stopped sending new
+          # connections here, then exit (agents reconnect within seconds).
+          lifecycle:
+            preStop: { exec: { command: ["sleep", "5"] } }
           livenessProbe:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 60

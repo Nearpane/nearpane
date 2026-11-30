@@ -16,6 +16,8 @@ export interface Features {
   /** Automatic route is using the relay right now (it lost fewer packets). */
   autoRelay: boolean;
   sound: boolean;
+  /** The agent takes picture and frame-rate preferences. */
+  view: boolean;
 }
 
 /** Automatic route: lose this much (%, averaged) on a direct path... */
@@ -116,6 +118,16 @@ export class RemoteController {
   setScale(scale: Prefs['scale']) {
     this.save({ scale });
     this.fit();
+  }
+
+  setPicture(picture: Prefs['picture']) {
+    this.save({ picture });
+    this.session?.applyView();
+  }
+
+  setFps(fps: Prefs['fps']) {
+    this.save({ fps });
+    this.session?.applyView();
   }
 
   /** Call from a click: browsers only start sound on a user gesture. */
@@ -340,7 +352,7 @@ class Session {
   closed = false;
   files: FileChannel | null = null;
   /** What the agent said it understands beyond keys and clicks. */
-  caps = { text: false, audio: false };
+  caps = { text: false, audio: false, view: false, encoder: '' };
   private lossWindow: number[] = [];
   private ws!: WebSocket;
   private pc: RTCPeerConnection | null = null;
@@ -374,13 +386,20 @@ class Session {
     else this.ctl.audio.pause();
   }
 
+  /** Tell the agent the picture and frame-rate preferences. */
+  applyView() {
+    const dc = this.channels.input;
+    if (!this.caps.view || dc?.readyState !== 'open') return;
+    dc.send(JSON.stringify({ t: 'view', picture: this.ctl.prefs.picture, fps: this.ctl.prefs.fps }));
+  }
+
   get hasRelay() {
     return this.iceServers.some((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]).some((u) => /^turns?:/.test(u)));
   }
 
   features() {
     const autoRelay = this.ctl.prefs.route === 'auto' && (this.ctl.autoRelay === 'trying' || this.ctl.autoRelay === 'on');
-    this.ctl.view.onFeatures?.({ relay: this.hasRelay, autoRelay, sound: this.caps.audio });
+    this.ctl.view.onFeatures?.({ relay: this.hasRelay, autoRelay, sound: this.caps.audio, view: this.caps.view });
   }
 
   close() {
@@ -416,9 +435,20 @@ class Session {
       const share = this.ctl.shareToken ? `&share=${encodeURIComponent(this.ctl.shareToken)}` : '';
       this.ws = new WebSocket(`${proto}://${location.host}/ws/client?id=${encodeURIComponent(this.ctl.deviceId)}${share}`);
       this.ws.onmessage = (ev) => this.onSignal(JSON.parse(ev.data)).catch((e) => this.done(String(e)));
-      this.ws.onclose = () => this.done('connection to server closed');
-      this.ws.onerror = () => this.done('cannot reach server');
+      // Once connected, the session is peer to peer and doesn't need the
+      // server: it carries on if the server restarts or the link to it drops.
+      this.ws.onclose = () => {
+        if (this.peerToPeer) console.info('lost the server; the session carries on peer to peer');
+        else this.done('connection to server closed');
+      };
+      this.ws.onerror = () => {
+        if (!this.peerToPeer) this.done('cannot reach server');
+      };
     });
+  }
+
+  private get peerToPeer() {
+    return this.pc?.connectionState === 'connected';
   }
 
   private send(msg: object) {
@@ -534,6 +564,8 @@ class Session {
         console.warn(`data channel ${e.channel.label}: ${err?.errorDetail ?? 'error'} (sctp cause ${err?.sctpCauseCode ?? '-'}) ${err?.message ?? ''}`);
       };
       if (e.channel.label === 'input') {
+        // The agent ended the session (it can't always say so through the server).
+        e.channel.onclose = () => this.done('the remote desktop ended the session');
         e.channel.onmessage = (m) => this.onAgentMessage(JSON.parse(m.data));
       } else if (e.channel.label === 'file') {
         this.files = attachFiles(e.channel, this.ctl.transfers);
@@ -575,9 +607,15 @@ class Session {
 
   private onAgentMessage(msg: any) {
     if (msg.t === 'caps') {
-      this.caps = { text: msg.text === true, audio: msg.audio === true };
+      this.caps = {
+        text: msg.text === true,
+        audio: msg.audio === true,
+        view: msg.view === true,
+        encoder: typeof msg.encoder === 'string' ? msg.encoder : '',
+      };
       this.features();
       this.applySound();
+      this.applyView();
     } else if (msg.t === 'cursor') {
       this.ctl.cursor.set(msg);
     } else if (msg.t === 'rate') {
@@ -681,7 +719,7 @@ class Session {
         if (r.jitterBufferEmittedCount) jitter = `${Math.round((r.jitterBufferDelay / r.jitterBufferEmittedCount) * 1000)} ms`;
         if (this.lastBytes != null) kbps = Math.round(((r.bytesReceived - this.lastBytes) * 8) / 1000);
         this.lastBytes = r.bytesReceived;
-        codec = report.get(r.codecId)?.mimeType ?? '-';
+        codec = (report.get(r.codecId)?.mimeType ?? '-') + (this.caps.encoder ? ` (${this.caps.encoder})` : '');
         // Loss repair: FEC packets received / used, retransmission (NACK) and
         // keyframe (PLI) requests, and picture freezes (still-screen pauses count too).
         repair = `\nfec ${r.fecPacketsReceived ?? '-'} (${r.fecPacketsDiscarded ?? 0} unused)  nack ${r.nackCount ?? '-'}  pli ${r.pliCount ?? '-'}  freezes ${r.freezeCount ?? '-'}`;

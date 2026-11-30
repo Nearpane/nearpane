@@ -102,7 +102,7 @@ Tests: `TEST_DATABASE_URL=postgresql:///rdesk_test pnpm --filter @rdesk/server t
 (it wipes that database), `pnpm --filter @rdesk/web test` (type check) and
 `cargo test` in `agent/`.
 
-Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|openh264|x264|va|nvenc`,
+Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|software|openh264|x264|va|nvenc`,
 `--fps` (default 30), `--bitrate-kbps` (default 4000), `--fast-fps` / `--fast-bitrate-kbps`
 (on a LAN, default 60 / 20000), `--no-resize`. Dashboard settings override these.
 
@@ -230,8 +230,12 @@ docker build -f apps/web/Dockerfile -t rdesk-web .
 ### On Kubernetes (Traefik)
 
 `deploy/k8s` is a kustomize folder:
-- **`api`:** exactly one replica, since signaling keeps who is online in
-  memory. It has a sidecar that fetches agent updates.
+- **`api`:** one replica, since signaling keeps who is online in
+  memory. It has a sidecar that fetches agent updates. An update starts the
+  new one before stopping the old, and CI pulls the new image before it
+  changes anything (`deploy-images.sh`). Sessions already connected run peer
+  to peer: they carry on while the API restarts or is down, and only new
+  connections wait for it.
 - **`web`:** two replicas.
 - **`postgres`:** a StatefulSet.
 - **An Ingress for Traefik:** API paths go to `api`, everything else to
@@ -561,7 +565,10 @@ and jitter-buffer delay (and the sound's bitrate and level).
 
 **Connection menu.** The dot in the toolbar is green, amber or red for the round
 trip and packet loss. The menu also picks the route (direct or relay), a smaller
-remote screen (75% or 50%, less data on a poor link) and the remote machine's
+remote screen (75% or 50%, less data on a poor link), what to give up when
+bandwidth is short ("Sharper picture": 15 frames a second, each with more of
+the bitrate; "Less delay": 60% of the bitrate, so frames wait less), a fixed
+frame rate (15, 30 or 60) and the remote machine's
 sound: the agent records what the desktop plays (PulseAudio/PipeWire monitor on
 Linux, WASAPI loopback on Windows; not yet on macOS) and sends Opus only while a
 viewer has sound on. Opus carries in-band FEC sized to the measured loss: each
@@ -593,7 +600,15 @@ doesn't cut the sound.
   if that stops being true; the overlay then shows "(LAN)". On Windows,
   colours are converted on the GPU (`d3d11convert` to NV12) when the GPU
   can, so only 12 bits per pixel are copied to system memory.
-- **Text sharpness**: x264 (the default) converges to pixel-exact still text within
+- **Encoders**: `--encoder auto` (the default) uses the GPU's H.264 encoder
+  when one works: NVENC or VA-API (Intel/AMD) on Linux; NVENC, Quick Sync,
+  AMD AMF or Media Foundation on Windows; VideoToolbox on macOS. Each is tried
+  on a few frames when the agent starts (`rdesk-agent check` shows the
+  result); one that fails then, or later in a session, is dropped and the
+  session reconnects with software. The stats overlay names the encoder.
+  `--encoder software` keeps to x264. GPU encoders spare the CPU on big
+  screens; x264 may still be sharper on still text (not yet compared).
+- **Text sharpness**: x264 (the software default) converges to pixel-exact still text within
   ~0.4 s. openh264 (fallback) stays slightly soft on still text at any bitrate.
 - **Files**: drop files on the page or use the ⇪ button to upload to
   `~/Downloads` on the remote. Cmd/Ctrl+V of files copied in Finder/Explorer

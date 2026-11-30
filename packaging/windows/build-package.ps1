@@ -42,6 +42,10 @@ $Plugins = @(
     'wasapi2'           # wasapi2src: the machine's sound (loopback)
     'audioconvert', 'audioresample', 'opus'
 )
+# GPU encoders, packaged when this GStreamer has them (the agent tries them
+# and falls back to x264): NVIDIA, Intel Quick Sync, AMD, and Media
+# Foundation (whatever encoder Windows offers).
+$OptionalPlugins = @('nvcodec', 'qsv', 'amfcodec', 'mediafoundation')
 # Every element the pipeline and webrtcbin create.
 $Elements = @(
     'queue', 'capsfilter', 'd3d11screencapturesrc', 'd3d11convert', 'd3d11download', 'videoconvert', 'x264enc',
@@ -107,6 +111,10 @@ try {
         $f = Join-Path $GstPlugins "gst$p.dll"
         if (-not (Test-Path $f)) { throw "missing GStreamer plugin: $f" }
         Copy-Item $f $StagePlugins
+    }
+    foreach ($p in $OptionalPlugins) {
+        $f = Join-Path $GstPlugins "gst$p.dll"
+        if (Test-Path $f) { Copy-Item $f $StagePlugins } else { Write-Host "    (no $p plugin here: left out)" }
     }
 
     Write-Host '==> Libraries'

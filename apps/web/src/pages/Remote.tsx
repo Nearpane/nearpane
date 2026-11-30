@@ -107,7 +107,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
   const [hint, setHint] = useState(true);
   const [rtt, setRtt] = useState<number | null>(null);
   const [quality, setQuality] = useState<Quality | null>(null);
-  const [features, setFeatures] = useState<Features>({ relay: false, autoRelay: false, sound: false });
+  const [features, setFeatures] = useState<Features>({ relay: false, autoRelay: false, sound: false, view: false });
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
   const choose = (change: Partial<Prefs>, apply: (ctl: RemoteController) => void) => {
     setPrefs((p) => ({ ...p, ...change }));
@@ -120,6 +120,8 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
     onRoute: (route: Prefs['route']) => choose({ route }, (c) => c.setRoute(route)),
     onScale: (scale: Prefs['scale']) => choose({ scale }, (c) => c.setScale(scale)),
     onSound: (sound: boolean) => choose({ sound }, (c) => c.setSound(sound)),
+    onPicture: (picture: Prefs['picture']) => choose({ picture }, (c) => c.setPicture(picture)),
+    onFps: (fps: Prefs['fps']) => choose({ fps }, (c) => c.setFps(fps)),
   };
   const [name, setName] = useState<string | null>(null);
 

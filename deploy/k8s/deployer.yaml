@@ -1,5 +1,6 @@
 # The account CI deploys with (.github/workflows/docker.yml): it may change the
-# images of rdesk's Deployments and watch them roll out, nothing else. Not part
+# images of rdesk's Deployments and watch them roll out, and run the Jobs that
+# pull a new image first (.github/scripts/deploy-images.sh), nothing else. Not part
 # of kustomization.yaml; deploy-access.sh applies it and makes its kubeconfig.
 apiVersion: v1
 kind: ServiceAccount
@@ -20,6 +21,10 @@ rules:
   - apiGroups: [apps]
     resources: [replicasets]
     verbs: [get, list, watch]
+  # The Jobs that pull a new image before the Deployments change.
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

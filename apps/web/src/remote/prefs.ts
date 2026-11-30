@@ -7,10 +7,17 @@ export interface Prefs {
   scale: 1 | 0.75 | 0.5;
   /** Play the remote machine's sound (browsers need a click to start it). */
   sound: boolean;
+  /**
+   * When there isn't bandwidth for everything: 'sharp' sends fewer frames
+   * (clearer text), 'smooth' less data per frame (less delay).
+   */
+  picture: 'balanced' | 'sharp' | 'smooth';
+  /** A fixed frame rate; null: whatever the link allows. */
+  fps: null | 15 | 30 | 60;
 }
 
 const KEY = 'rdesk.view';
-const DEFAULTS: Prefs = { route: 'auto', scale: 1, sound: false };
+const DEFAULTS: Prefs = { route: 'auto', scale: 1, sound: false, picture: 'balanced', fps: null };
 
 export function loadPrefs(): Prefs {
   try {
@@ -19,6 +26,8 @@ export function loadPrefs(): Prefs {
       route: p?.route === 'relay' ? 'relay' : DEFAULTS.route,
       scale: p?.scale === 0.75 || p?.scale === 0.5 ? p.scale : DEFAULTS.scale,
       sound: p?.sound === true,
+      picture: p?.picture === 'sharp' || p?.picture === 'smooth' ? p.picture : DEFAULTS.picture,
+      fps: p?.fps === 15 || p?.fps === 30 || p?.fps === 60 ? p.fps : DEFAULTS.fps,
     };
   } catch {
     return { ...DEFAULTS }; // storage blocked or garbled

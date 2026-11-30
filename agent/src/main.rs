@@ -13,6 +13,7 @@ mod config;
 mod cursor;
 mod display;
 mod files;
+mod hwenc;
 mod input;
 mod install;
 mod ipc;
@@ -337,6 +338,7 @@ fn main() -> Result<()> {
                 .collect();
             let encoders: Vec<&str> = ["x264enc", "openh264enc"].into_iter().filter(|e| gst::ElementFactory::find(e).is_some()).collect();
             println!("H.264 encoders: {}", if encoders.is_empty() { "none".to_string() } else { encoders.join(", ") });
+            println!("hardware H.264 encoder: {}", hwenc::pick().map_or("none that works", |h| h.element));
             if !missing.is_empty() || encoders.is_empty() {
                 anyhow::bail!("missing GStreamer elements: {}", missing.join(" "));
             }
@@ -516,6 +518,12 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str)
     // Settings from the dashboard override the command line while connected.
     let mut current_opts = opts.clone();
     let mut capture_failed_at = None;
+    // Sessions and the channels their peers report through outlive a
+    // connection to the server: a connected session is peer to peer, and
+    // carries on while the agent reconnects (a server restart, a dropped link).
+    let mut sessions: HashMap<String, Session> = HashMap::new();
+    let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
+    let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel();
     loop {
         if cfg.paused {
             tray.set(|s| {
@@ -541,14 +549,15 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str)
         }
         tray.set(|s| s.state = ipc::State::Connecting);
         let started = Instant::now();
-        let (ws_tx, ws_rx) = mpsc::unbounded_channel();
-        let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
-        let links = Links { key: key.clone(), ws: ws_tx, ctl: ctl_tx, input: input.clone(), clip: clip.clone(), active_dc: active_dc.clone(), active_file_dc: active_file_dc.clone(), cursor: cursor.clone(), gates: gates.clone() };
+        // Whatever was queued for the old connection (ICE for sessions long
+        // set up) means nothing to the new one.
+        while ws_rx.try_recv().is_ok() {}
+        let links = Links { key: key.clone(), ws: ws_tx.clone(), ctl: ctl_tx.clone(), input: input.clone(), clip: clip.clone(), active_dc: active_dc.clone(), active_file_dc: active_file_dc.clone(), cursor: cursor.clone(), gates: gates.clone() };
         let mut agent = Agent {
             opts: current_opts.clone(),
             base_opts: &opts,
             links,
-            sessions: HashMap::new(),
+            sessions: &mut sessions,
             lockout: &mut lockout,
             cfg: &mut cfg,
             cfg_path: &cfg_path,
@@ -558,9 +567,13 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str)
             out: out_tx.clone(),
             tray: tray.clone(),
         };
-        let result = connection(&mut agent, ws_rx, ctl_rx, &mut upd_rx, &mut out_rx, &mut tray_rx).await;
+        let result = connection(&mut agent, &mut ws_rx, &mut ctl_rx, &mut upd_rx, &mut out_rx, &mut tray_rx).await;
         current_opts = agent.opts.clone();
-        agent.end_all();
+        if agent.cfg.paused {
+            agent.end_all();
+        } else {
+            agent.end_unconnected();
+        }
         if cfg.paused {
             continue;
         }
@@ -587,6 +600,19 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str)
         loop {
             tokio::select! {
                 _ = &mut wait => break,
+                // A session carrying on without the server ended (the browser
+                // left, the link broke): clean up now, not at the next connect.
+                Some(c) = ctl_rx.recv() => {
+                    let (Ctl::EndSession { sid, .. } | Ctl::CaptureFailed { sid }) = c;
+                    if sessions.remove(&sid).is_some() {
+                        *active_dc.lock().unwrap() = None;
+                        *active_file_dc.lock().unwrap() = None;
+                        let _ = input.send(input::InputEvent::Reset);
+                        shared.viewing.store(false, Relaxed);
+                        tray.set(|s| s.viewer = None);
+                        tracing::info!("[{sid}] session ended");
+                    }
+                },
                 Some(c) = tray_rx.recv() => if c == ipc::Command::Pause {
                     cfg.paused = true;
                     if let Err(e) = cfg.save(&cfg_path) {
@@ -602,8 +628,8 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str)
 
 async fn connection(
     agent: &mut Agent<'_>,
-    mut ws_rx: mpsc::UnboundedReceiver<Value>,
-    mut ctl_rx: mpsc::UnboundedReceiver<Ctl>,
+    ws_rx: &mut mpsc::UnboundedReceiver<Value>,
+    ctl_rx: &mut mpsc::UnboundedReceiver<Ctl>,
     upd_rx: &mut mpsc::UnboundedReceiver<Result<update::Outcome, String>>,
     out_rx: &mut mpsc::UnboundedReceiver<Value>,
     tray_rx: &mut mpsc::UnboundedReceiver<ipc::Command>,
@@ -616,6 +642,10 @@ async fn connection(
     sink.send(Message::Text(json!({ "type": "register", "secret": agent.cfg.register_secret }).to_string())).await?;
     // Queued now, sent right after the register message.
     agent.report_status();
+    // A session that carried on while the server was away.
+    if agent.sessions.values().any(|s| matches!(s.state, State::Active(_))) {
+        agent.send(json!({ "type": "status", "active": true }));
+    }
     if let Some(token) = agent.cfg.enroll_token.clone() {
         agent.send(json!({ "type": "enroll", "token": token }));
     }
@@ -793,7 +823,7 @@ struct Agent<'a> {
     opts: MediaOpts,
     base_opts: &'a MediaOpts,
     links: Links,
-    sessions: HashMap<String, Session>,
+    sessions: &'a mut HashMap<String, Session>,
     lockout: &'a mut Lockout,
     /// When screen capture last failed (across reconnects to the server).
     capture_failed_at: &'a mut Option<std::time::Instant>,
@@ -970,6 +1000,19 @@ impl Agent<'_> {
         }
     }
 
+    /// The server connection is gone: end the sessions that still needed it
+    /// (being set up); connected ones carry on peer to peer.
+    fn end_unconnected(&mut self) {
+        let sids: Vec<String> =
+            self.sessions.iter().filter(|(_, s)| !matches!(&s.state, State::Active(p) if p.connected())).map(|(k, _)| k.clone()).collect();
+        for sid in sids {
+            self.drop_session(&sid);
+        }
+        if !self.sessions.is_empty() {
+            tracing::info!("lost the server; {} connected session(s) carry on peer to peer", self.sessions.len());
+        }
+    }
+
     fn end_all(&mut self) {
         let sids: Vec<String> = self.sessions.keys().cloned().collect();
         for sid in sids {
@@ -1067,7 +1110,18 @@ impl Agent<'_> {
                 let ice = serde_json::from_value(v.get("iceServers").cloned().unwrap_or_default()).unwrap_or_default();
                 self.sessions.insert(sid, Session { ice, state: State::Joined, key: self.links.key.clone(), who: "link".into() });
             }
-            "client-left" | "bye" => self.drop_session(&sid),
+            // The browser's link to the server closed. A connected session
+            // doesn't need it (the browser says goodbye on the data channel,
+            // and a closed tab breaks the connection); one being set up does.
+            "client-left" => match self.sessions.get(&sid) {
+                Some(Session { state: State::Active(p), .. }) if p.connected() => {
+                    tracing::info!("[{sid}] the browser lost the server; the session carries on peer to peer");
+                }
+                _ => self.drop_session(&sid),
+            },
+            // Ended by the server: the dashboard disconnected it, a share link
+            // was revoked.
+            "bye" => self.drop_session(&sid),
             "hello" => {
                 let cnonce = s("cnonce");
                 let pass = s("pass");

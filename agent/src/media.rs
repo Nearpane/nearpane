@@ -25,12 +25,14 @@ use crate::Ctl;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Encoder {
-    /// Pick the first available software encoder (x264, then openh264).
+    /// A hardware (GPU) encoder that works on this machine, else software.
     Auto,
+    /// The first available software encoder (x264, then openh264).
+    Software,
     /// Cisco OpenH264 (BSD). Fallback: on a still screen its text stays
     /// slightly soft (~1.5% of text pixels visibly off) at any bitrate.
     Openh264,
-    /// x264 (GPL-2.0-or-later). Default: still text converges to pixel-exact
+    /// x264 (GPL-2.0-or-later). The software default: still text converges to pixel-exact
     /// within ~0.4 s, and it uses less CPU than openh264. Its GPL is fine for
     /// an open-source (GPL/AGPL) agent, not for a closed-source one.
     X264,
@@ -116,8 +118,14 @@ pub struct Peer {
 }
 
 impl Peer {
+    /// Media and data flow between the two ends (ICE and DTLS are up): the
+    /// session no longer needs the signaling server.
+    pub fn connected(&self) -> bool {
+        self.webrtc.property::<WebRTCPeerConnectionState>("connection-state") == WebRTCPeerConnectionState::Connected
+    }
+
     pub fn start(sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Self> {
-        let (enc, fmt, bitrate_unit) = encoder_desc(opts)?;
+        let EncoderDesc { launch: enc, format: fmt, unit: bitrate_unit, name: encoder_name, hardware } = encoder_desc(opts)?;
         let gop = opts.fps * 10; // long GOP; browsers request keyframes via PLI when needed
         // Nothing past the converter may hold a capture buffer, so the queue
         // comes after it. ximagesrc's buffers are shared memory tied to its X
@@ -154,6 +162,7 @@ impl Peer {
             enc = enc.replace("{gop}", &gop.to_string()),
         );
         tracing::debug!("pipeline: {desc}");
+        tracing::info!("[{sid}] encoding with {encoder_name}");
         let pipeline = gst::parse::launch(&desc)?
             .downcast::<gst::Pipeline>()
             .map_err(|_| anyhow!("launch line did not produce a pipeline"))?;
@@ -188,14 +197,19 @@ impl Peer {
         let file_dc = create_dc(&webrtc, "file", None)?;
         wire_file_channel(&file_dc, sid, links);
         let pinger = Arc::new(Pinger::new());
-        wire_data_channel(&input_dc, sid, links, opts, &pinger, &pipeline);
-        wire_data_channel(&mouse_dc, sid, links, opts, &pinger, &pipeline);
+        // Set when the browser says goodbye: the link breaking right after is expected.
+        let said_bye = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let view = Arc::new(Mutex::new(ViewPref::default()));
+        wire_data_channel(&input_dc, sid, links, opts, &pinger, &pipeline, &view, &said_bye);
+        wire_data_channel(&mouse_dc, sid, links, opts, &pinger, &pipeline, &view, &said_bye);
         {
             let latest = links.cursor.clone();
             let gate = pipeline.by_name("agate").map(|g| g.downgrade());
             input_dc.connect_on_open(move |dc| {
                 // What this agent understands beyond keys and clicks.
-                dc.send_string(Some(&json!({ "t": "caps", "text": true, "audio": gate.is_some() }).to_string()));
+                dc.send_string(Some(
+                    &json!({ "t": "caps", "text": true, "audio": gate.is_some(), "view": true, "encoder": encoder_name }).to_string(),
+                ));
                 // Negotiated by now: no sound until the browser asks.
                 if let Some(g) = gate.as_ref().and_then(|g| g.upgrade()) {
                     g.set_property("drop", true);
@@ -279,6 +293,8 @@ impl Peer {
             let sid = sid.to_string();
             let ctl = links.ctl.clone();
             let started = std::time::Instant::now();
+            let encoder = encoder_name;
+            let said_bye = said_bye.clone();
             std::thread::Builder::new().name("gst-bus".into()).spawn(move || {
                 for msg in bus.iter_timed(gst::ClockTime::NONE) {
                     match msg.view() {
@@ -289,16 +305,28 @@ impl Peer {
                             // The data channels' transport gave up (its own
                             // retransmissions ran out, or the peer aborted).
                             let sctp = e.src().is_some_and(|s| s.name().starts_with("sctp"));
-                            if sctp {
+                            if sctp && said_bye.load(std::sync::atomic::Ordering::Relaxed) {
+                                tracing::info!("[{sid}] the browser closed the connection");
+                            } else if sctp {
                                 tracing::warn!(
                                     "[{sid}] data channels lost after {} s, the browser not having said goodbye (GST_DEBUG=sctp*:3,sctplib:7 shows which side gave up); it reconnects",
                                     started.elapsed().as_secs()
                                 );
                             }
+                            // Anything else, with a GPU encoder, is most likely
+                            // the encoder (or its driver): software from now on,
+                            // and the browser reconnects to it.
+                            let hw_failed = hardware && !capture && !sctp;
+                            if hw_failed {
+                                tracing::warn!("[{sid}] {encoder} failed");
+                                crate::hwenc::mark_broken();
+                            }
                             let _ = ctl.send(if capture {
                                 Ctl::CaptureFailed { sid: sid.clone() }
                             } else if sctp {
                                 Ctl::EndSession { sid: sid.clone(), reason: "connection lost".into() }
+                            } else if hw_failed {
+                                Ctl::EndSession { sid: sid.clone(), reason: "encoder failed".into() }
                             } else {
                                 Ctl::EndSession { sid: sid.clone(), reason: "stream error".into() }
                             });
@@ -324,7 +352,7 @@ impl Peer {
             fast_fps: opts.fast_fps.max(opts.fps),
             fast_max_kbps: opts.fast_bitrate_kbps.max(opts.bitrate_kbps),
         };
-        spawn_rate_control(sid, &webrtc, enc, links.active_dc.clone(), mouse_dc, pinger);
+        spawn_rate_control(sid, &webrtc, enc, links.active_dc.clone(), mouse_dc, pinger, view);
         Ok(Self { pipeline, webrtc })
     }
 
@@ -419,6 +447,48 @@ impl EncCtl {
     }
 }
 
+/// What the viewer prefers when there isn't bandwidth for everything
+/// (`{"t":"view","picture":"sharp"|"balanced"|"smooth","fps":n|null}`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Picture {
+    #[default]
+    Balanced,
+    /// Fewer frames, so each gets more of the bitrate: sharper text.
+    Sharp,
+    /// A lower bitrate cap: smaller frames wait less in the network.
+    Smooth,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ViewPref {
+    picture: Picture,
+    /// A frame rate of the viewer's choosing; None: the link's.
+    fps: Option<u32>,
+}
+
+/// Frame rate of the sharp picture.
+const SHARP_FPS: u32 = 15;
+/// Share of the bitrate cap the smooth picture uses, in percent.
+const SMOOTH_KBPS_PCT: u32 = 60;
+const MIN_VIEW_FPS: u32 = 5;
+
+impl ViewPref {
+    /// Frame rate and bitrate cap for this preference, from the link's
+    /// (`fps_ceiling`: the most a chosen rate may be).
+    fn apply(self, fps: u32, max_kbps: u32, fps_ceiling: u32) -> (u32, u32) {
+        let fps = match self.picture {
+            Picture::Sharp => fps.min(SHARP_FPS),
+            _ => fps,
+        };
+        let max_kbps = match self.picture {
+            Picture::Smooth => max_kbps * SMOOTH_KBPS_PCT / 100,
+            _ => max_kbps,
+        };
+        let fps = self.fps.map_or(fps, |f| f.clamp(MIN_VIEW_FPS, fps_ceiling.max(MIN_VIEW_FPS)));
+        (fps, max_kbps.max(MIN_KBPS))
+    }
+}
+
 /// Loss the Opus encoder plans for until the first measurement: its in-band
 /// FEC (a low-rate copy of each 20 ms frame in the next packet, which the
 /// browser decodes when one goes missing) is only sent while this is above 0.
@@ -444,6 +514,7 @@ fn spawn_rate_control(
     dc: Arc<Mutex<Option<WebRTCDataChannel>>>,
     probe_dc: WebRTCDataChannel,
     pinger: Arc<Pinger>,
+    view: Arc<Mutex<ViewPref>>,
 ) {
     let (webrtc, sid) = (webrtc.downgrade(), sid.to_string());
     let spawned = std::thread::Builder::new().name("rate".into()).spawn(move || {
@@ -453,6 +524,9 @@ fn spawn_rate_control(
         let mut path: Option<String> = None; // the ICE pair in use, logged when it changes
         let mut applied = ctl.target_kbps();
         let mut audio_loss = AUDIO_START_LOSS_PCT;
+        // Frame rate and bitrate cap in force: the link's (fast or not),
+        // shaped by what the viewer prefers.
+        let (mut cur_fps, mut cur_max) = (enc.fps, enc.max_kbps);
         let mut fast = rate::FastLink::default();
         let can_go_faster = enc.fast_fps > enc.fps || enc.fast_max_kbps > enc.max_kbps;
         let open = |dc: &WebRTCDataChannel| dc.ready_state() == gst_webrtc::WebRTCDataChannelState::Open;
@@ -480,23 +554,25 @@ fn spawn_rate_control(
             let (mut target, verdict) = ctl.update(sample);
             if can_go_faster {
                 match fast.update(sample, verdict) {
-                    Some(true) => {
-                        tracing::info!(
-                            "[{sid}] fast local network: up to {} fps, {} kbps",
-                            enc.fast_fps,
-                            enc.fast_max_kbps
-                        );
-                        ctl.set_max(enc.fast_max_kbps);
-                        enc.set_fps(enc.fast_fps);
-                    }
-                    Some(false) => {
-                        tracing::info!("[{sid}] network slowed down: back to {} fps, {} kbps", enc.fps, enc.max_kbps);
-                        ctl.set_max(enc.max_kbps);
-                        enc.set_fps(enc.fps);
-                        target = ctl.target_kbps();
-                    }
+                    Some(true) => tracing::info!(
+                        "[{sid}] fast local network: up to {} fps, {} kbps",
+                        enc.fast_fps,
+                        enc.fast_max_kbps
+                    ),
+                    Some(false) => tracing::info!("[{sid}] network slowed down: back to {} fps, {} kbps", enc.fps, enc.max_kbps),
                     None => {}
                 }
+            }
+            let (base_fps, base_max) = if fast.is_on() { (enc.fast_fps, enc.fast_max_kbps) } else { (enc.fps, enc.max_kbps) };
+            let (want_fps, want_max) = view.lock().unwrap().apply(base_fps, base_max, enc.fast_fps.max(enc.fps));
+            if want_max != cur_max {
+                ctl.set_max(want_max);
+                target = ctl.target_kbps();
+                cur_max = want_max;
+            }
+            if want_fps != cur_fps {
+                enc.set_fps(want_fps);
+                cur_fps = want_fps;
             }
             tracing::debug!(
                 "[{sid}] {} pkts/s, loss {:.1}%, rtt {:?} ms, pli {}, nack {}, target {target} kbps ({verdict:?})",
@@ -725,8 +801,12 @@ fn wire_data_channel(
     opts: &MediaOpts,
     pinger: &Arc<Pinger>,
     pipeline: &gst::Pipeline,
+    view: &Arc<Mutex<ViewPref>>,
+    said_bye: &Arc<std::sync::atomic::AtomicBool>,
 ) {
     let sid = sid.to_string();
+    let view = view.clone();
+    let said_bye = said_bye.clone();
     let pipeline = pipeline.downgrade();
     let incoming_image = Mutex::new(ImageAssembly::default());
     // Serializes resizes: a burst of window-resize events must not run
@@ -773,12 +853,24 @@ fn wire_data_channel(
                     }
                 }
             }
+            Some("view") => {
+                let picture = match v.get("picture").and_then(Value::as_str) {
+                    Some("sharp") => Picture::Sharp,
+                    Some("smooth") => Picture::Smooth,
+                    _ => Picture::Balanced,
+                };
+                let fps = v.get("fps").and_then(Value::as_u64).map(|f| f.min(240) as u32);
+                let pref = ViewPref { picture, fps };
+                tracing::info!("[{sid}] viewer prefers {picture:?} picture, {}", fps.map_or("automatic frame rate".into(), |f| format!("{f} fps")));
+                *view.lock().unwrap() = pref;
+            }
             Some("bye") => {
                 // The browser is closing the connection, and says why (a
                 // reconnect, a route change, its server connection dropped):
                 // end here first, so it isn't taken for a broken link.
                 let reason = v.get("reason").and_then(Value::as_str).unwrap_or("").chars().take(120).collect::<String>();
                 tracing::info!("[{sid}] browser is closing the connection: {reason}");
+                said_bye.store(true, std::sync::atomic::Ordering::Relaxed);
                 let _ = links.ctl.send(Ctl::EndSession { sid: sid.clone(), reason: format!("browser: {reason}") });
             }
             Some("audio") => {
@@ -830,22 +922,42 @@ fn wire_data_channel(
     });
 }
 
-/// Returns (launch fragment, raw format, bits-per-second per unit of the `bitrate` property).
-fn encoder_desc(opts: &MediaOpts) -> Result<(String, &'static str, u32)> {
+/// The encoder part of the pipeline.
+struct EncoderDesc {
+    /// Launch fragment; `{gop}` still to fill in.
+    launch: String,
+    /// Raw format(s) it takes.
+    format: &'static str,
+    /// Bits per second per unit of its `bitrate` property.
+    unit: u32,
+    /// Element name, for logs and the browser's stats.
+    name: &'static str,
+    /// A hardware encoder: if it fails, software takes over (`hwenc::mark_broken`).
+    hardware: bool,
+}
+
+fn encoder_desc(opts: &MediaOpts) -> Result<EncoderDesc> {
     let has = |name: &str| gst::ElementFactory::find(name).is_some();
     // Start at the controller's initial target; it adapts from there.
     let kbps = rate::Controller::new(MIN_KBPS, opts.bitrate_kbps).target_kbps();
+    if opts.encoder == Encoder::Auto {
+        if let Some(hw) = crate::hwenc::pick() {
+            let launch = format!("{} ! {}", crate::hwenc::fragment(&hw, kbps, "{gop}"), crate::hwenc::CAPS);
+            return Ok(EncoderDesc { launch, format: "NV12", unit: 1000, name: hw.element, hardware: true });
+        }
+    }
     let enc = match opts.encoder {
-        Encoder::Auto if has("x264enc") => Encoder::X264,
-        Encoder::Auto if has("openh264enc") => Encoder::Openh264,
-        Encoder::Auto => bail!("no H.264 encoder found: install gstreamer1.0-plugins-ugly (x264) or -bad (openh264)"),
+        Encoder::Auto | Encoder::Software if has("x264enc") => Encoder::X264,
+        Encoder::Auto | Encoder::Software if has("openh264enc") => Encoder::Openh264,
+        Encoder::Auto | Encoder::Software => bail!("no H.264 encoder found: install gstreamer1.0-plugins-ugly (x264) or -bad (openh264)"),
         e => e,
     };
-    Ok(match enc {
+    let (launch, format, unit, name) = match enc {
         Encoder::Openh264 => (
             format!("openh264enc name=enc usage-type=screen complexity=low rate-control=bitrate bitrate={} gop-size={{gop}}", kbps * 1000),
             "I420",
             1,
+            "openh264enc",
         ),
         Encoder::X264 => (
             // ultrafast, not a slower preset: veryfast saves data at good
@@ -866,11 +978,13 @@ fn encoder_desc(opts: &MediaOpts) -> Result<(String, &'static str, u32)> {
             // NV12 too: GPU capture paths deliver it, and videoconvert then passes it through.
             "(string){I420,NV12}", // no spaces: parse::launch splits on them
             1000,
+            "x264enc",
         ),
-        Encoder::Va => (format!("vah264enc name=enc rate-control=cbr bitrate={kbps} key-int-max={{gop}} b-frames=0"), "NV12", 1000),
-        Encoder::Nvenc => (format!("nvh264enc name=enc bitrate={kbps} gop-size={{gop}} zerolatency=true bframes=0"), "NV12", 1000),
-        Encoder::Auto => unreachable!(),
-    })
+        Encoder::Va => (format!("vah264enc name=enc rate-control=cbr bitrate={kbps} key-int-max={{gop}} b-frames=0"), "NV12", 1000, "vah264enc"),
+        Encoder::Nvenc => (format!("nvh264enc name=enc bitrate={kbps} gop-size={{gop}} zerolatency=true bframes=0"), "NV12", 1000, "nvh264enc"),
+        Encoder::Auto | Encoder::Software => unreachable!(),
+    };
+    Ok(EncoderDesc { launch, format, unit, name, hardware: false })
 }
 
 /// How long frames keep flowing after the picture last changed. x264 keeps
@@ -960,6 +1074,23 @@ fn pct(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    #[test]
+    fn view_preferences() {
+        let p = |picture, fps| ViewPref { picture, fps };
+        assert_eq!(p(Picture::Balanced, None).apply(30, 4000, 60), (30, 4000));
+        assert_eq!(p(Picture::Sharp, None).apply(30, 4000, 60), (15, 4000));
+        assert_eq!(p(Picture::Smooth, None).apply(60, 20000, 60), (60, 12000));
+        // A chosen rate wins, within limits.
+        assert_eq!(p(Picture::Sharp, Some(24)).apply(30, 4000, 60), (24, 4000));
+        assert_eq!(p(Picture::Balanced, Some(120)).apply(30, 4000, 60), (60, 4000));
+        assert_eq!(p(Picture::Balanced, Some(1)).apply(30, 4000, 60), (5, 4000));
+    }
 }
 
 #[cfg(test)]
