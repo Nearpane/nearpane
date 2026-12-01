@@ -917,6 +917,8 @@ impl Agent<'_> {
         self.opts.fast_bitrate_kbps = num("fastBitrateKbps", 300, MAX_FAST_KBPS).unwrap_or(base.fast_bitrate_kbps);
         self.opts.allow_resize = flag("allowResize").unwrap_or(base.allow_resize);
         self.links.gates.resize.store(self.opts.allow_resize, Relaxed);
+        let virtual_display = flag("virtualDisplay").unwrap_or(false);
+        platform::set_virtual_display(virtual_display);
         self.links.gates.clipboard.store(flag("clipboard").unwrap_or(true), Relaxed);
         self.links.gates.files.store(flag("fileTransfer").unwrap_or(true), Relaxed);
         self.upd.auto.store(flag("autoUpdate").unwrap_or(true), Relaxed);
@@ -926,12 +928,13 @@ impl Agent<'_> {
         }
         self.shared.previews.store(previews, Relaxed);
         tracing::info!(
-            "settings: {} fps / {} kbps ({} fps / {} kbps on a LAN), resize {}, clipboard {}, files {}",
+            "settings: {} fps / {} kbps ({} fps / {} kbps on a LAN), resize {}{}, clipboard {}, files {}",
             self.opts.fps,
             self.opts.bitrate_kbps,
             self.opts.fast_fps,
             self.opts.fast_bitrate_kbps,
             self.opts.allow_resize,
+            if virtual_display { " (virtual display)" } else { "" },
             self.links.gates.clipboard(),
             self.links.gates.files()
         );
@@ -1066,6 +1069,11 @@ impl Agent<'_> {
         if !self.sessions.contains_key(sid) {
             return;
         }
+        if media::RESIZING.load(std::sync::atomic::Ordering::Relaxed) {
+            // Expected while the screen changes; the agent restarts after.
+            self.bye(sid, "resize");
+            return;
+        }
         self.bye(sid, "stream error");
         let again = self.capture_failed_at.is_some_and(|t| t.elapsed() < CAPTURE_RETRY_WINDOW);
         *self.capture_failed_at = Some(std::time::Instant::now());
@@ -1136,6 +1144,11 @@ impl Agent<'_> {
                  if this config was copied from another machine, run `rdesk-agent init --force` for a new id"
             ),
             "client-joined" => {
+                if media::RESIZING.load(Relaxed) {
+                    // The browser retries; the restarted agent answers.
+                    tracing::info!("[{sid}] resizing the screen; this session waits for the restart");
+                    return;
+                }
                 let ice = serde_json::from_value(v.get("iceServers").cloned().unwrap_or_default()).unwrap_or_default();
                 self.sessions.insert(sid, Session { ice, state: State::Joined, key: self.links.key.clone(), who: "link".into() });
             }

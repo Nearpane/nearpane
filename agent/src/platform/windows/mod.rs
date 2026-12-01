@@ -21,6 +21,12 @@ mod display;
 mod input;
 pub mod service;
 pub mod session;
+mod vdd;
+
+/// The desktop's "virtual display" setting (see vdd.rs).
+pub fn set_virtual_display(on: bool) {
+    vdd::set_enabled(on);
+}
 pub(super) use super::windows_pure as pure;
 
 pub struct WindowsDesktop;
@@ -124,6 +130,10 @@ impl Desktop for WindowsDesktop {
         display::current_size()
     }
 
+    fn layout_changes(&self) -> u64 {
+        vdd::changes()
+    }
+
     fn restarts_after_resize(&self) -> bool {
         // Desktop Duplication in this process stays broken after a display
         // mode change (every new capture fails at once), while a new process
@@ -136,6 +146,11 @@ impl Desktop for WindowsDesktop {
     }
 
     fn resize(&self, w: u32, h: u32) -> Result<(u32, u32)> {
+        // With the Virtual Display Driver and the setting on: exactly this
+        // size; otherwise the closest mode the display offers.
+        if vdd::active() {
+            return vdd::resize(w, h, 60);
+        }
         display::resize(w, h)
     }
 

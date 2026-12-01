@@ -572,6 +572,10 @@ class Session {
         // The agent ended the session (it can't always say so through the server).
         e.channel.onclose = () => this.done('the remote desktop ended the session');
         e.channel.onmessage = (m) => this.onAgentMessage(JSON.parse(m.data));
+        // Fit the remote screen to this window as soon as the agent can hear
+        // it: the video's first frame often arrives before this channel opens.
+        if (e.channel.readyState === 'open') this.maybeFit(false);
+        else e.channel.addEventListener('open', () => this.maybeFit(false), { once: true });
       } else if (e.channel.label === 'file') {
         this.files = attachFiles(e.channel, this.ctl.transfers);
       } else if (e.channel.label === 'mouse') {

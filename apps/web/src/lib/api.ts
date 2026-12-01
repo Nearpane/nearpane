@@ -51,6 +51,7 @@ export type Settings = Partial<{
   fastFps: number;
   fastBitrateKbps: number;
   allowResize: boolean;
+  virtualDisplay: boolean;
   clipboard: boolean;
   fileTransfer: boolean;
   autoUpdate: boolean;

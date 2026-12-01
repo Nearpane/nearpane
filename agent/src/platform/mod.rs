@@ -42,6 +42,15 @@ pub mod macos;
 #[path = "macos/keys.rs"]
 mod macos_keys;
 
+/// The desktop's "virtual display" setting: on Windows with the Virtual
+/// Display Driver, resizes make an exact-size virtual monitor the only screen.
+pub fn set_virtual_display(on: bool) {
+    #[cfg(windows)]
+    windows::set_virtual_display(on);
+    #[cfg(not(windows))]
+    let _ = on;
+}
+
 /// The desktop the agent shows and controls. One per agent process; shared by
 /// all sessions and threads.
 pub trait Desktop: Send + Sync {
@@ -66,6 +75,13 @@ pub trait Desktop: Send + Sync {
     /// supervisor starts the agent again.
     fn restarts_after_resize(&self) -> bool {
         false
+    }
+
+    /// Display layout changes the agent made itself (e.g. switching to a
+    /// virtual monitor): a resize that keeps the size can still need a
+    /// capture restart.
+    fn layout_changes(&self) -> u64 {
+        0
     }
 
     /// The display's refresh rate (Hz), when known: frame rates above it

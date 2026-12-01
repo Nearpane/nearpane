@@ -9,6 +9,8 @@ export const SETTINGS: Record<string, (v: unknown) => boolean> = {
   fastFps: (v) => Number.isInteger(v) && (v as number) >= 5 && (v as number) <= 240,
   fastBitrateKbps: (v) => Number.isInteger(v) && (v as number) >= 300 && (v as number) <= 300_000,
   allowResize: (v) => typeof v === 'boolean',
+  /** Windows with the Virtual Display Driver: resize with an exact-size virtual monitor. */
+  virtualDisplay: (v) => typeof v === 'boolean',
   clipboard: (v) => typeof v === 'boolean',
   fileTransfer: (v) => typeof v === 'boolean',
   /** Install updates on its own (default on); "Update now" works either way. */

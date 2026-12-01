@@ -384,6 +384,10 @@ impl Drop for Peer {
     }
 }
 
+/// A resize is under way that ends with the agent restarting (see
+/// `Desktop::restarts_after_resize`): new sessions wait for the new process.
+pub static RESIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Lowest bitrate the controller will go to.
 const MIN_KBPS: u32 = 300;
 
@@ -890,10 +894,21 @@ fn wire_data_channel(
                 std::thread::spawn(move || {
                     let _one_at_a_time = resizing.lock().unwrap();
                     let before = desktop.screen_size().ok();
+                    let layout = desktop.layout_changes();
                     let (w, h) = display::normalize(w as u32, h as u32);
-                    match desktop.resize(w, h) {
-                        Ok(size) if Some(size) == before => {}
-                        Ok(_) if desktop.restarts_after_resize() => {
+                    // Where a fresh process has to capture the new size, hold
+                    // off new sessions meanwhile (a virtual display reload can
+                    // take seconds and breaks capture on the way).
+                    let restarts = desktop.restarts_after_resize();
+                    RESIZING.store(restarts, std::sync::atomic::Ordering::Relaxed);
+                    let result = desktop.resize(w, h);
+                    let same = matches!(result, Ok(size) if Some(size) == before) && desktop.layout_changes() == layout;
+                    if restarts && (same || result.is_err()) {
+                        RESIZING.store(false, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    match result {
+                        Ok(_) if same => {}
+                        Ok(_) if restarts => {
                             let _ = ctl.send(Ctl::RestartAfterResize { sid });
                         }
                         Ok(_) => {

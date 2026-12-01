@@ -17,6 +17,10 @@ const NUMBERS = [
 
 const FLAGS = [
   { key: 'allowResize', label: 'Let the browser resize the remote screen' },
+  {
+    key: 'virtualDisplay',
+    label: 'Windows: resize with a virtual display (exact sizes; needs the Virtual Display Driver, and turns off this computer’s own screens)',
+  },
   { key: 'clipboard', label: 'Clipboard sync' },
   { key: 'fileTransfer', label: 'File transfer' },
   { key: 'autoUpdate', label: 'Install updates automatically' },
@@ -42,6 +46,7 @@ export default function SettingsDialog({
   const [nums, setNums] = useState<Record<NumKey, string>>({ fps: '', bitrateKbps: '', fastFps: '', fastBitrateKbps: '' });
   const [flags, setFlags] = useState<Record<FlagKey, boolean>>({
     allowResize: true,
+    virtualDisplay: false,
     clipboard: true,
     fileTransfer: true,
     autoUpdate: true,
@@ -64,6 +69,7 @@ export default function SettingsDialog({
     });
     setFlags({
       allowResize: s.allowResize ?? true,
+      virtualDisplay: s.virtualDisplay ?? false,
       clipboard: s.clipboard ?? true,
       fileTransfer: s.fileTransfer ?? true,
       autoUpdate: s.autoUpdate ?? true,
