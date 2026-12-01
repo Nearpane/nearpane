@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import AppShell from '@/components/AppShell';
 import PlanCard from '@/components/PlanCard';
+import RelayCard from '@/components/RelayCard';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -83,6 +84,8 @@ export default function Account() {
         </div>
 
         {personal && <PlanCard workspaceId={personal.id} manage personal />}
+
+        <RelayCard />
 
         <Card>
           <CardHeader>

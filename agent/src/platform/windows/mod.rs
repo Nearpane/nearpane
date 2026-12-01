@@ -124,6 +124,17 @@ impl Desktop for WindowsDesktop {
         display::current_size()
     }
 
+    fn restarts_after_resize(&self) -> bool {
+        // Desktop Duplication in this process stays broken after a display
+        // mode change (every new capture fails at once), while a new process
+        // captures the new mode fine. The service starts one at once.
+        session::is_session_child()
+    }
+
+    fn refresh_rate(&self) -> Option<u32> {
+        display::refresh_rate()
+    }
+
     fn resize(&self, w: u32, h: u32) -> Result<(u32, u32)> {
         display::resize(w, h)
     }

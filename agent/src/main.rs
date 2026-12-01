@@ -129,10 +129,12 @@ enum Cmd {
         #[arg(long, default_value_t = 4000)]
         bitrate_kbps: u32,
         /// Frame rate once the link proves to be a fast local network
-        /// (RTT under 20 ms, no loss); set it to --fps to stay put.
+        /// (RTT under 20 ms, no loss), up to 240 and never above the display's
+        /// refresh rate where that's known; set it to --fps to stay put.
         #[arg(long, default_value_t = 60)]
         fast_fps: u32,
-        /// Bitrate cap on a fast local network.
+        /// Bitrate cap on a fast local network (up to 300000: 4K at 240 fps
+        /// needs well over 100000).
         #[arg(long, default_value_t = 20000)]
         fast_bitrate_kbps: u32,
         /// Ignore browser requests to resize the screen.
@@ -255,6 +257,11 @@ fn read_ca(path: &std::path::Path) -> Result<String> {
     Ok(pem)
 }
 
+/// Most a fast local network may use: 4K at 240 Hz, given a GPU encoder (and
+/// a browser) that keep up.
+const MAX_FAST_FPS: u32 = 240;
+const MAX_FAST_KBPS: u32 = 300_000;
+
 /// A second capture failure within this long restarts the agent.
 const CAPTURE_RETRY_WINDOW: Duration = Duration::from_secs(180);
 
@@ -264,6 +271,9 @@ pub enum Ctl {
     /// The capture element failed; the session ends, and if it keeps failing
     /// the agent restarts (see `Agent::capture_failed`).
     CaptureFailed { sid: String },
+    /// The screen was resized where only a new agent process captures the
+    /// new size (`Desktop::restarts_after_resize`): end the session, restart.
+    RestartAfterResize { sid: String },
 }
 
 fn main() -> Result<()> {
@@ -420,8 +430,8 @@ fn main() -> Result<()> {
                 encoder,
                 fps: fps.clamp(5, 60),
                 bitrate_kbps: bitrate_kbps.clamp(300, 50_000),
-                fast_fps: fast_fps.clamp(5, 60),
-                fast_bitrate_kbps: fast_bitrate_kbps.clamp(300, 100_000),
+                fast_fps: fast_fps.clamp(5, MAX_FAST_FPS),
+                fast_bitrate_kbps: fast_bitrate_kbps.clamp(300, MAX_FAST_KBPS),
                 allow_resize: !no_resize,
             };
             tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run(cfg, path, opts, &cli.profile))?;
@@ -603,7 +613,12 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str)
                 // A session carrying on without the server ended (the browser
                 // left, the link broke): clean up now, not at the next connect.
                 Some(c) = ctl_rx.recv() => {
-                    let (Ctl::EndSession { sid, .. } | Ctl::CaptureFailed { sid }) = c;
+                    let restart = matches!(c, Ctl::RestartAfterResize { .. });
+                    let (Ctl::EndSession { sid, .. } | Ctl::CaptureFailed { sid } | Ctl::RestartAfterResize { sid }) = c;
+                    if restart {
+                        tracing::info!("[{sid}] screen resized; restarting the agent so capture follows");
+                        std::process::exit(update::EXIT_RESTART);
+                    }
                     if sessions.remove(&sid).is_some() {
                         *active_dc.lock().unwrap() = None;
                         *active_file_dc.lock().unwrap() = None;
@@ -898,8 +913,8 @@ impl Agent<'_> {
         let base = self.base_opts;
         self.opts.fps = num("fps", 5, 60).unwrap_or(base.fps);
         self.opts.bitrate_kbps = num("bitrateKbps", 300, 50_000).unwrap_or(base.bitrate_kbps);
-        self.opts.fast_fps = num("fastFps", 5, 60).unwrap_or(base.fast_fps);
-        self.opts.fast_bitrate_kbps = num("fastBitrateKbps", 300, 100_000).unwrap_or(base.fast_bitrate_kbps);
+        self.opts.fast_fps = num("fastFps", 5, MAX_FAST_FPS).unwrap_or(base.fast_fps);
+        self.opts.fast_bitrate_kbps = num("fastBitrateKbps", 300, MAX_FAST_KBPS).unwrap_or(base.fast_bitrate_kbps);
         self.opts.allow_resize = flag("allowResize").unwrap_or(base.allow_resize);
         self.links.gates.resize.store(self.opts.allow_resize, Relaxed);
         self.links.gates.clipboard.store(flag("clipboard").unwrap_or(true), Relaxed);
@@ -1028,6 +1043,20 @@ impl Agent<'_> {
                 }
             }
             Ctl::CaptureFailed { sid } => self.capture_failed(&sid),
+            Ctl::RestartAfterResize { sid } => {
+                if !self.sessions.contains_key(&sid) {
+                    return;
+                }
+                // The browser reconnects at once on "resize", and keeps
+                // retrying while the new process signs in.
+                self.bye(&sid, "resize");
+                tracing::info!("[{sid}] screen resized; restarting the agent so capture follows");
+                tokio::spawn(async {
+                    // Let the goodbye go out first.
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    std::process::exit(update::EXIT_RESTART);
+                });
+            }
         }
     }
 

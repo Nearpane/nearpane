@@ -11,8 +11,8 @@ import { api, canManage, type Device, type Settings, type Workspace, versionText
 const NUMBERS = [
   { key: 'fps', label: 'Frame rate', min: 5, max: 60, step: 1, placeholder: '30' },
   { key: 'bitrateKbps', label: 'Bitrate cap (kbps)', min: 300, max: 50000, step: 100, placeholder: '4000' },
-  { key: 'fastFps', label: 'On a LAN: frame rate', min: 5, max: 60, step: 1, placeholder: '60' },
-  { key: 'fastBitrateKbps', label: 'On a LAN: bitrate cap', min: 300, max: 100000, step: 100, placeholder: '20000' },
+  { key: 'fastFps', label: 'On a LAN: frame rate (up to 240)', min: 5, max: 240, step: 1, placeholder: '60' },
+  { key: 'fastBitrateKbps', label: 'On a LAN: bitrate cap', min: 300, max: 300000, step: 100, placeholder: '20000' },
 ] as const;
 
 const FLAGS = [

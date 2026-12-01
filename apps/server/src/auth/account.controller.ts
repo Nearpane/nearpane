@@ -4,6 +4,8 @@
 //   POST   /api/me/password  {current, password}   (signs out the other browsers)
 //   POST   /api/me/email     {password, email}      (the new address must be verified again)
 //   POST   /api/me/verify-email                     send the verification email again
+//   GET    /api/me/relay                           the relays, and the one chosen
+//   POST   /api/me/relay     {choice}               a relay id, or null for the nearest
 //   POST   /api/me/delete    {password}             delete the account
 
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
@@ -58,6 +60,17 @@ export class AccountController {
   @HttpCode(200)
   resend(@CurrentUser() u: SessionUser) {
     return this.emails.resendVerification(u);
+  }
+
+  @Get('relay')
+  relay(@CurrentUser() u: SessionUser) {
+    return this.account.relay(u.id);
+  }
+
+  @Post('relay')
+  @HttpCode(200)
+  setRelay(@CurrentUser() u: SessionUser, @Body() body: { choice?: unknown }) {
+    return this.account.setRelay(u.id, body?.choice ?? null);
   }
 
   @Post('delete')

@@ -1,20 +1,25 @@
-# Optional: the TURN relay (coturn), for viewers whose network blocks direct
-# UDP. It hands out relay ports from a large UDP range, which a Service can't
-# expose, so it runs on the host network of one node with a public address:
+# Optional: TURN relays (coturn), for viewers whose network blocks or loses
+# direct UDP. One runs on every node labelled for it (a DaemonSet), on that
+# node's host network: a relay hands out ports from a large UDP range, which a
+# Service can't expose. Each needs a public address:
 #
 #   kubectl label node <node> rdesk/turn=true
 #
-# Open 3478 tcp+udp and 49152-65535/udp to that node, set TURN_SECRET in
-# secrets.env and TURN_URLS in config.properties (the node's public address),
-# then add turn.yaml to kustomization.yaml.
+# Open 3478 tcp+udp and 49152-65535/udp to those nodes, set TURN_SECRET in
+# secrets.env and list every relay by name in TURN_RELAYS (config.properties):
+# these nodes, and relays elsewhere (deploy/turn/install-turn.sh) that use the
+# same secret. Then add turn.yaml to kustomization.yaml.
+#
+# Coming from the earlier single-relay Deployment of the same name: delete it
+# first (kubectl -n rdesk delete deployment turn), or both bind port 3478.
 apiVersion: apps/v1
-kind: Deployment
+kind: DaemonSet
 metadata:
   name: turn
   labels: { app.kubernetes.io/name: rdesk-turn }
 spec:
-  replicas: 1
-  strategy: { type: Recreate }
+  # One node at a time, so the other relays keep serving.
+  updateStrategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 1 } }
   selector:
     matchLabels: { app.kubernetes.io/name: rdesk-turn }
   template:

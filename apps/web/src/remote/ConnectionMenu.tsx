@@ -12,7 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import type { Prefs } from './prefs';
+import { FPS_CHOICES, type Prefs } from './prefs';
 import type { Quality } from './quality';
 import type { Features } from './session';
 
@@ -68,9 +68,11 @@ export function ConnectionItems({ quality, prefs, features, onRoute, onScale, on
           <DropdownMenuLabel>Frame rate</DropdownMenuLabel>
           <DropdownMenuRadioGroup value={String(prefs.fps ?? 'auto')} onValueChange={(v) => onFps(v === 'auto' ? null : (Number(v) as Prefs['fps']))}>
             <DropdownMenuRadioItem value="auto">Automatic</DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="15">15 fps</DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="30">30 fps</DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="60">60 fps</DropdownMenuRadioItem>
+            {FPS_CHOICES.map((f) => (
+              <DropdownMenuRadioItem key={f} value={String(f)}>
+                {f} fps{f > 60 ? ' (local network)' : ''}
+              </DropdownMenuRadioItem>
+            ))}
           </DropdownMenuRadioGroup>
         </>
       )}

@@ -46,6 +46,7 @@ services:
       SIGNUP: ${SIGNUP:-open}
       STUN_URLS: ${STUN_URLS:-stun:stun.l.google.com:19302}
       TURN_URLS: ${TURN_URLS:-}
+      TURN_RELAYS: ${TURN_RELAYS:-}
       TURN_SECRET: ${TURN_SECRET:-}
       RELAY_POLICY: ${RELAY_POLICY:-all}
       PUBLIC_URL: https://${DOMAIN}

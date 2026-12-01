@@ -60,6 +60,20 @@ pub trait Desktop: Send + Sync {
         None
     }
 
+    /// After a resize, a fresh agent process captures again instead of this
+    /// one (`restart_capture` can't recover the capture here): the session
+    /// ends, the agent restarts, the browser reconnects. Only when a
+    /// supervisor starts the agent again.
+    fn restarts_after_resize(&self) -> bool {
+        false
+    }
+
+    /// The display's refresh rate (Hz), when known: frame rates above it
+    /// only repeat frames.
+    fn refresh_rate(&self) -> Option<u32> {
+        None
+    }
+
     /// Make capture pick up a new screen size without ending the session.
     /// Default: cycle the source element through NULL, which suits elements
     /// that read the geometry when they start (ximagesrc).

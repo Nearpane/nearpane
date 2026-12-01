@@ -149,11 +149,14 @@ server with the service's `TURN_SECRET`:
 sudo TURN_SECRET=<the service's TURN_SECRET> deploy/turn/install-turn.sh --domain turn-hk.rdesk.example.com
 ```
 
-and add the addresses it prints to `TURN_URLS`. Browsers measure every relay
-(the time to get a relay address) while connecting, and use the nearest; the
-names of one relay (say `rdesk.example.com` for UDP and `turn.rdesk.example.com`
-for TLS) are grouped by the address they lead to. Remote machines get every
-relay in the list.
+and add the relay it prints to `TURN_RELAYS`, under a name people recognise
+(`Singapore=turn:…,turn:…;Hong Kong=turn:…`). Each person picks a relay in
+their account (Account → Relay), or leaves it at *Nearest*: the browser then
+measures every relay (the time to get a relay address) while connecting, and
+uses the nearest; the names of one relay (say `rdesk.example.com` for UDP and
+`turn.rdesk.example.com` for TLS) are grouped by the address they lead to.
+Remote machines get the same relays as the browser. `TURN_URLS`, the older
+setting without names, still works: each host in it is a relay named after it.
 
 **Server on a private network** (DNS pointing at a LAN address): Let's Encrypt
 can't reach it, so install with `--lan`. Caddy then issues the certificates from
@@ -240,8 +243,11 @@ docker build -f apps/web/Dockerfile -t rdesk-web .
 - **`postgres`:** a StatefulSet.
 - **An Ingress for Traefik:** API paths go to `api`, everything else to
   `web`, on one domain.
-- **`turn.yaml`:** optional. coturn on the host network of one node, because
-  TURN needs a large UDP port range that a Service can't expose.
+- **`turn.yaml`:** optional. A DaemonSet: coturn on the host network of every
+  node labelled `rdesk/turn=true`, because TURN needs a large UDP port range
+  that a Service can't expose. List each of those nodes in `TURN_RELAYS`.
+  Replacing the earlier single-relay Deployment: delete it first
+  (`kubectl -n rdesk delete deployment turn`), or both bind port 3478.
 
 ```bash
 cd deploy/k8s

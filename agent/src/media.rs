@@ -126,7 +126,8 @@ impl Peer {
 
     pub fn start(sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Self> {
         let EncoderDesc { launch: enc, format: fmt, unit: bitrate_unit, name: encoder_name, hardware } = encoder_desc(opts)?;
-        let gop = opts.fps * 10; // long GOP; browsers request keyframes via PLI when needed
+        // Long GOP (10 s at the fastest rate); browsers request keyframes via PLI when needed.
+        let gop = opts.fast_fps.max(opts.fps) * 10;
         // Nothing past the converter may hold a capture buffer, so the queue
         // comes after it. ximagesrc's buffers are shared memory tied to its X
         // connection; restarting it for a resize opens a new one, and a buffer
@@ -349,7 +350,8 @@ impl Peer {
             fps_caps: fps_caps.downgrade(),
             audio: pipeline.by_name("aenc").map(|a| a.downgrade()),
             fps: opts.fps,
-            fast_fps: opts.fast_fps.max(opts.fps),
+            // Frames beyond the display's refresh rate would only repeat.
+            fast_fps: opts.desktop.refresh_rate().map_or(opts.fast_fps, |hz| opts.fast_fps.min(hz)).max(opts.fps),
             fast_max_kbps: opts.fast_bitrate_kbps.max(opts.bitrate_kbps),
         };
         spawn_rate_control(sid, &webrtc, enc, links.active_dc.clone(), mouse_dc, pinger, view);
@@ -891,6 +893,9 @@ fn wire_data_channel(
                     let (w, h) = display::normalize(w as u32, h as u32);
                     match desktop.resize(w, h) {
                         Ok(size) if Some(size) == before => {}
+                        Ok(_) if desktop.restarts_after_resize() => {
+                            let _ = ctl.send(Ctl::RestartAfterResize { sid });
+                        }
                         Ok(_) => {
                             // Restart capture in place; the session stays up.
                             // If that fails, fall back to having the browser reconnect.

@@ -1,6 +1,7 @@
 // Service settings, from the environment (see deploy/server/signal.env.example).
 
 import { resolve } from 'node:path';
+import { parseRelays, type Relay } from './relays.js';
 
 export interface Config {
   port: number;
@@ -9,7 +10,10 @@ export interface Config {
   /** The built web app (apps/web/dist). */
   webRoot: string;
   stunUrls: string[];
+  /** Every relay's addresses (see turnRelays). */
   turnUrls: string[];
+  /** TURN relays by name (relays.ts): TURN_RELAYS, plus TURN_URLS grouped by host. */
+  turnRelays: Relay[];
   turnSecret: string;
   /** Lifetime of TURN credentials, seconds. */
   turnTtl: number;
@@ -56,13 +60,18 @@ export const CONFIG = Symbol('CONFIG');
 
 const list = (v?: string) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
+function relaySettings(env: NodeJS.ProcessEnv) {
+  const turnRelays = parseRelays(env.TURN_RELAYS, env.TURN_URLS);
+  return { turnRelays, turnUrls: turnRelays.flatMap((r) => r.urls) };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     port: Number(env.PORT ?? 8080),
     host: env.HOST ?? '127.0.0.1',
     webRoot: env.WEB_ROOT ?? resolve(import.meta.dirname, '../../web/dist'),
     stunUrls: list(env.STUN_URLS ?? 'stun:stun.l.google.com:19302'),
-    turnUrls: list(env.TURN_URLS),
+    ...relaySettings(env),
     turnSecret: env.TURN_SECRET ?? '',
     turnTtl: Number(env.TURN_TTL ?? 6 * 3600),
     relayPolicy: env.RELAY_POLICY === 'plan' || env.RELAY_POLICY === 'off' ? env.RELAY_POLICY : 'all',

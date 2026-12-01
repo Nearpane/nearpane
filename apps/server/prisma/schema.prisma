@@ -19,6 +19,8 @@ model User {
   passwordHash String       @map("password_hash")
   /// When the owner proved they receive mail at `email` (null: not yet, or it changed since).
   emailVerifiedAt DateTime? @map("email_verified_at") @db.Timestamptz
+  /// The TURN relay this person chose (relays.ts id); null: the nearest.
+  relay        String?
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz
   emailTokens  EmailToken[]
   memberships  Membership[]

@@ -3,7 +3,7 @@
 # or Tokyo for viewers in mainland China, with the service in Europe). Their
 # traffic then crosses the long, lossy stretch between the relay and the
 # remote machine on the relay's better connection. Browsers measure every
-# relay in TURN_URLS and use the nearest; when the direct path loses many
+# relay in TURN_RELAYS and use the nearest (or the one picked in the account); when the direct path loses many
 # packets, the automatic route switches to the relay (and back if that's not
 # better).
 #
@@ -18,8 +18,8 @@
 #   NAT (AWS, Alibaba Cloud, GCP...: the address on the network interface is
 #   a private one).
 #
-# Then add the printed addresses to TURN_URLS on the service (config.properties
-# or signal.env) and restart it. Re-running updates the relay.
+# Then add the printed relay to TURN_RELAYS on the service (config.properties
+# or signal.env), under a name people will recognise, and restart it. Re-running updates the relay.
 set -euo pipefail
 
 DOMAIN=""
@@ -123,5 +123,5 @@ systemctl is-active --quiet coturn || { journalctl -u coturn -n 20 --no-pager >&
 
 HOST="${DOMAIN:-$PUBLIC}"
 echo
-echo "Relay running. Add these to TURN_URLS on the service (comma-separated, after the ones there):"
-echo "  turn:$HOST:3478?transport=udp,turn:$HOST:3478?transport=tcp${DOMAIN:+,turns:$DOMAIN:443?transport=tcp}"
+echo "Relay running. Add it to TURN_RELAYS on the service (';' between relays), named as you like:"
+echo "  <Name>=turn:$HOST:3478?transport=udp,turn:$HOST:3478?transport=tcp${DOMAIN:+,turns:$DOMAIN:443?transport=tcp}"

@@ -16,6 +16,7 @@ import { createApp } from '../src/app.js';
 import { type Config, loadConfig } from '../src/config.js';
 import { MailService } from '../src/mail/mail.service.js';
 import { PrismaService } from '../src/prisma.service.js';
+import { parseRelays, relayUrls } from '../src/relays.js';
 import { PassService } from '../src/signaling/passes.js';
 import { DeviceRegistry } from '../src/signaling/registry.js';
 import { iceServersFor } from '../src/signaling/signaling.service.js';
@@ -42,7 +43,10 @@ const cfg: Config = {
   databaseUrl: TEST_DB,
   webRoot: '/nonexistent',
   stunUrls: ['stun:stun.example.org:3478'],
-  turnUrls: ['turn:turn.example.org:3478'],
+  ...(() => {
+    const turnRelays = parseRelays('Singapore=turn:sg.example.org:3478?transport=udp,turn:sg.example.org:3478?transport=tcp;Frankfurt=turn:fra.example.org:3478');
+    return { turnRelays, turnUrls: turnRelays.flatMap((r) => r.urls) };
+  })(),
   turnSecret: 'shh',
   turnTtl: 600,
   updatesDir: UPDATES,
@@ -826,6 +830,49 @@ test('plans: limits on desktops, people and share links, and usage', async () =>
   assert.deepEqual(usage.usage, { devices: 3, members: 3, relayBytes: 0 });
   assert.equal((await api('GET', `/api/workspaces/${team.id}/usage`, null, await signup('nosy@example.com'))).status, 404);
   for (const a of [a1, a2, a3]) a.ws.close();
+});
+
+test('relays: named list, TURN_URLS grouped by host, and the choice', () => {
+  const r = parseRelays('Hong Kong=turn:hk.example:3478?transport=udp,turns:hk.example:443;bad entry;turn:bare.example:3478', 'turn:old.example:3478?transport=udp,turn:old.example:3478?transport=tcp,turn:[::1]:3478');
+  assert.deepEqual(
+    r.map((x) => [x.id, x.name, x.urls.length]),
+    [
+      ['hong-kong', 'Hong Kong', 2],
+      ['bare-example', 'bare.example', 1],
+      ['old-example', 'old.example', 2],
+      ['1', '[::1]', 1],
+    ],
+  );
+  assert.deepEqual(relayUrls(r, 'old-example'), ['turn:old.example:3478?transport=udp', 'turn:old.example:3478?transport=tcp']);
+  assert.equal(relayUrls(r, null).length, 6, 'no choice: every relay');
+  assert.equal(relayUrls(r, 'gone').length, 6, 'a removed relay: every relay');
+  assert.deepEqual(parseRelays('A=turn:x;B=turn:y;a=turn:z').map((x) => x.id), ['a', 'b', 'a-2']);
+});
+
+test('relays: an account picks one, and its sessions get only that relay', async () => {
+  const { cookie, agent } = await teamDesktop('picker@example.com', 'pickdevice001');
+  const urls = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.flatMap((s) => s.urls).filter((u) => u.startsWith('turn'));
+
+  let r = (await api('GET', '/api/me/relay', null, cookie)).body;
+  assert.deepEqual(r, { choice: null, relays: [{ id: 'singapore', name: 'Singapore' }, { id: 'frankfurt', name: 'Frankfurt' }] });
+  const all = connect('/ws/client?id=pickdevice001', { cookie });
+  assert.equal(urls(await all.next('config')).length, 3, 'nearest: the browser gets every relay');
+  all.ws.close();
+  await agent.next('client-joined');
+  await agent.next('client-left');
+
+  assert.equal((await api('POST', '/api/me/relay', { choice: 'nowhere' }, cookie)).status, 400);
+  r = (await api('POST', '/api/me/relay', { choice: 'frankfurt' }, cookie)).body;
+  assert.equal(r.choice, 'frankfurt');
+  const one = connect('/ws/client?id=pickdevice001', { cookie });
+  assert.deepEqual(urls(await one.next('config')), ['turn:fra.example.org:3478']);
+  assert.deepEqual(urls(await agent.next('client-joined')), ['turn:fra.example.org:3478'], 'the agent gets the same');
+  one.ws.close();
+  await agent.next('client-left');
+
+  assert.equal((await api('POST', '/api/me/relay', { choice: null }, cookie)).body.choice, null);
+  assert.equal((await api('GET', '/api/me/relay')).status, 401);
+  agent.ws.close();
 });
 
 test('relay: under RELAY_POLICY=plan only plans with relay get TURN, and relay traffic is counted', async () => {

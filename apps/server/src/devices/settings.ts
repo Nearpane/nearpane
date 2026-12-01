@@ -5,8 +5,9 @@
 export const SETTINGS: Record<string, (v: unknown) => boolean> = {
   fps: (v) => Number.isInteger(v) && (v as number) >= 5 && (v as number) <= 60,
   bitrateKbps: (v) => Number.isInteger(v) && (v as number) >= 300 && (v as number) <= 50_000,
-  fastFps: (v) => Number.isInteger(v) && (v as number) >= 5 && (v as number) <= 60,
-  fastBitrateKbps: (v) => Number.isInteger(v) && (v as number) >= 300 && (v as number) <= 100_000,
+  /** On a fast local network; up to 4K at 240 Hz, given a GPU encoder that keeps up. */
+  fastFps: (v) => Number.isInteger(v) && (v as number) >= 5 && (v as number) <= 240,
+  fastBitrateKbps: (v) => Number.isInteger(v) && (v as number) >= 300 && (v as number) <= 300_000,
   allowResize: (v) => typeof v === 'boolean',
   clipboard: (v) => typeof v === 'boolean',
   fileTransfer: (v) => typeof v === 'boolean',
