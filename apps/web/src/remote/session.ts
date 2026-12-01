@@ -8,6 +8,7 @@ import { attachFiles, createTransferUi, type FileChannel, type TransferUi } from
 import { attachInput, type Channels } from './input';
 import { loadPrefs, savePrefs, type Prefs } from './prefs';
 import { judge, type Quality } from './quality';
+import { PathReporter } from './usage';
 import { nearestRelay, type RelayChoice } from './relay';
 
 export interface Features {
@@ -366,6 +367,7 @@ class Session {
   private onRelay = false;
   private detachInput?: () => void;
   private statsTimer?: ReturnType<typeof setInterval>;
+  private readonly path = new PathReporter((m) => this.send(m));
   private done!: (reason: string) => void;
   private rate: { kbps: number; fast?: boolean; queueMs?: number; rttMs?: number; loss: number } | null = null;
   private lastBytes: number | null = null;
@@ -524,7 +526,10 @@ class Session {
   private async answer(offerSdp: string) {
     const { video } = this.ctl.view;
     // The toolbar's choice, the automatic route, or ?relay=1: force the TURN relay.
-    const relayOnly = this.ctl.relayOnly;
+    // Without one (the server offers none, e.g. the desktop's plan has no relay)
+    // that could never connect, so go direct instead.
+    if (this.ctl.relayOnly && !this.hasRelay) console.info('route: no relay is offered for this desktop; connecting directly');
+    const relayOnly = this.ctl.relayOnly && this.hasRelay;
     this.relayInfo = this.relay ? await this.relay : null;
     if (this.closed) return;
     const pc = (this.pc = new RTCPeerConnection({
@@ -673,6 +678,7 @@ class Session {
   private async updateStats() {
     if (!this.pc) return;
     const report = await this.pc.getStats();
+    this.path.report(report);
     let rttMs: number | null = null;
     report.forEach((r) => {
       if (r.type !== 'candidate-pair' || !r.nominated || r.state !== 'succeeded') return;

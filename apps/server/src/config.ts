@@ -13,6 +13,12 @@ export interface Config {
   turnSecret: string;
   /** Lifetime of TURN credentials, seconds. */
   turnTtl: number;
+  /**
+   * Who gets TURN credentials (plans/plans.ts): all (every session; the
+   * default, for self-hosting), plan (workspaces whose plan includes relay and
+   * that have it on), off (nobody: direct connections only).
+   */
+  relayPolicy: 'all' | 'plan' | 'off';
   /** Which proxies' X-Forwarded-* headers to trust (Express "trust proxy"):
    * TRUST_PROXY=1 means Caddy on this machine; "uniquelocal" a proxy on a
    * private network (Docker). false: none. */
@@ -31,6 +37,19 @@ export interface Config {
    */
   caFile: string;
   caUrl: string;
+  /**
+   * The service's public address (https://rdesk.example.com), for links in
+   * emails. Never taken from request headers. Default: http://127.0.0.1:<port>.
+   */
+  publicUrl: string;
+  /**
+   * Outgoing mail (email verification, password reset): smtp://user:pass@host:587
+   * or smtps://…:465. Empty: emails are only written to the log, password reset
+   * by email is off and unverified addresses aren't held back.
+   */
+  smtpUrl: string;
+  /** Sender, e.g. "rdesk <no-reply@rdesk.example.com>". */
+  mailFrom: string;
 }
 
 export const CONFIG = Symbol('CONFIG');
@@ -46,6 +65,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     turnUrls: list(env.TURN_URLS),
     turnSecret: env.TURN_SECRET ?? '',
     turnTtl: Number(env.TURN_TTL ?? 6 * 3600),
+    relayPolicy: env.RELAY_POLICY === 'plan' || env.RELAY_POLICY === 'off' ? env.RELAY_POLICY : 'all',
     trustProxy: !env.TRUST_PROXY || env.TRUST_PROXY === '0' ? false : env.TRUST_PROXY === '1' ? 'loopback' : env.TRUST_PROXY,
     databaseUrl: env.DATABASE_URL ?? '',
     signup: env.SIGNUP === 'closed' ? 'closed' : 'open',
@@ -53,5 +73,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     updatesDir: env.UPDATES_DIR ?? '/opt/rdesk/updates',
     caFile: env.CA_FILE ?? '',
     caUrl: env.CA_URL ?? '',
+    publicUrl: (env.PUBLIC_URL || `http://127.0.0.1:${env.PORT ?? 8080}`).replace(/\/+$/, ''),
+    smtpUrl: env.SMTP_URL ?? '',
+    mailFrom: env.MAIL_FROM ?? 'rdesk <no-reply@localhost>',
   };
 }

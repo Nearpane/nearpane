@@ -8,7 +8,8 @@
 // security-relevant message is MACed end to end, so this relay can drop
 // traffic but cannot impersonate either side. Logged-in members of a
 // desktop's workspace additionally get a signed pass (passes.ts) if the
-// desktop accepts them. It also hands out short-lived TURN credentials.
+// desktop accepts them. It also hands out short-lived TURN credentials, to
+// the sessions RELAY_POLICY and the desktop's plan allow (plans/).
 //
 // Not a Nest @WebSocketGateway: the wire format is our own {type, ...}
 // messages on two paths, so this attaches to the HTTP server's upgrades directly.
@@ -25,6 +26,7 @@ import { ActivityService } from '../activity/activity.service.js';
 import { DevicesService } from '../devices/devices.service.js';
 import { PrismaService } from '../prisma.service.js';
 import { SharesService } from '../devices/shares.service.js';
+import { PlanLimitException, PlansService } from '../plans/plans.service.js';
 import { AgentHub, type AgentEntry, cleanInfo, type Viewer } from './agent-hub.js';
 import { PassService } from './passes.js';
 import { DEVICE_ID_RE, DeviceRegistry } from './registry.js';
@@ -37,6 +39,8 @@ const RATE_MAX = 60; // websocket upgrades per IP per window
 const SECRET_RE = /^[A-Za-z0-9_-]{32,128}$/;
 const REGISTER_TIMEOUT_MS = 10_000;
 const MAX_THUMBNAIL_B64 = 200 * 1024;
+/** Largest believable growth of a session's byte count between two reports. */
+const MAX_REPORT_BYTES = 2 * 1024 ** 3;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 type Msg = { type: string; [k: string]: unknown };
@@ -85,6 +89,7 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
     private readonly devices: DevicesService,
     private readonly shares: SharesService,
     private readonly activity: ActivityService,
+    private readonly plans: PlansService,
   ) {}
 
   onApplicationBootstrap() {
@@ -220,8 +225,10 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
       this.db.device.update({ where: { id }, data: { lastSeen: new Date() } }).catch(() => {});
     });
 
-    send(ws, { type: 'registered', id });
+    // Read before answering: an agent may enroll as soon as it hears
+    // `registered`, and must not get this (older) settings message after that.
     const dev = await this.db.device.findUnique({ where: { id }, select: { workspaceId: true, settings: true } });
+    send(ws, { type: 'registered', id });
     if (dev?.workspaceId) send(ws, { type: 'settings', settings: dev.settings });
   }
 
@@ -253,16 +260,14 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
     // enroll: join the workspace a one-time token from the dashboard names.
     const token = typeof msg.token === 'string' ? msg.token : '';
     const tokenHash = sha256(token);
-    const workspace = await this.db.$transaction(async (tx) => {
-      const t = await tx.enrollToken.findUnique({ where: { tokenHash } });
-      if (!t || t.usedAt || t.expiresAt <= new Date()) return null;
-      // Single use, even with two agents racing: only one update matches.
-      const used = await tx.enrollToken.updateMany({ where: { tokenHash, usedAt: null }, data: { usedAt: new Date(), deviceId: id } });
-      if (used.count !== 1) return null;
-      await tx.device.update({ where: { id }, data: { workspaceId: t.workspaceId } });
-      const w = await tx.workspace.findUnique({ where: { id: t.workspaceId }, select: { name: true } });
-      return w && { ...w, id: t.workspaceId, by: t.createdBy };
-    });
+    let workspace;
+    try {
+      workspace = await this.enroll(id, tokenHash);
+    } catch (e) {
+      if (!(e instanceof PlanLimitException)) throw e;
+      send(ws, { type: 'error', code: 'enroll', message: e.message });
+      return;
+    }
     if (!workspace) {
       send(ws, { type: 'error', code: 'enroll', message: 'This token is invalid, used or expired; create a new one in the dashboard' });
       return;
@@ -273,6 +278,23 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
     send(ws, { type: 'settings', settings: dev?.settings ?? {} });
   }
 
+  /** Join the workspace an enroll token names (single use). */
+  private enroll(id: string, tokenHash: ReturnType<typeof sha256>) {
+    return this.db.$transaction(async (tx) => {
+      const t = await tx.enrollToken.findUnique({ where: { tokenHash } });
+      if (!t || t.usedAt || t.expiresAt <= new Date()) return null;
+      // The plan's desktop limit (checked when the token was made, too).
+      const already = await tx.device.findUnique({ where: { id }, select: { workspaceId: true } });
+      if (already?.workspaceId !== t.workspaceId) await this.plans.checkDevices(t.workspaceId, 1, tx);
+      // Single use, even with two agents racing: only one update matches.
+      const used = await tx.enrollToken.updateMany({ where: { tokenHash, usedAt: null }, data: { usedAt: new Date(), deviceId: id } });
+      if (used.count !== 1) return null;
+      await tx.device.update({ where: { id }, data: { workspaceId: t.workspaceId } });
+      const w = await tx.workspace.findUnique({ where: { id: t.workspaceId }, select: { name: true } });
+      return w && { ...w, id: t.workspaceId, by: t.createdBy };
+    });
+  }
+
   private async onClient(ws: WebSocket, id: string, req: IncomingMessage) {
     const agent = this.hub.agents.get(id);
     if (!agent) {
@@ -281,7 +303,9 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
       return;
     }
     const sid = randomUUID();
-    const iceServers = iceServersFor(sid, this.cfg);
+    // TURN only for sessions the relay policy and the desktop's plan allow.
+    const relay = await this.plans.relayAllowed(id);
+    const iceServers = iceServersFor(sid, relay.ok ? this.cfg : { ...this.cfg, turnUrls: [] });
     const user = await this.auth.userForToken(parseCookies(req.headers.cookie)[SESSION_COOKIE]).catch(() => null);
     const shareToken = new URL(req.url ?? '/', 'http://localhost').searchParams.get('share');
     const share = shareToken ? await this.shares.resolve(shareToken) : null;
@@ -312,6 +336,9 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
       ip: this.clientIp(req),
       userAgent: String(req.headers['user-agent'] ?? '').slice(0, 300),
       joinedAt: new Date(),
+      bytes: 0,
+      reported: 0,
+      relayWorkspace: relay.workspaceId,
     };
     agent.viewers.set(sid, viewer);
     agent.clients.set(sid, ws);
@@ -320,6 +347,7 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
 
     ws.on('message', (data) => {
       const msg = parse(data);
+      if (msg?.type === 'path') return this.path(viewer, msg);
       if (!msg || !FROM_CLIENT.has(msg.type)) return;
       if (msg.type === 'hello' && !viewer.via) viewer.via = msg.pass ? (share ? 'share' : 'pass') : 'link';
       send(agent.ws, { ...msg, sid });
@@ -334,10 +362,33 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
       if (viewer.recorded) {
         const endedAt = new Date();
         viewer.recorded
-          .then(() => this.db.connection.update({ where: { id: sid }, data: { endedAt, endReason: viewer.endReason ?? 'closed' } }))
+          .then(() =>
+            this.db.connection.update({
+              where: { id: sid },
+              data: { endedAt, endReason: viewer.endReason ?? 'closed', path: viewer.path ?? null, bytes: BigInt(viewer.bytes) },
+            }),
+          )
           .catch((e) => this.log.warn(`connection ${sid} end: ${e}`));
       }
     });
+  }
+
+  /**
+   * The browser's report of how media flows: {relay, bytes}, bytes being its
+   * running total over the selected candidate pair. Relay traffic counts
+   * against the workspace's monthly allowance (plans/).
+   */
+  private path(v: Viewer, msg: Msg) {
+    if (typeof msg.relay !== 'boolean' || typeof msg.bytes !== 'number' || !Number.isFinite(msg.bytes)) return;
+    // A new candidate pair starts counting from zero again.
+    const grown = msg.bytes >= v.reported ? msg.bytes - v.reported : msg.bytes;
+    if (grown < 0 || grown > MAX_REPORT_BYTES) return;
+    v.reported = msg.bytes;
+    v.bytes += grown;
+    v.path = msg.relay ? 'relay' : 'direct';
+    if (msg.relay && v.relayWorkspace && v.streamingSince) {
+      this.plans.addRelayBytes(v.relayWorkspace, grown).catch((e) => this.log.warn(`relay usage: ${e}`));
+    }
   }
 
   /** The agent let a browser in: start its history row. */

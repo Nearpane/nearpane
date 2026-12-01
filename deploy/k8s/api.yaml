@@ -42,6 +42,8 @@ spec:
               value: postgresql://rdesk:$(DB_PASSWORD)@postgres:5432/rdesk
             - name: TURN_SECRET
               valueFrom: { secretKeyRef: { name: rdesk-secrets, key: TURN_SECRET, optional: true } }
+            - name: SMTP_URL
+              valueFrom: { secretKeyRef: { name: rdesk-secrets, key: SMTP_URL, optional: true } }
             - name: UPDATES_DIR
               value: /updates
           readinessProbe:

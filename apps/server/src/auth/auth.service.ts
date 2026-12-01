@@ -116,6 +116,11 @@ export class AuthService {
     return s.user;
   }
 
+  async emailVerified(userId: string) {
+    const u = await this.db.user.findUnique({ where: { id: userId }, select: { emailVerifiedAt: true } });
+    return !!u?.emailVerifiedAt;
+  }
+
   async workspaces(userId: string) {
     const ms = await this.db.membership.findMany({
       where: { userId },

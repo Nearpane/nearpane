@@ -6,6 +6,7 @@ import Account from '@/pages/Account';
 import Auth from '@/pages/Auth';
 import ActivityPage from '@/pages/ActivityPage';
 import DesktopPage from '@/pages/DesktopPage';
+import { ForgotPassword, ResetPassword, VerifyEmail } from '@/pages/EmailPages';
 import Help from '@/pages/Help';
 import Home from '@/pages/Home';
 import Invite from '@/pages/Invite';
@@ -25,6 +26,10 @@ createRoot(document.getElementById('root')!).render(
         <Route path="/welcome" element={<Landing />} />
         <Route path="/login" element={<Auth mode="login" />} />
         <Route path="/signup" element={<Auth mode="signup" />} />
+        {/* Links from emails carry their token in the #fragment. */}
+        <Route path="/forgot-password" element={<ForgotPassword />} />
+        <Route path="/reset-password" element={<ResetPassword />} />
+        <Route path="/verify-email" element={<VerifyEmail />} />
         <Route path="/help" element={<Help />} />
         <Route path="/teams/:id" element={<Team />} />
         <Route path="/desktops/:id" element={<DesktopPage />} />

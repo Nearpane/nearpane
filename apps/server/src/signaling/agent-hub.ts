@@ -62,6 +62,14 @@ export interface Viewer {
   streamingSince?: Date;
   /** Why it ended, if the server ended it. */
   endReason?: string;
+  /** How media flows, as the browser last reported it. */
+  path?: 'direct' | 'relay';
+  /** Bytes sent and received so far. */
+  bytes: number;
+  /** The browser's last running total (it restarts if the candidate pair changes). */
+  reported: number;
+  /** The workspace whose relay allowance this session counts against (null: none). */
+  relayWorkspace: string | null;
   /** Writing its connections row (the end is written after it). */
   recorded?: Promise<unknown>;
 }
@@ -123,7 +131,7 @@ export class AgentHub {
       agentIp: a?.ip ?? null,
       viewers: [...(a?.viewers.values() ?? [])]
         .filter((v) => v.streamingSince)
-        .map((v) => ({ sid: v.sid, email: v.email ?? null, via: v.via, share: v.shareLabel ?? null, ip: v.ip, userAgent: v.userAgent, since: v.streamingSince })),
+        .map((v) => ({ sid: v.sid, email: v.email ?? null, via: v.via, share: v.shareLabel ?? null, ip: v.ip, userAgent: v.userAgent, since: v.streamingSince, path: v.path ?? null })),
     };
   }
 

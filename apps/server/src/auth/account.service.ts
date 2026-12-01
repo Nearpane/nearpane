@@ -65,7 +65,7 @@ export class AccountService {
     if (email === user.email) return { id: user.id, email };
     try {
       await this.db.$transaction([
-        this.db.user.update({ where: { id: user.id }, data: { email } }),
+        this.db.user.update({ where: { id: user.id }, data: { email, emailVerifiedAt: null } }),
         // The personal workspace is named after the account.
         this.db.workspace.updateMany({ where: { personal: true, name: user.email, members: { some: { userId: user.id } } }, data: { name: email } }),
       ]);

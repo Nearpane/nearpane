@@ -8,11 +8,13 @@
 //   PATCH  /api/workspaces/:id/members/:userId      {role}            admin+ (owners for owners)
 //   DELETE /api/workspaces/:id/members/:userId      remove, or leave (yourself)
 //   GET    /api/workspaces/:id/activity?before=     activity log, newest first (members)
+//   GET    /api/workspaces/:id/usage                plan, limits and usage (members)
+//   PUT    /api/workspaces/:id/relay                {on}  allow the relay fallback (admin+)
 //   GET    /api/invites/:token                      what the invite is for
 //   POST   /api/invites/:token/accept               join (must be the invited email)
 //   GET    /api/invites/:token/preview              what it is for, without logging in (sign-up page)
 
-import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
 import type { SessionUser } from '../auth/auth.service.js';
 import { CurrentUser, SessionGuard } from '../auth/session.guard.js';
 import { WorkspacesService } from './workspaces.service.js';
@@ -41,6 +43,16 @@ export class WorkspacesController {
   @Get('workspaces/:id/activity')
   async activity(@CurrentUser() u: SessionUser, @Param('id') id: string, @Query('before') before?: string) {
     return { activity: await this.ws.activityLog(u.id, id, typeof before === 'string' ? before : undefined) };
+  }
+
+  @Get('workspaces/:id/usage')
+  async usage(@CurrentUser() u: SessionUser, @Param('id') id: string) {
+    return { usage: await this.ws.usage(u.id, id) };
+  }
+
+  @Put('workspaces/:id/relay')
+  async relay(@CurrentUser() u: SessionUser, @Param('id') id: string, @Body() b: { on?: unknown }) {
+    return { usage: await this.ws.setRelay(u.id, id, b?.on) };
   }
 
   @Get('workspaces')

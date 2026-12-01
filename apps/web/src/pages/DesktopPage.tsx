@@ -345,6 +345,7 @@ function Sessions({ device: d, manage, onChange }: { device: Device; manage: boo
                     <div className="font-medium">{who(c)}</div>
                     <div className="text-xs text-muted-foreground">
                       {browser(c.userAgent)} · {c.ip}
+                      {c.path === 'relay' ? ` · via relay, ${bytes(c.bytes)}` : c.path === 'direct' ? ' · direct' : ''}
                       {c.endReason && c.endReason !== 'closed' ? ` · ${c.endReason}` : ''}
                     </div>
                   </div>

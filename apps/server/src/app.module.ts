@@ -6,12 +6,15 @@ import { AccountController } from './auth/account.controller.js';
 import { AccountService } from './auth/account.service.js';
 import { AuthController } from './auth/auth.controller.js';
 import { AuthService } from './auth/auth.service.js';
+import { EmailService } from './auth/email.service.js';
+import { MailService } from './mail/mail.service.js';
 import { SessionGuard } from './auth/session.guard.js';
 import { CONFIG, type Config } from './config.js';
 import { ActivityService } from './activity/activity.service.js';
 import { DevicesController, SharesController } from './devices/devices.controller.js';
 import { SharesService } from './devices/shares.service.js';
 import { DevicesService } from './devices/devices.service.js';
+import { PlansService } from './plans/plans.service.js';
 import { PrismaService } from './prisma.service.js';
 import { AgentHub } from './signaling/agent-hub.js';
 import { PassService } from './signaling/passes.js';
@@ -47,6 +50,9 @@ export class AppModule {
       providers: [
         { provide: CONFIG, useValue: cfg },
         PrismaService,
+        PlansService,
+        MailService,
+        EmailService,
         AuthService,
         SessionGuard,
         AgentHub,

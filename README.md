@@ -298,8 +298,9 @@ dashboard). Roles: *owner* (everything, including deleting the team and
 changing owners), *admin* (members except owners; adding, configuring, moving
 and removing desktops), *member* (see and connect to the team's desktops).
 People join through an invite link the dashboard creates for an email address
-(valid 7 days, once, only for the account with that email; there is no mail
-sending yet, so you pass the link on). A team keeps at least one owner.
+(valid 7 days, once, only for the account with that email; you pass the link
+on. Where the server sends mail, the account must have confirmed that address
+first). A team keeps at least one owner.
 Deleting a team takes its desktops out of the account; their connect links keep
 working.
 
@@ -347,6 +348,47 @@ as before (link only).
 - **Account** (`/account`): signed-in browsers (sign out one or all others),
   change password (signs out the others), change email, delete the account.
   Deleting is refused while you are the last owner of a team others are in.
+  Also the personal workspace's plan and usage.
+
+**Email.** With `SMTP_URL` (`smtp://user:password@host:587` or `smtps://…:465`),
+`MAIL_FROM` and `PUBLIC_URL` (the address links point to) set, the server
+emails a confirmation link after sign-up and email changes (the old address is
+told about the change), and "Can't log in?" offers a password reset link
+(valid an hour, single use; it signs out every browser). Links carry their
+token after `#`, like connect links. Without `SMTP_URL`, emails are only
+written to the log, password reset by email is off, and nothing waits for a
+confirmed address.
+
+**Plans and the relay.** Each workspace has a plan (`apps/server/src/plans/plans.ts`):
+
+| | Desktops | People per team | Share links per desktop | Relay |
+|---|---|---|---|---|
+| free | 2 | 3 | 3 | no |
+| pro | 10 | 5 | 20 | 20 GB/month |
+| team | 50 | 50 | 50 | 100 GB/month |
+
+The limits are checked when adding, enrolling and moving desktops, inviting
+people (pending invites count) and creating share links; the API answers 402
+with a message the dashboard shows. The team page and the account page show
+the plan and usage. There is no billing: an operator sets plans by hand,
+where the service runs:
+
+```bash
+node dist/cli.js plans
+node dist/cli.js workspaces someone@example.com
+node dist/cli.js set-plan someone@example.com pro      # their personal workspace
+node dist/cli.js set-plan <workspace-id> team
+# on Kubernetes: kubectl -n rdesk exec deploy/api -c api -- node dist/cli.js …
+```
+
+`RELAY_POLICY` decides who gets TURN credentials: `all` (every session; the
+default, as before), `plan` (only workspaces whose plan includes relay, that
+have it switched on, and haven't used up the month's allowance; desktops in no
+workspace never do), or `off` (direct connections only). Browsers report how
+media flows (direct or relay) and how many bytes went over it every 10
+seconds; relay bytes count against the workspace's month (UTC), and each
+session's path shows in the desktop's history. The count trusts the browser,
+so it is an allowance, not billing-grade metering.
 
 
 ## Single-file agent (Linux)
