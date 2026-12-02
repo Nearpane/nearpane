@@ -1,20 +1,22 @@
-# Builds and tests the agent on macOS (Apple silicon) and checks that every
-# GStreamer element the stream needs loads (`rdesk-agent check`).
-# First phase: the agent uses Homebrew's GStreamer (on the Mac:
-# `brew install gstreamer libnice-gstreamer`); a package with GStreamer inside
-# comes later. The build is published to the nightly release as
-# rdesk-agent-macos-arm64.
+# Builds and tests the agent on macOS (Apple silicon) and packages it with
+# the GStreamer it needs (packaging/macos/build-package.sh), as
+# rdesk-agent-macos-arm64.tar.gz: a workflow artifact, and on main the
+# nightly release. GStreamer comes from the official GStreamer.framework
+# packages (relocatable, unlike Homebrew's).
 name: macos
 
 on:
   push:
     branches: [main]
-    paths: ['agent/**', '.github/workflows/macos.yml']
+    paths: ['agent/**', 'packaging/macos/**', '.github/workflows/macos.yml']
   workflow_dispatch:
 
 jobs:
   agent:
     runs-on: macos-latest
+    env:
+      GST_VERSION: '1.26.11'
+
     permissions:
       contents: write # the nightly release
     steps:
@@ -25,11 +27,17 @@ jobs:
           echo "RDESK_BUILD=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
           echo "RDESK_COMMIT=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
 
-      - name: Install GStreamer (Homebrew)
+      - name: Install GStreamer.framework
         run: |
-          # libnice-gstreamer: the ICE elements (nicesrc/nicesink) live in their own formula.
-          brew install --quiet gstreamer libnice-gstreamer pkgconf
-          gst-inspect-1.0 --version
+          base="https://gstreamer.freedesktop.org/data/pkg/osx/$GST_VERSION"
+          for p in "gstreamer-1.0-$GST_VERSION-universal.pkg" "gstreamer-1.0-devel-$GST_VERSION-universal.pkg"; do
+            curl -fsSL -o "$RUNNER_TEMP/$p" "$base/$p"
+            sudo installer -pkg "$RUNNER_TEMP/$p" -target /
+          done
+          FW=/Library/Frameworks/GStreamer.framework/Versions/1.0
+          echo "PKG_CONFIG_PATH=$FW/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "$FW/bin" >> "$GITHUB_PATH"
+          "$FW/bin/gst-inspect-1.0" --version
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -37,24 +45,22 @@ jobs:
 
       - name: Test
         working-directory: agent
+        env:
+          RUSTFLAGS: -C link-args=-Wl,-rpath,/Library/Frameworks/GStreamer.framework/Versions/1.0
         run: cargo test
 
-      - name: Build
-        working-directory: agent
+      # Builds, bundles GStreamer, and runs `rdesk-agent check` from the
+      # package with the framework hidden (permissions aren't granted on CI,
+      # which check only reports).
+      - name: Package
         env:
           RDESK_PROD_SIGNAL_URL: ${{ vars.RDESK_PROD_SIGNAL_URL }}
-        run: |
-          cargo build --release
-          cp target/release/rdesk-agent ../rdesk-agent-macos-arm64
-
-      # Every element present (permissions aren't granted on CI, which check only reports).
-      - name: rdesk-agent check
-        run: ./rdesk-agent-macos-arm64 check
+        run: packaging/macos/build-package.sh
 
       - uses: actions/upload-artifact@v4
         with:
           name: rdesk-agent-macos-arm64
-          path: rdesk-agent-macos-arm64
+          path: dist/rdesk-agent-macos-arm64.tar.gz
 
       - name: Upload to the nightly release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -66,4 +72,4 @@ jobs:
             gh release create nightly -R "$R" --prerelease --target "$GITHUB_SHA" --title "Nightly" --notes "Latest successful build of main." ||
               gh release view nightly -R "$R" >/dev/null
           fi
-          gh release upload nightly rdesk-agent-macos-arm64 -R "$R" --clobber
+          gh release upload nightly dist/rdesk-agent-macos-arm64.tar.gz -R "$R" --clobber

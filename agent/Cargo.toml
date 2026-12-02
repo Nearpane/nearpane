@@ -53,6 +53,10 @@ x11-dl = "2"
 # without a desktop need no extra libraries.
 ksni = { version = "0.3", features = ["blocking"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Screen and sound capture (src/platform/macos/sck.rs); audio needs macOS 13.
+screencapturekit = { version = "8", features = ["macos_13_0"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Devices_DeviceAndDriverInstallation",

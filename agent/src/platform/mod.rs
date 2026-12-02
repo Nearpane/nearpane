@@ -69,6 +69,18 @@ pub trait Desktop: Send + Sync {
         None
     }
 
+    /// Whether `audio_source` delivers sound here (checked per session).
+    /// Default: capture a few buffers from it (`audio_works`).
+    fn audio_works(&self, source: &str) -> bool {
+        audio_works(source)
+    }
+
+    /// Start feeding the session's pipeline, for backends whose capture is
+    /// an `appsrc` (see `capture_source`). Called once it is built.
+    fn feed(&self, _pipeline: &gst::Pipeline) -> Result<()> {
+        Ok(())
+    }
+
     /// After a resize, a fresh agent process captures again instead of this
     /// one (`restart_capture` can't recover the capture here): the session
     /// ends, the agent restarts, the browser reconnects. Only when a
@@ -130,7 +142,7 @@ pub const CAPTURE_ELEMENTS: &[&str] = &["ximagesrc"];
 #[cfg(windows)]
 pub const CAPTURE_ELEMENTS: &[&str] = &["d3d11screencapturesrc", "d3d11convert", "d3d11download"];
 #[cfg(target_os = "macos")]
-pub const CAPTURE_ELEMENTS: &[&str] = &["avfvideosrc"];
+pub const CAPTURE_ELEMENTS: &[&str] = &["appsrc", "videorate"];
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub const CAPTURE_ELEMENTS: &[&str] = &[];
 

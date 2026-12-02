@@ -1,12 +1,12 @@
-//! macOS desktops: screen capture with `avfvideosrc` (AVFoundation),
-//! CGEvent input, `NSPasteboard` change counting for the clipboard.
+//! macOS desktops: screen and sound capture with ScreenCaptureKit (sck.rs,
+//! macOS 13+), the pointer's shape sent apart (cursor.rs), CGEvent input,
+//! `NSPasteboard` change counting for the clipboard.
 //!
 //! The agent runs as a LaunchAgent in the user's login session (install.rs)
 //! and needs two permissions the user grants once in System Settings >
 //! Privacy & Security: Screen Recording (capture) and Accessibility (input).
-//! The main display is shared. Not yet: the cursor shape (the pointer is
-//! drawn into the video instead), resizing the screen, files on the clipboard,
-//! the login window.
+//! The main display is shared. Not yet: resizing the screen, files on the
+//! clipboard, the login window.
 
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
@@ -16,8 +16,10 @@ use std::time::Duration;
 use super::{CursorImage, Desktop};
 use crate::input::InputEvent;
 
+mod cursor;
 pub mod ffi;
 mod input;
+mod sck;
 pub(super) use super::macos_keys as keys;
 pub use input::lock_screen;
 
@@ -69,6 +71,8 @@ fn use_bundled_gstreamer() {
     std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", &plugins);
     std::env::remove_var("GST_PLUGIN_PATH_1_0");
     std::env::remove_var("GST_PLUGIN_PATH");
+    // No plugin scanner helper in the package: scan in this process.
+    std::env::set_var("GST_REGISTRY_FORK", "no");
     if let Ok(cache) = super::dirs::cache() {
         let cache = cache.join("rdesk");
         let _ = std::fs::create_dir_all(&cache);
@@ -100,8 +104,20 @@ impl Desktop for MacDesktop {
     }
 
     fn capture_source(&self) -> String {
-        // Until the agent sends cursor shapes, the pointer is drawn into the video.
-        "avfvideosrc name=src capture-screen=true capture-screen-cursor=true capture-screen-mouse-clicks=false".into()
+        sck::VIDEO.into()
+    }
+
+    fn audio_source(&self) -> Option<String> {
+        Some(sck::AUDIO.into())
+    }
+
+    fn audio_works(&self, _source: &str) -> bool {
+        // Comes with the screen from ScreenCaptureKit (no separate permission).
+        true
+    }
+
+    fn feed(&self, pipeline: &gst::Pipeline) -> Result<()> {
+        sck::start(pipeline)
     }
 
     fn screen_size(&self) -> Result<(u32, u32)> {
@@ -120,11 +136,9 @@ impl Desktop for MacDesktop {
         input::spawn()
     }
 
-    fn watch_cursor(&self, _on_change: &mut dyn FnMut(CursorImage)) -> Result<()> {
-        // No shapes yet: the browser shows its own pointer, the video the real one.
-        loop {
-            std::thread::park();
-        }
+    fn watch_cursor(&self, on_change: &mut dyn FnMut(CursorImage)) -> Result<()> {
+        cursor::watch(on_change);
+        Ok(())
     }
 
     fn watch_clipboard(&self, on_change: &mut dyn FnMut()) -> Result<()> {

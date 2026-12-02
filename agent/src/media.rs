@@ -139,7 +139,7 @@ impl Peer {
         // asks for it ({"t":"audio","on":true}): see `agate`.
         let audio = opts.desktop.audio_source().filter(|src| {
             ["opusenc", "rtpopuspay", "audioresample"].iter().all(|e| gst::ElementFactory::find(e).is_some())
-                && crate::platform::audio_works(src)
+                && opts.desktop.audio_works(src)
         });
         let audio_branch = audio.as_ref().map_or_else(String::new, |src| {
             format!(
@@ -170,6 +170,7 @@ impl Peer {
             .map_err(|_| anyhow!("launch line did not produce a pipeline"))?;
         let webrtc = pipeline.by_name("webrtc").context("webrtcbin missing")?;
         skip_still_frames(&pipeline)?;
+        opts.desktop.feed(&pipeline)?;
 
         configure_ice(&webrtc, ice);
 
