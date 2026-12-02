@@ -68,7 +68,7 @@ count=0
 i=0
 while ((i < ${#queue[@]})); do
   file="${queue[$i]}"; i=$((i + 1))
-  own="$(otool -D "$file" | tail -n +2)" # a library lists its own name first
+  own="$(otool -arch arm64 -D "$file" | tail -n +2)" # a library lists its own name first
   while read -r dep; do
     [[ "$dep" == "$own" ]] && continue
     case "$dep" in
@@ -85,7 +85,7 @@ while ((i < ${#queue[@]})); do
     cp "$FW/$rel" "$STAGE/$rel"
     chmod u+w "$STAGE/$rel"
     queue+=("$STAGE/$rel")
-  done < <(otool -L "$file" | tail -n +2 | awk '{print $1}')
+  done < <(otool -arch arm64 -L "$file" | tail -n +2 | awk '{print $1}')
 done
 echo "    $count libraries, ${#PLUGINS[@]} plugins"
 
