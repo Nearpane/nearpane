@@ -13,7 +13,7 @@ on:
 
 jobs:
   agent:
-    runs-on: macos-latest
+    runs-on: macos-15
     env:
       GST_VERSION: '1.26.11'
 
