@@ -39,14 +39,15 @@ PLUGINS=(
 echo "==> Building agent (release)"
 export PKG_CONFIG_PATH="$FW/lib/pkgconfig"
 export PATH="$FW/bin:$PATH"
-# The framework's libraries are @rpath/lib/...: the package root holds lib/.
-export RUSTFLAGS="${RUSTFLAGS:-} -C link-args=-Wl,-rpath,@executable_path -C link-args=-Wl,-rpath,$FW"
+# The framework's libraries are @rpath/libX.dylib, found in its lib/; the
+# package keeps them in lib/ next to the agent.
+export RUSTFLAGS="${RUSTFLAGS:-} -C link-args=-Wl,-rpath,@executable_path/lib -C link-args=-Wl,-rpath,$FW/lib"
 (cd "$ROOT/agent" && cargo build --release --quiet)
 
 STAGE="$(mktemp -d)/$NAME"
 mkdir -p "$STAGE/lib/gstreamer-1.0"
 cp "$ROOT/agent/target/release/rdesk-agent" "$STAGE/"
-install_name_tool -delete_rpath "$FW" "$STAGE/rdesk-agent"
+install_name_tool -delete_rpath "$FW/lib" "$STAGE/rdesk-agent"
 
 echo "==> Plugins"
 for p in "${PLUGINS[@]}"; do
@@ -56,8 +57,8 @@ for p in "${PLUGINS[@]}"; do
 done
 
 echo "==> Libraries"
-# Copy every framework library the agent and the plugins load, keeping its
-# path under the framework (lib/...), and point absolute references at @rpath.
+# Copy every framework library the agent and the plugins load into lib/
+# (@rpath/X is the framework's lib/X), and point absolute references at @rpath.
 # (bash 3.2, macOS's own: no associative arrays, so `seen` is a list.)
 queue=("$STAGE/rdesk-agent" "$STAGE"/lib/gstreamer-1.0/*.dylib)
 seen=$'\n'
@@ -67,8 +68,8 @@ while ((i < ${#queue[@]})); do
   file="${queue[$i]}"; i=$((i + 1))
   while read -r dep; do
     case "$dep" in
-      @rpath/*) rel="${dep#@rpath/}" ;;
-      "$FW"/*) rel="${dep#"$FW"/}"; install_name_tool -change "$dep" "@rpath/$rel" "$file" ;;
+      @rpath/*) rel="lib/${dep#@rpath/}" ;;
+      "$FW"/lib/*) rel="${dep#"$FW"/}"; install_name_tool -change "$dep" "@rpath/${rel#lib/}" "$file" ;;
       *) continue ;;
     esac
     case "$seen" in *$'\n'"$rel"$'\n'*) continue ;; esac

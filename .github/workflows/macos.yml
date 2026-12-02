@@ -46,7 +46,7 @@ jobs:
       - name: Test
         working-directory: agent
         env:
-          RUSTFLAGS: -C link-args=-Wl,-rpath,/Library/Frameworks/GStreamer.framework/Versions/1.0
+          RUSTFLAGS: -C link-args=-Wl,-rpath,/Library/Frameworks/GStreamer.framework/Versions/1.0/lib
         run: cargo test
 
       # Builds, bundles GStreamer, and runs `rdesk-agent check` from the
