@@ -70,6 +70,7 @@ while ((i < ${#queue[@]})); do
   file="${queue[$i]}"; i=$((i + 1))
   while read -r dep; do
     case "$dep" in
+      @rpath/libswift*) continue ;; # the Swift runtime: part of macOS (/usr/lib/swift)
       @rpath/*) rel="lib/${dep#@rpath/}" ;;
       "$FW"/lib/*) rel="${dep#"$FW"/}"; install_name_tool -change "$dep" "@rpath/${rel#lib/}" "$file" ;;
       *) continue ;;
