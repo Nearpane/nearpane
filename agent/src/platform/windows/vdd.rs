@@ -10,15 +10,24 @@
 //!   2. makes the virtual monitor the only one, at that size.
 //! Sizes added once stay listed (up to `KEEP`), so going back is quick.
 //! Turning the setting off extends the desktop over every display again.
+//!
+//! The driver ships in the agent's package (`vdd\`, see
+//! packaging/windows/build-package.ps1). Turning the setting on installs it if
+//! the machine has none; turning it off removes it again, but only when rdesk
+//! installed it (a driver someone installed themselves stays).
 
 use anyhow::{bail, Context, Result};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Devices::Display::{SetDisplayConfig, SDC_APPLY, SDC_TOPOLOGY_EXTEND};
+use windows_sys::Win32::Foundation::{GetLastError, CRYPT_E_EXISTS};
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+use windows_sys::Win32::Security::Cryptography::*;
+use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_SZ};
 
 use super::pure::{vdd_add_mode, vdd_has_mode};
 
@@ -33,18 +42,38 @@ const RELOAD_WAIT: Duration = Duration::from_secs(25);
 /// The adapter name EnumDisplayDevices reports for the driver's monitors.
 const ADAPTER: &str = "Virtual Display Driver";
 const PIPE: &str = r"\\.\pipe\MTTVirtualDisplayPipe";
+/// The driver's hardware id (MttVDD.inf).
+const HWID: &str = r"Root\MttVDD";
+/// Where the driver looks up its settings folder (value VDDPATH).
+const VDD_KEY: &str = r"SOFTWARE\MikeTheTech\VirtualDisplayDriver";
+/// One install or removal at a time.
+static INSTALL: Mutex<()> = Mutex::new(());
 
-/// Apply the setting; turning it off brings the other displays back.
+/// Apply the setting. On: install the driver now if there is none, so the
+/// first resize is quick. Off: bring the other displays back, and remove the
+/// driver if rdesk installed it.
 pub fn set_enabled(on: bool) {
     let was = ENABLED.swap(on, Relaxed);
-    if was && !on {
-        restore();
+    if on && !was && adapter().is_none() && package().is_some() && !device_present() {
+        std::thread::spawn(|| {
+            if let Err(e) = install() {
+                tracing::warn!("virtual display: {e:#}");
+            }
+        });
+    } else if !on && (was || ours()) {
+        std::thread::spawn(|| {
+            if !ours() {
+                restore();
+            } else if let Err(e) = remove() {
+                tracing::warn!("virtual display: {e:#}");
+            }
+        });
     }
 }
 
-/// The setting is on and the driver is installed.
+/// The setting is on, and the driver is installed or can be.
 pub fn active() -> bool {
-    ENABLED.load(Relaxed) && settings_file().is_some() && adapter().is_some()
+    ENABLED.load(Relaxed) && (adapter().is_some() || (package().is_some() && !device_present()))
 }
 
 /// Layout changes made so far (a resize to the same size can still switch screens).
@@ -54,6 +83,17 @@ pub fn changes() -> u64 {
 
 /// Make the virtual monitor the only one, at `w`x`h`. Returns the size set.
 pub fn resize(w: u32, h: u32, hz: u32) -> Result<(u32, u32)> {
+    if adapter().is_none() {
+        // Turned on a moment ago: the install may still be running (or failed).
+        install()?;
+        let started = Instant::now();
+        while adapter().is_none() {
+            if started.elapsed() > RELOAD_WAIT {
+                bail!("the Virtual Display Driver was installed, but no virtual monitor appeared");
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
     let file = settings_file().context("Virtual Display Driver settings not found")?;
     let (mut name, flags) = adapter().context("no Virtual Display Driver monitor")?;
     let alone = displays().iter().all(|d| d.0 == name || d.2 & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0);
@@ -108,8 +148,213 @@ pub fn restore() {
 
 /// `vdd_settings.xml`: in the folder the driver's installer recorded, else the default.
 fn settings_file() -> Option<PathBuf> {
-    let dir = reg_string(r"SOFTWARE\MikeTheTech\VirtualDisplayDriver", "VDDPATH").unwrap_or_else(|| r"C:\VirtualDisplayDriver".into());
+    let dir = reg_string(VDD_KEY, "VDDPATH").unwrap_or_else(|| r"C:\VirtualDisplayDriver".into());
     Some(PathBuf::from(dir).join("vdd_settings.xml")).filter(|p| p.is_file())
+}
+
+/// The driver files in this agent's package (`vdd\` next to rdesk-agent.exe).
+fn package() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.join("vdd");
+    dir.join("MttVDD.inf").is_file().then_some(dir)
+}
+
+/// The settings folder when rdesk installs the driver. Not under
+/// %ProgramData%\rdesk, which only SYSTEM and Administrators may read: the
+/// driver runs as LOCAL SERVICE.
+fn own_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into())).join("rdesk-display")
+}
+
+/// rdesk installed the driver (so it removes it again).
+fn ours() -> bool {
+    own_dir().join("installed-by-rdesk").is_file()
+}
+
+/// Install the driver from the package, unless the machine has it already.
+/// Needs SYSTEM or Administrator. The driver is signed by the SignPath
+/// Foundation, which Windows asks about before installing; its certificate is
+/// trusted for the moment of the install only.
+pub fn install() -> Result<()> {
+    let _one = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
+    if device_present() {
+        return Ok(());
+    }
+    let pkg = package().context("this agent package has no Virtual Display Driver (vdd folder)")?;
+    let started = Instant::now();
+    tracing::info!("virtual display: installing the Virtual Display Driver");
+    let dir = own_dir();
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let xml = dir.join("vdd_settings.xml");
+    if !xml.is_file() {
+        std::fs::copy(pkg.join("vdd_settings.xml"), &xml).context("copying vdd_settings.xml")?;
+    }
+    if settings_file().is_none() {
+        set_reg_string(VDD_KEY, "VDDPATH", &dir.to_string_lossy()).context("recording the driver's settings folder")?;
+    }
+    let trust = Trust::add(&pkg.join("signer.cer"))?;
+    create_device()?;
+    let mut reboot = 0;
+    let (hwid, inf) = (wide(HWID), wide(&pkg.join("MttVDD.inf").to_string_lossy()));
+    // SAFETY: NUL-terminated strings; reboot is a valid out pointer.
+    let ok = unsafe { UpdateDriverForPlugAndPlayDevicesW(std::ptr::null_mut(), hwid.as_ptr(), inf.as_ptr(), INSTALLFLAG_FORCE | INSTALLFLAG_NONINTERACTIVE, &mut reboot) };
+    let err = std::io::Error::last_os_error();
+    drop(trust);
+    if ok == 0 {
+        remove_devices();
+        bail!("installing the Virtual Display Driver: {err}");
+    }
+    std::fs::write(dir.join("installed-by-rdesk"), b"").context("marking the driver as rdesk's")?;
+    tracing::info!("virtual display: driver installed in {:.1} s{}", started.elapsed().as_secs_f32(), if reboot != 0 { " (Windows asks for a restart)" } else { "" });
+    Ok(())
+}
+
+/// Bring the other displays back and remove the driver, if rdesk installed it.
+pub fn remove() -> Result<()> {
+    let _one = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
+    if !ours() {
+        return Ok(());
+    }
+    restore();
+    let removed = remove_devices();
+    if let Some(pkg) = package() {
+        let inf = wide(&pkg.join("MttVDD.inf").to_string_lossy());
+        let mut reboot = 0;
+        // SAFETY: NUL-terminated path; reboot is a valid out pointer.
+        if unsafe { DiUninstallDriverW(std::ptr::null_mut(), inf.as_ptr(), 0, &mut reboot) } == 0 {
+            tracing::warn!("virtual display: removing the driver package: {}", std::io::Error::last_os_error());
+        }
+    }
+    let dir = own_dir();
+    if reg_string(VDD_KEY, "VDDPATH").is_some_and(|p| PathBuf::from(p) == dir) {
+        let (key, value) = (wide(VDD_KEY), wide("VDDPATH"));
+        // SAFETY: NUL-terminated strings.
+        unsafe { RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr()) };
+    }
+    std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
+    tracing::info!("virtual display: removed the Virtual Display Driver ({removed} device{})", if removed == 1 { "" } else { "s" });
+    Ok(())
+}
+
+/// A device with the driver's hardware id is plugged in (installed by anyone).
+fn device_present() -> bool {
+    devices(DIGCF_PRESENT, |_, _| ()) > 0
+}
+
+/// Create the root-enumerated device the driver binds to.
+fn create_device() -> Result<()> {
+    // SAFETY: the set is destroyed below; d is sized; the hardware id is a
+    // double-NUL-terminated UTF-16 list and its byte length is passed.
+    unsafe {
+        let set = SetupDiCreateDeviceInfoList(&GUID_DEVCLASS_DISPLAY, std::ptr::null_mut());
+        if set == -1 {
+            bail!("SetupDiCreateDeviceInfoList: {}", std::io::Error::last_os_error());
+        }
+        let mut d: SP_DEVINFO_DATA = std::mem::zeroed();
+        d.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
+        let ids: Vec<u16> = HWID.encode_utf16().chain([0, 0]).collect();
+        let class = wide("Display");
+        let ok = SetupDiCreateDeviceInfoW(set, class.as_ptr(), &GUID_DEVCLASS_DISPLAY, std::ptr::null(), std::ptr::null_mut(), DICD_GENERATE_ID, &mut d) != 0
+            && SetupDiSetDeviceRegistryPropertyW(set, &mut d, SPDRP_HARDWAREID, ids.as_ptr().cast(), (ids.len() * 2) as u32) != 0
+            && SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set, &d) != 0;
+        let err = std::io::Error::last_os_error();
+        SetupDiDestroyDeviceInfoList(set);
+        if !ok {
+            bail!("creating the virtual display device: {err}");
+        }
+    }
+    Ok(())
+}
+
+/// Uninstall every device with the driver's hardware id; returns how many.
+fn remove_devices() -> usize {
+    devices(0, |set, d| {
+        let mut reboot = 0;
+        // SAFETY: set and d come from the enumeration and are still valid.
+        if unsafe { DiUninstallDevice(std::ptr::null_mut(), set, d, 0, &mut reboot) } == 0 {
+            tracing::warn!("virtual display: removing a device: {}", std::io::Error::last_os_error());
+        }
+    })
+}
+
+/// Call `f` for each display-class device with the driver's hardware id.
+fn devices(flags: SETUP_DI_GET_CLASS_DEVS_FLAGS, mut f: impl FnMut(HDEVINFO, &SP_DEVINFO_DATA)) -> usize {
+    let mut n = 0;
+    // SAFETY: the set is destroyed below; d and buf are sized as declared.
+    unsafe {
+        let set = SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, std::ptr::null(), std::ptr::null_mut(), flags);
+        if set == -1 {
+            return 0;
+        }
+        for i in 0.. {
+            let mut d: SP_DEVINFO_DATA = std::mem::zeroed();
+            d.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
+            if SetupDiEnumDeviceInfo(set, i, &mut d) == 0 {
+                break;
+            }
+            let mut buf = [0u16; 512];
+            let got = SetupDiGetDeviceRegistryPropertyW(set, &d, SPDRP_HARDWAREID, std::ptr::null_mut(), buf.as_mut_ptr().cast(), (buf.len() * 2) as u32, std::ptr::null_mut()) != 0;
+            if got && buf.split(|&c| c == 0).any(|id| String::from_utf16_lossy(id).eq_ignore_ascii_case(HWID)) {
+                n += 1;
+                f(set, &d);
+            }
+        }
+        SetupDiDestroyDeviceInfoList(set);
+    }
+    n
+}
+
+/// The driver's signer in the machine's Trusted Publishers while this lives
+/// (unless it was there already, then it stays).
+struct Trust {
+    store: HCERTSTORE,
+    added: *const CERT_CONTEXT,
+}
+
+impl Trust {
+    fn add(cer: &std::path::Path) -> Result<Self> {
+        let der = std::fs::read(cer).with_context(|| format!("reading {}", cer.display()))?;
+        let name = wide("TrustedPublisher");
+        // SAFETY: a system store opened by name; closed in drop.
+        let store = unsafe { CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE, name.as_ptr().cast()) };
+        if store.is_null() {
+            bail!("opening the Trusted Publishers store: {}", std::io::Error::last_os_error());
+        }
+        let mut ctx = std::ptr::null_mut();
+        // SAFETY: der is the certificate's bytes; ctx receives our copy.
+        if unsafe { CertAddEncodedCertificateToStore(store, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, der.as_ptr(), der.len() as u32, CERT_STORE_ADD_NEW, &mut ctx) } == 0 {
+            // SAFETY: plain call.
+            let e = unsafe { GetLastError() };
+            if e != CRYPT_E_EXISTS as u32 {
+                // SAFETY: opened above.
+                unsafe { CertCloseStore(store, 0) };
+                bail!("trusting the driver's publisher: {}", std::io::Error::from_raw_os_error(e as i32));
+            }
+            ctx = std::ptr::null_mut();
+        }
+        Ok(Trust { store, added: ctx })
+    }
+}
+
+impl Drop for Trust {
+    fn drop(&mut self) {
+        // SAFETY: added is the context CertAdd returned (deleting frees it); store is open.
+        unsafe {
+            if !self.added.is_null() && CertDeleteCertificateFromStore(self.added) == 0 {
+                tracing::warn!("virtual display: removing the driver's publisher from Trusted Publishers failed");
+            }
+            CertCloseStore(self.store, 0);
+        }
+    }
+}
+
+fn set_reg_string(key: &str, value: &str, data: &str) -> Result<()> {
+    let (key, value, data) = (wide(key), wide(value), wide(data));
+    // SAFETY: NUL-terminated strings; the size includes the NUL.
+    let r = unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) };
+    if r != 0 {
+        bail!("{}", std::io::Error::from_raw_os_error(r as i32));
+    }
+    Ok(())
 }
 
 fn reg_string(key: &str, value: &str) -> Option<String> {

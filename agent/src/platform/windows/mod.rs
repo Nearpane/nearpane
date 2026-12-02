@@ -27,6 +27,15 @@ mod vdd;
 pub fn set_virtual_display(on: bool) {
     vdd::set_enabled(on);
 }
+
+/// `rdesk-agent virtual-display install|remove`.
+pub fn virtual_display_driver(install: bool) -> Result<()> {
+    if install {
+        vdd::install()
+    } else {
+        vdd::remove()
+    }
+}
 pub(super) use super::windows_pure as pure;
 
 pub struct WindowsDesktop;

@@ -412,6 +412,28 @@ test('members get a signed pass for desktops that accept them; others and link-o
   agent.ws.close();
 });
 
+test('a viewer joining a freshly restarted agent waits for its access mode', async () => {
+  const cookie = await signup('restart@example.com');
+  const { token } = (await api('POST', '/api/enroll-tokens', {}, cookie)).body;
+  const first = await onlineAgent('restartdev001', 'account');
+  first.send({ type: 'enroll', token });
+  await first.next('enrolled');
+  first.ws.close();
+  await new Promise((r) => setTimeout(r, 100));
+
+  // The new process is registered, but hasn't sent its status yet.
+  const again = connect('/ws/agent?id=restartdev001');
+  await again.opened;
+  again.send({ type: 'register', secret: SECRET });
+  await again.next('registered');
+  const member = connect('/ws/client?id=restartdev001', { cookie });
+  await new Promise((r) => setTimeout(r, 300));
+  again.send({ type: 'status', info: { hostname: 'host-restartdev001', os: 'windows', access: 'account' } });
+  assert.ok((await member.next('config')).pass, 'the member still gets a pass');
+  member.ws.close();
+  again.ws.close();
+});
+
 test('the pass vector the Rust agent is tested against still verifies', async () => {
   // Same format as agent/src/auth.rs::verify_pass expects.
   const pass = app.get(PassService).issue({ deviceId: 'vectordevice01', sid: 'sid-1', email: 'v@example.com' }, 0);

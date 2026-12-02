@@ -62,6 +62,8 @@ function Stop-Agent {
 
 if ($Uninstall) {
     Stop-Agent
+    # The Virtual Display Driver, if the agent installed it ("virtual display" setting).
+    if (Test-Path $Exe) { & $Exe virtual-display remove }
     if (Get-Service $Service -ErrorAction SilentlyContinue) { sc.exe delete $Service | Out-Null }
     Remove-ItemProperty -Path $RunKey -Name $TrayValue -ErrorAction SilentlyContinue
     Remove-NetFirewallRule -DisplayName 'rdesk-agent' -ErrorAction SilentlyContinue

@@ -111,6 +111,13 @@ enum Cmd {
         #[arg(long)]
         user: Option<String>,
     },
+    /// Windows: install the Virtual Display Driver from this package, or remove
+    /// it if rdesk installed it (the "virtual display" setting does this itself).
+    #[command(hide = true)]
+    VirtualDisplay {
+        #[arg(value_parser = ["install", "remove"])]
+        action: String,
+    },
     /// Check that GStreamer and every element the stream needs load (no
     /// config or desktop needed). Exits non-zero if something is missing.
     Check,
@@ -337,6 +344,12 @@ fn main() -> Result<()> {
         }
         Cmd::Install(o) => install::install(o)?,
         Cmd::Uninstall { user } => install::uninstall(user)?,
+        Cmd::VirtualDisplay { action } => {
+            #[cfg(windows)]
+            platform::windows::virtual_display_driver(action == "install")?;
+            #[cfg(not(windows))]
+            anyhow::bail!("the virtual display driver is Windows only ({action})");
+        }
         Cmd::Check => {
             gst::init()?;
             println!("{}", gst::version_string());
@@ -1047,12 +1060,13 @@ impl Agent<'_> {
             }
             Ctl::CaptureFailed { sid } => self.capture_failed(&sid),
             Ctl::RestartAfterResize { sid } => {
-                if !self.sessions.contains_key(&sid) {
-                    return;
-                }
                 // The browser reconnects at once on "resize", and keeps
-                // retrying while the new process signs in.
-                self.bye(&sid, "resize");
+                // retrying while the new process signs in. Restart even if
+                // the session is gone (capture often breaks first, which ends
+                // it): until then, new sessions are held off.
+                if self.sessions.contains_key(&sid) {
+                    self.bye(&sid, "resize");
+                }
                 tracing::info!("[{sid}] screen resized; restarting the agent so capture follows");
                 tokio::spawn(async {
                     // Let the goodbye go out first.

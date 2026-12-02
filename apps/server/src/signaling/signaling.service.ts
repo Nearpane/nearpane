@@ -322,8 +322,16 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
     // Logged-in members of the desktop's workspace, and holders of a share
     // link, get a pass if the desktop accepts them (access "account");
     // otherwise only the link's key works.
+    // An agent that has just connected (it restarts after each resize on
+    // Windows) reports its access mode a moment later: until then, go by what
+    // it reported last time rather than turn the viewer away.
+    let access = agent.info.access;
+    if (access === undefined) {
+      const dev = await this.db.device.findUnique({ where: { id }, select: { info: true } });
+      access = cleanInfo(dev?.info).access;
+    }
     let pass: { pass: string; sessionKey: string } | undefined;
-    if (agent.info.access === 'account') {
+    if (access === 'account') {
       if (share) pass = this.passes.issue({ deviceId: id, sid, email: `share link "${share.label}"` });
       else if (user && (await this.devices.canAccess(user.id, id))) pass = this.passes.issue({ deviceId: id, sid, email: user.email });
     }

@@ -19,7 +19,7 @@ const FLAGS = [
   { key: 'allowResize', label: 'Let the browser resize the remote screen' },
   {
     key: 'virtualDisplay',
-    label: 'Windows: resize with a virtual display (exact sizes; needs the Virtual Display Driver, and turns off this computer’s own screens)',
+    label: 'Windows: resize with a virtual display (exact sizes; installs a virtual display driver and turns off this computer’s own screens while on)',
   },
   { key: 'clipboard', label: 'Clipboard sync' },
   { key: 'fileTransfer', label: 'File transfer' },
