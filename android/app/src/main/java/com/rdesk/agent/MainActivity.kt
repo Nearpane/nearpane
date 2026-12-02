@@ -184,7 +184,7 @@ class MainActivity : Activity() {
             if (cfg?.enrollToken != null) append("Joins an account when sharing starts\n")
             append("Remote control: ${if (controlOn) "on" else "off (viewers can only watch)"}\n")
             append("Sharing: ${if (ShareState.sharing) ShareState.server else "off"}")
-            if (ShareState.viewing) append(" · someone is viewing")
+            ShareState.viewer?.let { append("\nBeing viewed by ${ShareService.viewerLabel(it)}") }
         }
         control.text = if (controlOn) "Remote control is on (settings)" else "Turn on remote control"
         share.text = if (ShareState.sharing) "Stop sharing" else "Start sharing"

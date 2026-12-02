@@ -21,6 +21,9 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.VideoTrack
 import java.nio.ByteBuffer
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /** Stream settings from the dashboard. */
 data class StreamOpts(val fps: Int = 30, val bitrateKbps: Int = 4000)
@@ -37,6 +40,7 @@ class WebRtcPeer(
     iceServers: JsonArray,
     private val key: ByteArray,
     private val opts: StreamOpts,
+    ticker: ScheduledExecutorService,
     private val send: (JsonObject) -> Unit,
     private val onInput: (JsonObject) -> Unit,
     private val onEnd: (String) -> Unit,
@@ -46,10 +50,26 @@ class WebRtcPeer(
     private val channels = ArrayList<DataChannel>()
     private val pendingIce = ArrayList<Pair<Int, String>>()
     private var mids = listOf<String>()
-    private var remoteSet = false
+    @Volatile private var remoteSet = false
+    private var input: DataChannel? = null
+    private var mouse: DataChannel? = null
+
+    /** The codec the browser's answer picked, e.g. "H264". */
+    @Volatile private var codec: String? = null
+    @Volatile private var view = ViewPref()
+    private val loss = LossMeter()
+
+    /** RTT probes: when the last ping left, and the smallest RTT since the last report. */
+    private val epoch = System.nanoTime()
+    @Volatile private var minRttMs: Double? = null
+    private val ticking: ScheduledFuture<*>
 
     @Volatile
     private var closed = false
+
+    @Volatile
+    override var connected = false
+        private set
 
     init {
         val config = PeerConnection.RTCConfiguration(parseIce(iceServers)).apply {
@@ -63,9 +83,10 @@ class WebRtcPeer(
             track,
             RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, listOf("rdesk")),
         )
-        channel("input", DataChannel.Init())
-        channel("mouse", DataChannel.Init().apply { ordered = false; maxRetransmits = 0 })
+        input = channel("input", DataChannel.Init())
+        mouse = channel("mouse", DataChannel.Init().apply { ordered = false; maxRetransmits = 0 })
         channel("file", DataChannel.Init())
+        ticking = ticker.scheduleWithFixedDelay({ runCatching { tick() } }, 1, 1, TimeUnit.SECONDS)
         pc.createOffer(object : Sdp0() {
             override fun onCreateSuccess(desc: SessionDescription) {
                 val sdp = Sdp.preferCodec(desc.description, "H264")
@@ -86,7 +107,7 @@ class WebRtcPeer(
         }, MediaConstraints())
     }
 
-    private fun channel(label: String, init: DataChannel.Init) {
+    private fun channel(label: String, init: DataChannel.Init): DataChannel {
         val dc = pc.createDataChannel(label, init) ?: error("create data channel $label")
         channels.add(dc)
         dc.registerObserver(object : DataChannel.Observer {
@@ -94,7 +115,7 @@ class WebRtcPeer(
             override fun onStateChange() {
                 // What this agent understands beyond keys and clicks (as the Rust agent).
                 if (label == "input" && dc.state() == DataChannel.State.OPEN) {
-                    reply(dc, buildJsonObject { put("t", "caps"); put("text", true) })
+                    reply(dc, caps())
                 }
             }
 
@@ -111,11 +132,84 @@ class WebRtcPeer(
                     return
                 }
                 when ((v["t"] as? JsonPrimitive)?.contentOrNull) {
-                    "pong", "resize" -> {} // the phone's screen size is what it is
+                    "pong" -> pong(v)
+                    "view" -> {
+                        view = ViewPref.parse(v)
+                        Log.i(TAG, "[$sid] viewer prefers ${view.picture} picture, ${view.fps?.let { "$it fps" } ?: "automatic frame rate"}")
+                        applyOpts()
+                    }
+                    // The browser is closing the connection and says why (a reconnect,
+                    // a route change): end here, so it isn't taken for a broken link.
+                    "bye" -> {
+                        val reason = (v["reason"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(120)
+                        Log.i(TAG, "[$sid] browser is closing the connection: $reason")
+                        onEnd("browser: $reason")
+                    }
+                    "resize", "audio" -> {} // the phone's screen size is what it is; no sound yet
                     else -> onInput(v)
                 }
             }
         })
+        return dc
+    }
+
+    /** What this agent understands beyond keys and clicks (as the Rust agent). */
+    private fun caps() = buildJsonObject {
+        put("t", "caps")
+        put("text", true)
+        put("audio", false)
+        put("view", true)
+        val c = codec
+        // libwebrtc encodes H.264 only with the phone's hardware encoder (MediaCodec).
+        put("encoder", if (c.equals("H264", true)) "MediaCodec H.264" else "libwebrtc ${c ?: ""}".trim())
+        if (c != null) put("codec", c.lowercase())
+    }
+
+    private fun nowMs() = (System.nanoTime() - epoch) / 1e6
+
+    private fun pong(v: JsonObject) {
+        val ts = (v["ts"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() ?: return
+        val rtt = nowMs() - ts
+        if (rtt < 0 || rtt > 60_000) return
+        minRttMs = minOf(minRttMs ?: rtt, rtt)
+    }
+
+    private fun open(dc: DataChannel?) = dc != null && !closed && dc.state() == DataChannel.State.OPEN
+
+    /** Once a second: an RTT probe on the "mouse" channel, and the link's numbers for the viewer's overlay. */
+    private fun tick() {
+        if (closed) return
+        mouse?.takeIf(::open)?.let { reply(it, buildJsonObject { put("t", "ping"); put("ts", nowMs()) }) }
+        pc.getStats { report ->
+            var sent = -1L
+            var lost = 0L
+            var bytes = 0L
+            var available: Double? = null
+            var pairRtt: Double? = null
+            for (s in report.statsMap.values) {
+                val m = s.members
+                fun num(k: String) = (m[k] as? Number)?.toDouble()
+                when (s.type) {
+                    "outbound-rtp" -> if (m["kind"] == "video") {
+                        sent = num("packetsSent")?.toLong() ?: sent
+                        bytes = num("bytesSent")?.toLong() ?: bytes
+                    }
+                    "remote-inbound-rtp" -> if (m["kind"] == "video") lost = num("packetsLost")?.toLong() ?: lost
+                    "candidate-pair" -> if (m["nominated"] == true && m["state"] == "succeeded") {
+                        available = num("availableOutgoingBitrate")
+                        pairRtt = num("currentRoundTripTime")?.times(1000)
+                    }
+                }
+            }
+            if (sent < 0) return@getStats
+            val l = loss.update(sent, lost)
+            val rtt = minRttMs ?: pairRtt
+            minRttMs = null
+            // The congestion controller's estimate, capped by what we allow.
+            val cap = view.apply(opts).bitrateKbps
+            val kbps = available?.let { minOf((it / 1000).toInt(), cap) } ?: cap
+            input?.takeIf(::open)?.let { reply(it, rateMessage(kbps, l, rtt)) }
+        }
     }
 
     private fun reply(dc: DataChannel, v: JsonObject) {
@@ -125,6 +219,7 @@ class WebRtcPeer(
     override fun setAnswer(sdp: String) {
         pc.setRemoteDescription(object : Sdp0() {
             override fun onSetSuccess() {
+                codec = answerCodec(sdp)
                 synchronized(pendingIce) {
                     remoteSet = true
                     pendingIce.forEach { (m, c) -> addIceNow(m, c) }
@@ -140,14 +235,17 @@ class WebRtcPeer(
         }, SessionDescription(SessionDescription.Type.ANSWER, sdp))
     }
 
-    /** Hold resolution (input coordinates are in video pixels); cap bitrate and frame rate. */
+    /** Hold resolution (input coordinates are in video pixels); cap bitrate and frame rate as the viewer prefers. */
+    @Synchronized
     private fun applyOpts() {
+        if (closed || !remoteSet) return
+        val o = view.apply(opts)
         val sender = transceiver.sender
         val p = sender.parameters
         p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
         for (e in p.encodings) {
-            e.maxBitrateBps = opts.bitrateKbps * 1000
-            e.maxFramerate = opts.fps
+            e.maxBitrateBps = o.bitrateKbps * 1000
+            e.maxFramerate = o.fps
         }
         if (!sender.setParameters(p)) Log.w(TAG, "[$sid] could not set encoder parameters")
     }
@@ -170,6 +268,7 @@ class WebRtcPeer(
     override fun close() {
         if (closed) return
         closed = true
+        ticking.cancel(false)
         channels.forEach { it.unregisterObserver(); it.close(); it.dispose() }
         channels.clear()
         pc.dispose()
@@ -182,6 +281,7 @@ class WebRtcPeer(
 
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
             Log.i(TAG, "[$sid] connection $newState")
+            connected = newState == PeerConnection.PeerConnectionState.CONNECTED
             if (!closed && (newState == PeerConnection.PeerConnectionState.FAILED || newState == PeerConnection.PeerConnectionState.CLOSED)) {
                 onEnd("connection lost")
             }
