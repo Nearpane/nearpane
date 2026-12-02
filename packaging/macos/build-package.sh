@@ -40,8 +40,10 @@ echo "==> Building agent (release)"
 export PKG_CONFIG_PATH="$FW/lib/pkgconfig"
 export PATH="$FW/bin:$PATH"
 # The framework's libraries are @rpath/libX.dylib, found in its lib/; the
-# package keeps them in lib/ next to the agent.
-export RUSTFLAGS="${RUSTFLAGS:-} -C link-args=-Wl,-rpath,@executable_path/lib -C link-args=-Wl,-rpath,$FW/lib"
+# package keeps them in lib/ next to the agent. /usr/lib/swift: the Swift
+# runtime ScreenCaptureKit's bridge needs (its build script's rpath doesn't
+# reach the binary).
+export RUSTFLAGS="${RUSTFLAGS:-} -C link-args=-Wl,-rpath,/usr/lib/swift -C link-args=-Wl,-rpath,@executable_path/lib -C link-args=-Wl,-rpath,$FW/lib"
 (cd "$ROOT/agent" && cargo build --release --quiet)
 
 STAGE="$(mktemp -d)/$NAME"
