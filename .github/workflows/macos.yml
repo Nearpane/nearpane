@@ -27,6 +27,14 @@ jobs:
           echo "RDESK_BUILD=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
           echo "RDESK_COMMIT=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
 
+      # ScreenCaptureKit's bindings (their Swift bridges) need a recent SDK:
+      # use the newest Xcode on the runner.
+      - name: Newest Xcode
+        run: |
+          x=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$x"
+          xcodebuild -version
+
       - name: Install GStreamer.framework
         run: |
           base="https://gstreamer.freedesktop.org/data/pkg/osx/$GST_VERSION"
