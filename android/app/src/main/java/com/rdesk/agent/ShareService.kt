@@ -11,7 +11,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
-import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.Environment
 import android.os.IBinder
@@ -34,7 +33,6 @@ import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
 import org.webrtc.PeerConnectionFactory
-import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
@@ -59,10 +57,11 @@ class ShareService : Service() {
     private var egl: EglBase? = null
     private var factory: PeerConnectionFactory? = null
     private var adm: AudioDeviceModule? = null
-    private var capturer: ScreenCapturerAndroid? = null
+    private var capturer: ScreenCapture? = null
     private var helper: SurfaceTextureHelper? = null
     private var source: VideoSource? = null
     private var track: VideoTrack? = null
+    private var repeater: FrameRepeater? = null
 
     @Volatile private var map = ScreenMap(0, 0, 0, 0)
     @Volatile private var opts = StreamOpts()
@@ -123,15 +122,14 @@ class ShareService : Service() {
             .createPeerConnectionFactory()
             .also { this.factory = it }
 
-        val capturer = ScreenCapturerAndroid(projection, object : MediaProjection.Callback() {
-            override fun onStop() {
-                Log.i(TAG, "screen capture stopped by the system or the user")
-                startService(Intent(this@ShareService, ShareService::class.java).setAction(ACTION_STOP))
-            }
-        }).also { this.capturer = it }
+        val capturer = ScreenCapture(projection) {
+            Log.i(TAG, "screen capture stopped by the system or the user")
+            startService(Intent(this@ShareService, ShareService::class.java).setAction(ACTION_STOP))
+        }.also { this.capturer = it }
         val source = factory.createVideoSource(true).also { this.source = it }
         val helper = SurfaceTextureHelper.create("rdesk-capture", egl.eglBaseContext).also { this.helper = it }
-        capturer.initialize(helper, this, source.capturerObserver)
+        val repeater = FrameRepeater(source.capturerObserver) { opts.fps }.also { this.repeater = it }
+        capturer.initialize(helper, this, repeater)
         updateMap()
         capturer.startCapture(map.videoW, map.videoH, opts.fps)
         this.track = factory.createVideoTrack("screen", source)
@@ -197,6 +195,8 @@ class ShareService : Service() {
         }
         capturer?.dispose()
         capturer = null
+        repeater?.dispose()
+        repeater = null
         track?.dispose()
         track = null
         source?.dispose()
@@ -238,6 +238,7 @@ class ShareService : Service() {
                     InputService.instance?.run(cmds)
                 },
                 onEnd = { reason -> sig.post { core?.endSession(sid, reason) } },
+                onKeyframeWanted = { repeater?.kick() },
             )
         }
 
@@ -307,6 +308,7 @@ class ShareService : Service() {
         }
 
         override fun viewing(active: Boolean, who: String) {
+            repeater?.viewing = active
             ShareState.viewing = active
             ShareState.viewer = if (active) who else null
             ShareState.changed()

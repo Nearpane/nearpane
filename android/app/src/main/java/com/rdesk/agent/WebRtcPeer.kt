@@ -44,6 +44,8 @@ class WebRtcPeer(
     private val send: (JsonObject) -> Unit,
     private val onInput: (JsonObject) -> Unit,
     private val onEnd: (String) -> Unit,
+    /** The browser asked for a keyframe (PLI): the encoder needs a frame to make one. */
+    private val onKeyframeWanted: () -> Unit = {},
 ) : Peer {
     private val pc: PeerConnection
     private val transceiver: RtpTransceiver
@@ -58,6 +60,7 @@ class WebRtcPeer(
     @Volatile private var codec: String? = null
     @Volatile private var view = ViewPref()
     private val loss = LossMeter()
+    private var plis = 0L
 
     /** RTT probes: when the last ping left, and the smallest RTT since the last report. */
     private val epoch = System.nanoTime()
@@ -193,6 +196,11 @@ class WebRtcPeer(
                     "outbound-rtp" -> if (m["kind"] == "video") {
                         sent = num("packetsSent")?.toLong() ?: sent
                         bytes = num("bytesSent")?.toLong() ?: bytes
+                        val p = num("pliCount")?.toLong() ?: 0
+                        if (p > plis) {
+                            plis = p
+                            onKeyframeWanted()
+                        }
                     }
                     "remote-inbound-rtp" -> if (m["kind"] == "video") lost = num("packetsLost")?.toLong() ?: lost
                     "candidate-pair" -> if (m["nominated"] == true && m["state"] == "succeeded") {

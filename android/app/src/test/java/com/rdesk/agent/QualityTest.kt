@@ -37,6 +37,17 @@ class QualityTest {
     }
 
     @Test
+    fun framesKeepFlowingWhileViewed() {
+        val p = RepeatPolicy { 30 }
+        // Just after a change: every 33 ms.
+        assertEquals(false, p.due(nowMs = 1020, lastNewMs = 1000, lastSentMs = 1000))
+        assertEquals(true, p.due(nowMs = 1034, lastNewMs = 1000, lastSentMs = 1000))
+        // Still for over a second: once a second.
+        assertEquals(false, p.due(nowMs = 2500, lastNewMs = 1000, lastSentMs = 2000))
+        assertEquals(true, p.due(nowMs = 3000, lastNewMs = 1000, lastSentMs = 2000))
+    }
+
+    @Test
     fun rateAndCodec() {
         assertEquals("""{"t":"rate","kbps":2500,"loss":12.3,"rttMs":41,"queueMs":null,"fast":false}""", rateMessage(2500, 0.1234, 40.6).toString())
         assertEquals("""{"t":"rate","kbps":300,"loss":0.0,"rttMs":null,"queueMs":null,"fast":false}""", rateMessage(300, 0.0, null).toString())
