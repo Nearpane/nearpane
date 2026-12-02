@@ -35,10 +35,17 @@ use super::pure::{vdd_add_mode, vdd_has_mode};
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// Bumped whenever this module changes the display layout.
 static CHANGES: AtomicU64 = AtomicU64::new(0);
+/// How long to leave the driver alone after it failed (kept in a file, since
+/// the agent restarts after every resize).
+const BROKEN_PAUSE: Duration = Duration::from_secs(10 * 60);
 /// Sizes rdesk keeps listed in the driver's settings.
 const KEEP: usize = 12;
-/// How long a driver reload may take before giving up.
-const RELOAD_WAIT: Duration = Duration::from_secs(25);
+/// How long a driver reload (or a restart of its device) may take before
+/// giving up.
+const RELOAD_WAIT: Duration = Duration::from_secs(20);
+/// A reload that shows no monitor by then has crashed the driver (seen as
+/// CM_PROB_FAILED_POST_START): restart its device.
+const RELOAD_STUCK: Duration = Duration::from_secs(8);
 /// The adapter name EnumDisplayDevices reports for the driver's monitors.
 const ADAPTER: &str = "Virtual Display Driver";
 const PIPE: &str = r"\\.\pipe\MTTVirtualDisplayPipe";
@@ -73,7 +80,22 @@ pub fn set_enabled(on: bool) {
 
 /// The setting is on, and the driver is installed or can be.
 pub fn active() -> bool {
-    ENABLED.load(Relaxed) && (adapter().is_some() || (package().is_some() && !device_present()))
+    ENABLED.load(Relaxed) && !broken() && (adapter().is_some() || device_present() || package().is_some())
+}
+
+/// The driver failed a little while ago: leave it alone for now.
+fn broken() -> bool {
+    let until = std::fs::read_to_string(paused_file()).ok().and_then(|s| s.trim().parse::<u64>().ok());
+    until.is_some_and(|t| unix_now() < t)
+}
+
+/// Until when resizes use the real display (seconds since 1970).
+fn paused_file() -> PathBuf {
+    super::service::data_dir().join("virtual-display-paused-until")
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Layout changes made so far (a resize to the same size can still switch screens).
@@ -82,20 +104,51 @@ pub fn changes() -> u64 {
 }
 
 /// Make the virtual monitor the only one, at `w`x`h`. Returns the size set.
+///
+/// If that fails even after restarting the driver's device and (when rdesk
+/// installed it) reinstalling the driver, the other displays come back and the virtual display rests for
+/// `BROKEN_PAUSE`: the caller then uses the real display's modes, so the
+/// desktop stays reachable.
 pub fn resize(w: u32, h: u32, hz: u32) -> Result<(u32, u32)> {
+    let mut r = try_resize(w, h, hz);
+    if let Err(e) = &r {
+        if ours() {
+            // Some states only a fresh install clears (seen after the device
+            // was disabled and enabled: running, but no monitor at all).
+            tracing::warn!("virtual display: {e:#}; reinstalling the driver");
+            r = reinstall().and_then(|()| try_resize(w, h, hz));
+        }
+    }
+    if let Err(e) = &r {
+        tracing::warn!("virtual display: {e:#}; using this computer's own display for {} minutes", BROKEN_PAUSE.as_secs() / 60);
+        if let Err(e) = std::fs::write(paused_file(), (unix_now() + BROKEN_PAUSE.as_secs()).to_string()) {
+            tracing::warn!("virtual display: {e}");
+        }
+        restore();
+    }
+    r
+}
+
+fn try_resize(w: u32, h: u32, hz: u32) -> Result<(u32, u32)> {
     if adapter().is_none() {
-        // Turned on a moment ago: the install may still be running (or failed).
-        install()?;
+        if device_present() {
+            // Installed but no monitor: the driver crashed (a reload can do that).
+            tracing::warn!("virtual display: the driver isn't running; restarting its device");
+            restart_device();
+        } else {
+            // Turned on a moment ago: the install may still be running (or failed).
+            install()?;
+        }
         let started = Instant::now();
         while adapter().is_none() {
             if started.elapsed() > RELOAD_WAIT {
-                bail!("the Virtual Display Driver was installed, but no virtual monitor appeared");
+                bail!("the Virtual Display Driver is installed, but no virtual monitor appeared");
             }
             std::thread::sleep(Duration::from_millis(500));
         }
     }
     let file = settings_file().context("Virtual Display Driver settings not found")?;
-    let (mut name, flags) = adapter().context("no Virtual Display Driver monitor")?;
+    let (mut name, flags) = attached(adapter().context("no Virtual Display Driver monitor")?)?;
     let alone = displays().iter().all(|d| d.0 == name || d.2 & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0);
     if flags & DISPLAY_DEVICE_PRIMARY_DEVICE != 0 && alone && current(&name) == Some((w, h)) {
         return Ok((w, h));
@@ -110,10 +163,18 @@ pub fn resize(w: u32, h: u32, hz: u32) -> Result<(u32, u32)> {
         CHANGES.fetch_add(1, Relaxed);
         let started = Instant::now();
         reload()?;
+        let mut restarted = false;
         name = loop {
             std::thread::sleep(Duration::from_millis(500));
-            if let Some((n, _)) = adapter().filter(|(n, _)| modes(n).iter().any(|m| (m.0, m.1) == (w, h))) {
+            // A monitor off the desktop lists only some of its modes: attach it first.
+            if let Some((n, _)) = adapter().and_then(|a| attached(a).ok()).filter(|(n, _)| modes(n).iter().any(|m| (m.0, m.1) == (w, h))) {
                 break n;
+            }
+            if !restarted && started.elapsed() > RELOAD_STUCK {
+                // Restarting the device also makes it read the settings again.
+                tracing::warn!("virtual display: no monitor after reloading; restarting the driver's device");
+                restart_device();
+                restarted = true;
             }
             if started.elapsed() > RELOAD_WAIT {
                 bail!("the Virtual Display Driver didn't offer {w}x{h} after reloading");
@@ -132,6 +193,43 @@ pub fn resize(w: u32, h: u32, hz: u32) -> Result<(u32, u32)> {
     only(&name, w, h, rate)?;
     tracing::info!("virtual display: {name} at {w}x{h} {rate} Hz, the only screen");
     Ok((w, h))
+}
+
+/// The virtual monitor, made part of the desktop if it isn't (Windows leaves
+/// it off after its device is re-enabled, and then it lists only some of its
+/// modes and refuses others): attached at the largest mode it lists, to the
+/// right of the primary display.
+fn attached((name, flags): (String, u32)) -> Result<(String, u32)> {
+    if flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0 {
+        return Ok((name, flags));
+    }
+    let (mw, mh, hz) = modes(&name).into_iter().max_by_key(|m| (m.0 * m.1, m.2 == 60)).context("the virtual monitor lists no modes")?;
+    let right = displays()
+        .iter()
+        .find(|d| d.2 & DISPLAY_DEVICE_PRIMARY_DEVICE != 0)
+        .and_then(|d| current(&d.0))
+        .map_or(0, |(pw, _)| pw as i32);
+    tracing::info!("virtual display: {name} isn't part of the desktop; attaching it at {mw}x{mh}");
+    CHANGES.fetch_add(1, Relaxed);
+    let mut dm = devmode();
+    dm.dmPelsWidth = mw;
+    dm.dmPelsHeight = mh;
+    dm.dmDisplayFrequency = hz;
+    // SAFETY: writing the display variant of the union.
+    unsafe { dm.Anonymous1.Anonymous2.dmPosition = windows_sys::Win32::Foundation::POINTL { x: right, y: 0 } };
+    dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+    change(Some(&name), Some(&dm), CDS_UPDATEREGISTRY | CDS_NORESET).with_context(|| format!("attaching {name}"))?;
+    change(None, None, 0).context("applying the display layout")?;
+    let started = Instant::now();
+    loop {
+        if let Some(a) = adapter().filter(|(_, f)| f & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0) {
+            return Ok(a);
+        }
+        if started.elapsed() > Duration::from_secs(5) {
+            bail!("{name} didn't join the desktop");
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// Extend the desktop over every display again (the setting was turned off).
@@ -208,6 +306,15 @@ pub fn install() -> Result<()> {
     Ok(())
 }
 
+/// Remove the driver's device and install it again (rdesk's own install only).
+fn reinstall() -> Result<()> {
+    {
+        let _one = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
+        remove_devices();
+    }
+    install()
+}
+
 /// Bring the other displays back and remove the driver, if rdesk installed it.
 pub fn remove() -> Result<()> {
     let _one = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
@@ -238,6 +345,26 @@ pub fn remove() -> Result<()> {
 /// A device with the driver's hardware id is plugged in (installed by anyone).
 fn device_present() -> bool {
     devices(DIGCF_PRESENT, |_, _| ()) > 0
+}
+
+/// Restart the driver's device, as disabling and enabling it in Device
+/// Manager does (`pnputil /restart-device`): brings a crashed driver back.
+fn restart_device() {
+    devices(DIGCF_PRESENT, |set, d| {
+        // SAFETY: set and d come from the enumeration; p is a sized, initialised struct.
+        unsafe {
+            let mut p: SP_PROPCHANGE_PARAMS = std::mem::zeroed();
+            p.ClassInstallHeader.cbSize = std::mem::size_of::<SP_CLASSINSTALL_HEADER>() as u32;
+            p.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE;
+            p.StateChange = DICS_PROPCHANGE;
+            p.Scope = DICS_FLAG_CONFIGSPECIFIC;
+            let ok = SetupDiSetClassInstallParamsW(set, d, &p.ClassInstallHeader, std::mem::size_of::<SP_PROPCHANGE_PARAMS>() as u32) != 0
+                && SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set, d) != 0;
+            if !ok {
+                tracing::warn!("virtual display: restarting the device: {}", std::io::Error::last_os_error());
+            }
+        }
+    });
 }
 
 /// Create the root-enumerated device the driver binds to.

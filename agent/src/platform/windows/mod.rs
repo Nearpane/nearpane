@@ -157,8 +157,12 @@ impl Desktop for WindowsDesktop {
     fn resize(&self, w: u32, h: u32) -> Result<(u32, u32)> {
         // With the Virtual Display Driver and the setting on: exactly this
         // size; otherwise the closest mode the display offers.
+        // If the virtual display fails, it stands aside for a while (vdd.rs)
+        // and the real display does what it can, so the desktop stays usable.
         if vdd::active() {
-            return vdd::resize(w, h, 60);
+            if let Ok(size) = vdd::resize(w, h, 60) {
+                return Ok(size);
+            }
         }
         display::resize(w, h)
     }

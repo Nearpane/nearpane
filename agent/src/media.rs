@@ -125,6 +125,7 @@ impl Peer {
     }
 
     pub fn start(sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Self> {
+        CAPTURED.store(true, std::sync::atomic::Ordering::Relaxed);
         let EncoderDesc { launch: enc, format: fmt, unit: bitrate_unit, name: encoder_name, hardware } = encoder_desc(opts)?;
         // Long GOP (10 s at the fastest rate); browsers request keyframes via PLI when needed.
         let gop = opts.fast_fps.max(opts.fps) * 10;
@@ -387,6 +388,37 @@ impl Drop for Peer {
 /// A resize is under way that ends with the agent restarting (see
 /// `Desktop::restarts_after_resize`): new sessions wait for the new process.
 pub static RESIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This process has captured the screen. Until it has, a display mode change
+/// needs no restart even where `Desktop::restarts_after_resize` (capture in a
+/// process breaks only across a change it lived through).
+pub static CAPTURED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Size the screen for a browser about to stream (its window size came with
+/// its "auth"), before the stream starts. Returns whether the agent must
+/// restart to capture the new size (then `RESIZING` stays set).
+pub fn fit_before_stream(desktop: &dyn Desktop, w: u32, h: u32) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (w, h) = display::normalize(w, h);
+    let before = desktop.screen_size().ok();
+    // Close enough: the browser asks again only past 32 px.
+    if before.is_some_and(|(bw, bh)| bw.abs_diff(w) <= 32 && bh.abs_diff(h) <= 32) {
+        return false;
+    }
+    let layout = desktop.layout_changes();
+    let restarts = desktop.restarts_after_resize() && CAPTURED.load(Relaxed);
+    RESIZING.store(restarts, Relaxed);
+    let result = desktop.resize(w, h);
+    let changed = result.as_ref().is_ok_and(|s| Some(*s) != before) || desktop.layout_changes() != layout;
+    match &result {
+        Ok((rw, rh)) => tracing::info!("screen sized to {rw}x{rh} for the browser before streaming"),
+        Err(e) => tracing::warn!("resize failed: {e:#}"),
+    }
+    if !(restarts && changed) {
+        RESIZING.store(false, Relaxed);
+    }
+    restarts && changed
+}
 
 /// Lowest bitrate the controller will go to.
 const MIN_KBPS: u32 = 300;
@@ -899,7 +931,7 @@ fn wire_data_channel(
                     // Where a fresh process has to capture the new size, hold
                     // off new sessions meanwhile (a virtual display reload can
                     // take seconds and breaks capture on the way).
-                    let restarts = desktop.restarts_after_resize();
+                    let restarts = desktop.restarts_after_resize() && CAPTURED.load(std::sync::atomic::Ordering::Relaxed);
                     RESIZING.store(restarts, std::sync::atomic::Ordering::Relaxed);
                     let result = desktop.resize(w, h);
                     let same = matches!(result, Ok(size) if Some(size) == before) && desktop.layout_changes() == layout;

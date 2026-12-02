@@ -486,7 +486,10 @@ class Session {
           this.fatal = "Key mismatch: this link's key doesn't match the agent. It's probably an old link (run `rdesk-agent link` for the current one).";
           return this.done('agent auth failed');
         }
-        this.send({ type: 'auth', mac: await mac(this.key!, 'client', this.sid, msg.nonce) });
+        // The window's size comes along, so the agent can size the screen
+        // before the stream starts (no picture at the old size, no reconnect).
+        const fit = this.wantedSize();
+        this.send({ type: 'auth', mac: await mac(this.key!, 'client', this.sid, msg.nonce), ...(fit ? { fit } : {}) });
         this.ctl.view.onStatus({ text: 'Starting stream…' });
         break;
       }
@@ -657,23 +660,28 @@ class Session {
     if (dc && dc.readyState === 'open') dc.send(JSON.stringify(msg));
   }
 
+  /** The remote screen size that fits this window, or null if fitting is off here. */
+  private wantedSize(): { w: number; h: number } | null {
+    try {
+      if (localStorage.getItem('rdesk.autofit') === '0') return null;
+    } catch {
+      // storage blocked: default on
+    }
+    // Round down: a remote screen larger than the window would be scaled down a bit.
+    const { scale } = this.ctl.prefs;
+    return { w: Math.floor((window.innerWidth * scale) / 8) * 8, h: Math.floor((window.innerHeight * scale) / 8) * 8 };
+  }
+
   /** Ask the agent to match the remote screen to this window (once per session). */
   maybeFit(force: boolean) {
     const dc = this.channels.input;
     if (!dc || dc.readyState !== 'open') return;
     const { video } = this.ctl.view;
-    // Round down: a remote screen larger than the window would be scaled down a bit.
-    const { scale } = this.ctl.prefs;
-    const w = Math.floor((window.innerWidth * scale) / 8) * 8;
-    const h = Math.floor((window.innerHeight * scale) / 8) * 8;
+    const want = this.wantedSize();
+    if (!want) return;
+    const { w, h } = want;
     const off = Math.abs(video.videoWidth - w) > 32 || Math.abs(video.videoHeight - h) > 32;
-    let autofit = true;
-    try {
-      autofit = localStorage.getItem('rdesk.autofit') !== '0';
-    } catch {
-      // storage blocked: default on
-    }
-    if ((force || (off && !this.ctl.resizedThisSession)) && autofit) {
+    if (force || (off && !this.ctl.resizedThisSession)) {
       this.ctl.resizedThisSession = true;
       dc.send(JSON.stringify({ t: 'resize', w, h }));
     }

@@ -281,6 +281,11 @@ pub enum Ctl {
     /// The screen was resized where only a new agent process captures the
     /// new size (`Desktop::restarts_after_resize`): end the session, restart.
     RestartAfterResize { sid: String },
+    /// The screen was sized for an authenticated browser before streaming
+    /// (`media::fit_before_stream`): start its stream, or restart first.
+    Fitted { sid: String, restart: bool },
+    /// A while after the last session ended: see `Agent::recycle_when_idle`.
+    Recycle,
 }
 
 fn main() -> Result<()> {
@@ -626,8 +631,13 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str)
                 // A session carrying on without the server ended (the browser
                 // left, the link broke): clean up now, not at the next connect.
                 Some(c) = ctl_rx.recv() => {
-                    let restart = matches!(c, Ctl::RestartAfterResize { .. });
-                    let (Ctl::EndSession { sid, .. } | Ctl::CaptureFailed { sid } | Ctl::RestartAfterResize { sid }) = c;
+                    // An idle recycle only with no session carrying on peer to peer.
+                    let restart = matches!(c, Ctl::RestartAfterResize { .. } | Ctl::Fitted { restart: true, .. })
+                        || (matches!(c, Ctl::Recycle) && sessions.is_empty());
+                    let sid = match c {
+                        Ctl::EndSession { sid, .. } | Ctl::CaptureFailed { sid } | Ctl::RestartAfterResize { sid } | Ctl::Fitted { sid, .. } => sid,
+                        Ctl::Recycle => String::new(),
+                    };
                     if restart {
                         tracing::info!("[{sid}] screen resized; restarting the agent so capture follows");
                         std::process::exit(update::EXIT_RESTART);
@@ -834,6 +844,8 @@ impl Lockout {
 enum State {
     Joined,
     Challenged { nonce: String },
+    /// Authenticated; the screen is being sized for the browser first.
+    Fitting,
     Active(Peer),
 }
 
@@ -885,8 +897,30 @@ impl Agent<'_> {
                 self.shared.viewing.store(false, Relaxed);
                 self.tray.set(|s| s.viewer = None);
                 self.restart_if_ready();
+                self.recycle_when_idle(true);
             }
         }
+    }
+
+    /// Where the screen can only be resized by restarting the agent (Windows),
+    /// start a fresh process a little after the last session ends: the next
+    /// browser's size is then set before anything is captured, so it streams
+    /// at once instead of reconnecting. `first`: schedule the check.
+    fn recycle_when_idle(&mut self, first: bool) {
+        let worth = self.opts.desktop.restarts_after_resize() && self.links.gates.resize() && media::CAPTURED.load(Relaxed);
+        if !worth || !self.sessions.is_empty() || media::RESIZING.load(Relaxed) {
+            return;
+        }
+        if first {
+            let ctl = self.links.ctl.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let _ = ctl.send(Ctl::Recycle);
+            });
+            return;
+        }
+        tracing::info!("idle: restarting the agent so the next browser's screen size needs no reconnect");
+        std::process::exit(update::EXIT_RESTART);
     }
 
     /// Tell the server what to show on the dashboard.
@@ -1051,6 +1085,33 @@ impl Agent<'_> {
         }
     }
 
+    /// Start the stream for an authenticated session.
+    fn start_stream(&mut self, sid: &str) {
+        let sid = sid.to_string();
+        let key = self.sessions[&sid].key.clone();
+        let ice = self.sessions[&sid].ice.clone();
+        // The offer is MACed with this session's handshake key.
+        let links = Links { key, ..self.links.clone() };
+        match Peer::start(&sid, &self.opts, &ice, &links) {
+            Ok(peer) => {
+                tracing::info!("[{sid}] authenticated; streaming");
+                let sess = self.sessions.get_mut(&sid).unwrap();
+                sess.state = State::Active(peer);
+                let viewer = ipc::Viewer {
+                    who: sess.who.clone(),
+                    since: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+                };
+                self.tray.set(|s| s.viewer = Some(viewer));
+                self.send(json!({ "type": "status", "active": true }));
+                self.shared.viewing.store(true, Relaxed);
+            }
+            Err(e) => {
+                tracing::error!("[{sid}] could not start stream: {e:#}");
+                self.bye(&sid, "agent could not start the stream");
+            }
+        }
+    }
+
     fn handle_ctl(&mut self, c: Ctl) {
         match c {
             Ctl::EndSession { sid, reason } => {
@@ -1059,7 +1120,13 @@ impl Agent<'_> {
                 }
             }
             Ctl::CaptureFailed { sid } => self.capture_failed(&sid),
-            Ctl::RestartAfterResize { sid } => {
+            Ctl::Fitted { sid, restart: false } => {
+                if matches!(self.sessions.get(&sid), Some(Session { state: State::Fitting, .. })) {
+                    self.start_stream(&sid);
+                }
+            }
+            Ctl::Recycle => self.recycle_when_idle(false),
+            Ctl::Fitted { sid, restart: true } | Ctl::RestartAfterResize { sid } => {
                 // The browser reconnects at once on "resize", and keeps
                 // retrying while the new process signs in. Restart even if
                 // the session is gone (capture often breaks first, which ends
@@ -1229,27 +1296,19 @@ impl Agent<'_> {
                 for other in others {
                     self.bye(&other, "another browser connected");
                 }
-                let ice = self.sessions[&sid].ice.clone();
-                // The offer is MACed with this session's handshake key.
-                let links = Links { key, ..self.links.clone() };
-                match Peer::start(&sid, &self.opts, &ice, &links) {
-                    Ok(peer) => {
-                        tracing::info!("[{sid}] authenticated; streaming");
-                        let sess = self.sessions.get_mut(&sid).unwrap();
-                        sess.state = State::Active(peer);
-                        let viewer = ipc::Viewer {
-                            who: sess.who.clone(),
-                            since: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-                        };
-                        self.tray.set(|s| s.viewer = Some(viewer));
-                        self.send(json!({ "type": "status", "active": true }));
-                        self.shared.viewing.store(true, Relaxed);
-                    }
-                    Err(e) => {
-                        tracing::error!("[{sid}] could not start stream: {e:#}");
-                        self.bye(&sid, "agent could not start the stream");
-                    }
+                // The browser's window size: size the screen before the
+                // stream starts, off this thread (a driver reload takes seconds).
+                let fit = v.get("fit").and_then(|f| Some((f.get("w")?.as_u64()?, f.get("h")?.as_u64()?)));
+                if let Some((w, h)) = fit.filter(|_| self.links.gates.resize()) {
+                    self.sessions.get_mut(&sid).unwrap().state = State::Fitting;
+                    let (desktop, ctl, sid) = (self.opts.desktop.clone(), self.links.ctl.clone(), sid.to_string());
+                    std::thread::spawn(move || {
+                        let restart = media::fit_before_stream(desktop.as_ref(), w.min(10_000) as u32, h.min(10_000) as u32);
+                        let _ = ctl.send(Ctl::Fitted { sid, restart });
+                    });
+                    return;
                 }
+                self.start_stream(&sid);
             }
             "answer" => {
                 let sdp = s("sdp");
