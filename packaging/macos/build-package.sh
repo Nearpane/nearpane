@@ -68,7 +68,9 @@ count=0
 i=0
 while ((i < ${#queue[@]})); do
   file="${queue[$i]}"; i=$((i + 1))
+  own="$(otool -D "$file" | tail -n +2)" # a library lists its own name first
   while read -r dep; do
+    [[ "$dep" == "$own" ]] && continue
     case "$dep" in
       @rpath/libswift*) continue ;; # the Swift runtime: part of macOS (/usr/lib/swift)
       @rpath/*) rel="lib/${dep#@rpath/}" ;;
