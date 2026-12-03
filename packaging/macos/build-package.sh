@@ -29,6 +29,7 @@ PLUGINS=(
   videoconvertscale # videoconvert
   videorate         # caps the capture rate
   applemedia        # vtenc_h264_hw (the default encoder here)
+  videotestsrc      # hwenc.rs tries the hardware encoder on a test picture
   x264 openh264     # software fallbacks
   videoparsersbad   # h264parse
   rtp rtpmanager    # RTP payloading, rtpbin, retransmission
