@@ -51,6 +51,15 @@ pub fn set_virtual_display(on: bool) {
     let _ = on;
 }
 
+/// Something about the screen the dashboard should show (the virtual display
+/// unavailable, say), or None.
+pub fn screen_notice() -> Option<String> {
+    #[cfg(windows)]
+    return windows::virtual_display_notice();
+    #[cfg(not(windows))]
+    None
+}
+
 /// The desktop the agent shows and controls. One per agent process; shared by
 /// all sessions and threads.
 pub trait Desktop: Send + Sync {

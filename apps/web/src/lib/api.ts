@@ -39,6 +39,8 @@ export interface DeviceInfo {
   /** A newer version waiting for the viewer to leave, or why the last check failed. */
   update?: { ready?: string; error?: string };
   screen?: [number, number];
+  /** Something about the screen to show, e.g. the virtual display unavailable. */
+  notice?: string;
   /** Remote actions the agent can do. */
   actions?: string[];
   system?: SystemInfo;

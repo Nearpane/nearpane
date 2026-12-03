@@ -247,6 +247,7 @@ function Overview({ device: d }: { device: Device }) {
           <Row label="Hostname">{d.info.hostname ?? '—'}</Row>
           <Row label="Screen">
             {[d.info.desktop, d.info.screen ? `${d.info.screen[0]}×${d.info.screen[1]}` : null].filter(Boolean).join(' · ') || '—'}
+            {d.info.notice && <div className="mt-1 text-sm text-amber-600 dark:text-amber-400">{d.info.notice}</div>}
           </Row>
           <Row label="Local addresses">{s.ips?.length ? s.ips.join(', ') : '—'}</Row>
           <Row label="Public address">{d.agentIp ?? '—'}</Row>

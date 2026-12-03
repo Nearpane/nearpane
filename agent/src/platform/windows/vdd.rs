@@ -38,6 +38,13 @@ static CHANGES: AtomicU64 = AtomicU64::new(0);
 /// How long to leave the driver alone after it failed (kept in a file, since
 /// the agent restarts after every resize).
 const BROKEN_PAUSE: Duration = Duration::from_secs(10 * 60);
+/// How long to leave it alone when its monitor shows no modes even after a
+/// fresh install: seen after many driver crashes and disable/enable cycles,
+/// which only removing the driver and restarting Windows cleared. Turning
+/// the setting off clears the pause.
+const NO_MONITOR_PAUSE: Duration = Duration::from_secs(6 * 60 * 60);
+/// The pause's reason for a monitor without modes (see `notice`).
+const NO_MONITOR: &str = "no-monitor";
 /// Sizes rdesk keeps listed in the driver's settings.
 const KEEP: usize = 12;
 /// How long a driver reload (or a restart of its device) may take before
@@ -61,6 +68,11 @@ static INSTALL: Mutex<()> = Mutex::new(());
 /// driver if rdesk installed it.
 pub fn set_enabled(on: bool) {
     let was = ENABLED.swap(on, Relaxed);
+    // Turned off: a pause (and its notice) ends with it, so turning it back
+    // on tries again at once.
+    if !on && was {
+        let _ = std::fs::remove_file(paused_file());
+    }
     if on && !was && adapter().is_none() && package().is_some() && !device_present() {
         std::thread::spawn(|| {
             if let Err(e) = install() {
@@ -85,8 +97,41 @@ pub fn active() -> bool {
 
 /// The driver failed a little while ago: leave it alone for now.
 fn broken() -> bool {
-    let until = std::fs::read_to_string(paused_file()).ok().and_then(|s| s.trim().parse::<u64>().ok());
-    until.is_some_and(|t| unix_now() < t)
+    pause().is_some()
+}
+
+/// The pause in force: (until, reason). The file holds "until [reason]".
+fn pause() -> Option<(u64, String)> {
+    let text = std::fs::read_to_string(paused_file()).ok()?;
+    let mut parts = text.trim().splitn(2, ' ');
+    let until = parts.next()?.parse::<u64>().ok()?;
+    (unix_now() < until).then(|| (until, parts.next().unwrap_or("").trim().to_string()))
+}
+
+/// For the dashboard, while the setting is on but the virtual display rests.
+pub fn notice() -> Option<String> {
+    if !ENABLED.load(Relaxed) {
+        return None;
+    }
+    let (until, reason) = pause()?;
+    let minutes = until.saturating_sub(unix_now()).div_ceil(60);
+    let when = if minutes > 90 { format!("{} h", minutes.div_ceil(60)) } else { format!("{minutes} min") };
+    Some(if reason == NO_MONITOR {
+        format!(
+            "Virtual display unavailable: its driver shows no monitor, even after a reinstall. Using the computer's own \
+             screen sizes; trying again in {when}. What brought it back on a test PC: turn this setting off, restart \
+             the computer, then turn it on again."
+        )
+    } else {
+        format!("Virtual display failed; using the computer's own screen sizes, trying again in {when}.")
+    })
+}
+
+/// Rest the virtual display for `pause`, saying why (`notice`).
+fn rest(pause: Duration, reason: &str) {
+    if let Err(e) = std::fs::write(paused_file(), format!("{} {reason}", unix_now() + pause.as_secs())) {
+        tracing::warn!("virtual display: {e}");
+    }
 }
 
 /// Until when resizes use the real display (seconds since 1970).
@@ -120,10 +165,11 @@ pub fn resize(w: u32, h: u32, hz: u32) -> Result<(u32, u32)> {
         }
     }
     if let Err(e) = &r {
-        tracing::warn!("virtual display: {e:#}; using this computer's own display for {} minutes", BROKEN_PAUSE.as_secs() / 60);
-        if let Err(e) = std::fs::write(paused_file(), (unix_now() + BROKEN_PAUSE.as_secs()).to_string()) {
-            tracing::warn!("virtual display: {e}");
-        }
+        // Still no modes after all that: not something a retry next session fixes.
+        let no_monitor = adapter().is_some_and(|(n, _)| modes(&n).is_empty());
+        let (pause, reason) = if no_monitor { (NO_MONITOR_PAUSE, NO_MONITOR) } else { (BROKEN_PAUSE, "failed") };
+        tracing::warn!("virtual display: {e:#}; using this computer's own display for {} min", pause.as_secs() / 60);
+        rest(pause, reason);
         restore();
     }
     r
@@ -234,6 +280,13 @@ fn attached((name, flags): (String, u32)) -> Result<(String, u32)> {
 
 /// Extend the desktop over every display again (the setting was turned off).
 pub fn restore() {
+    // A virtual monitor that isn't on the desktop (or has none) leaves the
+    // other displays as they are: extending then fails (ERROR_GEN_FAILURE)
+    // for want of a second display.
+    if adapter().is_some_and(|(n, f)| f & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0 || modes(&n).is_empty()) {
+        tracing::debug!("virtual display: not on the desktop; nothing to restore");
+        return;
+    }
     CHANGES.fetch_add(1, Relaxed);
     // SAFETY: no arrays: apply the extend topology from the database.
     let r = unsafe { SetDisplayConfig(0, std::ptr::null(), 0, std::ptr::null(), SDC_APPLY | SDC_TOPOLOGY_EXTEND) };

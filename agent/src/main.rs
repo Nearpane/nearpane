@@ -940,6 +940,7 @@ impl Agent<'_> {
                 (None, None) => json!({}),
             },
             "screen": screen,
+            "notice": platform::screen_notice(),
             "access": self.cfg.access(),
             "actions": actions::available(),
             "system": machine::snapshot(),
