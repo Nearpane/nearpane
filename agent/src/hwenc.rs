@@ -21,6 +21,10 @@ pub struct Hw {
     /// `{kbps}` and `{gop}` are filled in by the caller. Low latency, no
     /// B-frames, constant bitrate (the rate controller moves it).
     pub fragment: &'static str,
+    /// The element can also be a software encoder (Media Foundation names
+    /// Windows' own CPU encoder the same way, on a machine without a GPU's):
+    /// used only when its factory says it's hardware.
+    pub software_too: bool,
 }
 
 /// Candidates in order of preference, per platform. Profiles: browsers decode
@@ -30,15 +34,18 @@ const CANDIDATES: &[Hw] = &[
     Hw {
         element: "nvh264enc",
         fragment: "nvh264enc name=enc preset=low-latency-hq rc-mode=cbr zerolatency=true bframes=0 bitrate={kbps} gop-size={gop}",
+        software_too: false,
     },
     Hw {
         element: "vah264enc",
         fragment: "vah264enc name=enc rate-control=cbr b-frames=0 ref-frames=1 bitrate={kbps} key-int-max={gop}",
+        software_too: false,
     },
     // Intel's low-power engine, where it's the only one.
     Hw {
         element: "vah264lpenc",
         fragment: "vah264lpenc name=enc rate-control=cbr b-frames=0 ref-frames=1 bitrate={kbps} key-int-max={gop}",
+        software_too: false,
     },
 ];
 
@@ -47,23 +54,28 @@ const CANDIDATES: &[Hw] = &[
     Hw {
         element: "nvd3d11h264enc",
         fragment: "nvd3d11h264enc name=enc preset=low-latency-hq rc-mode=cbr zerolatency=true bframes=0 bitrate={kbps} gop-size={gop}",
+        software_too: false,
     },
     Hw {
         element: "nvh264enc",
         fragment: "nvh264enc name=enc preset=low-latency-hq rc-mode=cbr zerolatency=true bframes=0 bitrate={kbps} gop-size={gop}",
+        software_too: false,
     },
     Hw {
         element: "qsvh264enc",
         fragment: "qsvh264enc name=enc rate-control=cbr b-frames=0 ref-frames=1 bitrate={kbps} gop-size={gop}",
+        software_too: false,
     },
     Hw {
         element: "amfh264enc",
         fragment: "amfh264enc name=enc usage=ultra-low-latency rate-control=cbr bitrate={kbps} gop-size={gop}",
+        software_too: false,
     },
     // Media Foundation: whatever encoder Windows offers (a GPU's, if any).
     Hw {
         element: "mfh264enc",
         fragment: "mfh264enc name=enc low-latency=true rc-mode=cbr bframes=0 bitrate={kbps} gop-size={gop}",
+        software_too: true,
     },
 ];
 
@@ -71,10 +83,16 @@ const CANDIDATES: &[Hw] = &[
 const CANDIDATES: &[Hw] = &[Hw {
     element: "vtenc_h264_hw",
     fragment: "vtenc_h264_hw name=enc realtime=true allow-frame-reordering=false bitrate={kbps} max-keyframe-interval={gop}",
+    software_too: false,
 }];
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 const CANDIDATES: &[Hw] = &[];
+
+/// The factory says it drives a device (its class ends in "Hardware").
+fn is_hardware(f: &gst::ElementFactory) -> bool {
+    f.metadata(gst::ELEMENT_METADATA_KLASS).is_some_and(|k| k.split('/').any(|p| p == "Hardware"))
+}
 
 /// The caps after a hardware encoder: the simplest profile it can do.
 pub const CAPS: &str = "video/x-h264,profile=(string){constrained-baseline,baseline,main,high}";
@@ -90,7 +108,15 @@ pub fn pick() -> Option<Hw> {
     *CHOSEN.get_or_init(|| {
         let found = CANDIDATES
             .iter()
-            .filter(|c| gst::ElementFactory::find(c.element).is_some())
+            .filter(|c| {
+                gst::ElementFactory::find(c.element).is_some_and(|f| {
+                    let ok = !c.software_too || is_hardware(&f);
+                    if !ok {
+                        tracing::info!("{} is a software encoder here; not used", c.element);
+                    }
+                    ok
+                })
+            })
             .find(|c| match probe(c) {
                 Ok(()) => true,
                 Err(e) => {
@@ -105,6 +131,22 @@ pub fn pick() -> Option<Hw> {
         }
         found
     })
+}
+
+/// One line per candidate, for `rdesk-agent check`: missing, Windows' own
+/// software encoder, or the probe's result.
+pub fn report() -> Vec<String> {
+    CANDIDATES
+        .iter()
+        .map(|c| match gst::ElementFactory::find(c.element) {
+            None => format!("{}: not on this machine (no such device, or its driver isn't installed)", c.element),
+            Some(f) if c.software_too && !is_hardware(&f) => format!("{}: a software encoder here, not used", c.element),
+            Some(_) => match probe(c) {
+                Ok(()) => format!("{}: works", c.element),
+                Err(e) => format!("{}: fails ({e})", c.element),
+            },
+        })
+        .collect()
 }
 
 /// A hardware encoder failed in a session: software from now on.
@@ -203,9 +245,9 @@ mod tests {
         if gst::ElementFactory::find("x264enc").is_none() {
             return; // no encoder to stand in on this machine
         }
-        let works = Hw { element: "x264enc", fragment: "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} key-int-max={gop}" };
+        let works = Hw { element: "x264enc", fragment: "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} key-int-max={gop}", software_too: false };
         assert_eq!(probe(&works), Ok(()));
-        let broken = Hw { element: "x264enc", fragment: "x264enc name=enc no-such-property=1 bitrate={kbps} key-int-max={gop}" };
+        let broken = Hw { element: "x264enc", fragment: "x264enc name=enc no-such-property=1 bitrate={kbps} key-int-max={gop}", software_too: false };
         assert!(probe(&broken).is_err());
     }
 

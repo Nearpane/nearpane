@@ -366,6 +366,9 @@ fn main() -> Result<()> {
                 .collect();
             let encoders: Vec<&str> = ["x264enc", "openh264enc"].into_iter().filter(|e| gst::ElementFactory::find(e).is_some()).collect();
             println!("H.264 encoders: {}", if encoders.is_empty() { "none".to_string() } else { encoders.join(", ") });
+            for line in hwenc::report() {
+                println!("  {line}");
+            }
             println!("hardware H.264 encoder: {}", hwenc::pick().map_or("none that works", |h| h.element));
             if !missing.is_empty() || encoders.is_empty() {
                 anyhow::bail!("missing GStreamer elements: {}", missing.join(" "));
