@@ -344,16 +344,23 @@ impl Peer {
         pipeline.set_state(gst::State::Playing)?;
         let enc = pipeline.by_name("enc").context("encoder missing")?;
         let fps_caps = pipeline.by_name("fps").context("fps capsfilter missing")?;
+        let fast_fps = opts.desktop.refresh_rate().map_or(opts.fast_fps, |hz| opts.fast_fps.min(hz)).max(opts.fps);
+        let fast_max_kbps = opts.fast_bitrate_kbps.max(opts.bitrate_kbps);
         let enc = EncCtl {
-            enc: enc.downgrade(),
+            pipeline: pipeline.downgrade(),
+            x264: enc.factory().is_some_and(|f| f.name() == "x264enc"),
+            gop,
             unit: bitrate_unit,
             max_kbps: opts.bitrate_kbps,
             fps_caps: fps_caps.downgrade(),
             audio: pipeline.by_name("aenc").map(|a| a.downgrade()),
             fps: opts.fps,
             // Frames beyond the display's refresh rate would only repeat.
-            fast_fps: opts.desktop.refresh_rate().map_or(opts.fast_fps, |hz| opts.fast_fps.min(hz)).max(opts.fps),
-            fast_max_kbps: opts.fast_bitrate_kbps.max(opts.bitrate_kbps),
+            fast_fps,
+            fast_max_kbps,
+            // Twice the defaults, within the LAN's.
+            boost_fps: (opts.fps * 2).min(fast_fps).max(opts.fps),
+            boost_max_kbps: (opts.bitrate_kbps * 2).min(fast_max_kbps).max(opts.bitrate_kbps),
         };
         spawn_rate_control(sid, &webrtc, enc, links.active_dc.clone(), mouse_dc, pinger, view);
         Ok(Self { pipeline, webrtc })
@@ -461,7 +468,13 @@ impl Pinger {
 
 /// Encoder handle plus what's needed to drive its bitrate.
 struct EncCtl {
-    enc: gst::glib::WeakRef<gst::Element>,
+    /// The pipeline; its encoder is the element named "enc" (it may be
+    /// replaced, see `swap_x264`).
+    pipeline: gst::glib::WeakRef<gst::Pipeline>,
+    /// The encoder is x264, which a LAN switches to one slice per core.
+    x264: bool,
+    /// Keyframe interval in frames.
+    gop: u32,
     /// Bits per second per unit of the encoder's `bitrate` property.
     unit: u32,
     max_kbps: u32,
@@ -474,9 +487,17 @@ struct EncCtl {
     /// Frame rate and bitrate cap on a fast local network.
     fast_fps: u32,
     fast_max_kbps: u32,
+    /// Frame rate and bitrate cap on an internet path with room to spare
+    /// (`rate::Boost`).
+    boost_fps: u32,
+    boost_max_kbps: u32,
 }
 
 impl EncCtl {
+    fn encoder(&self) -> Option<gst::Element> {
+        self.pipeline.upgrade()?.by_name("enc")
+    }
+
     fn set_fps(&self, fps: u32) {
         if let Some(f) = self.fps_caps.upgrade() {
             // Capture and encoder renegotiate; the encoder restarts with a keyframe.
@@ -566,11 +587,13 @@ fn spawn_rate_control(
         // shaped by what the viewer prefers.
         let (mut cur_fps, mut cur_max) = (enc.fps, enc.max_kbps);
         let mut fast = rate::FastLink::default();
+        let mut boost = rate::Boost::default();
         let can_go_faster = enc.fast_fps > enc.fps || enc.fast_max_kbps > enc.max_kbps;
+        let can_boost = enc.boost_fps > enc.fps || enc.boost_max_kbps > enc.max_kbps;
         let open = |dc: &WebRTCDataChannel| dc.ready_state() == gst_webrtc::WebRTCDataChannelState::Open;
         for n in 1u64.. {
             std::thread::sleep(std::time::Duration::from_millis(1000 / PROBES_PER_TICK as u64));
-            let (Some(webrtc), Some(encoder)) = (webrtc.upgrade(), enc.enc.upgrade()) else { return };
+            let (Some(webrtc), Some(encoder)) = (webrtc.upgrade(), enc.encoder()) else { return };
             if webrtc.current_state() != gst::State::Playing {
                 return;
             }
@@ -591,7 +614,8 @@ fn spawn_rate_control(
             let sample = rate::Sample { loss, rtt };
             let (mut target, verdict) = ctl.update(sample);
             if can_go_faster {
-                match fast.update(sample, verdict) {
+                let changed = fast.update(sample, verdict);
+                match changed {
                     Some(true) => tracing::info!(
                         "[{sid}] fast local network: up to {} fps, {} kbps",
                         enc.fast_fps,
@@ -600,8 +624,31 @@ fn spawn_rate_control(
                     Some(false) => tracing::info!("[{sid}] network slowed down: back to {} fps, {} kbps", enc.fps, enc.max_kbps),
                     None => {}
                 }
+                if let (Some(lan), true, Some(pipeline)) = (changed, enc.x264, enc.pipeline.upgrade()) {
+                    // A LAN loses nothing: one slice per core is safe there.
+                    match swap_x264(&pipeline, applied, enc.gop, lan) {
+                        Ok(()) => tracing::info!("[{sid}] x264: {}", if lan { "one slice per core" } else { "one slice, one thread" }),
+                        Err(e) => tracing::warn!("[{sid}] x264 swap failed: {e:#}"),
+                    }
+                }
             }
-            let (base_fps, base_max) = if fast.is_on() { (enc.fast_fps, enc.fast_max_kbps) } else { (enc.fps, enc.max_kbps) };
+            if fast.is_on() {
+                boost.reset();
+            } else if can_boost {
+                let at_cap = target as f64 >= cur_max as f64 * rate::BOOST_AT_CAP;
+                match boost.update(sample, verdict, at_cap) {
+                    Some(true) => tracing::info!("[{sid}] the path has room: up to {} fps, {} kbps", enc.boost_fps, enc.boost_max_kbps),
+                    Some(false) => tracing::info!("[{sid}] the path is busier: back to {} fps, {} kbps", enc.fps, enc.max_kbps),
+                    None => {}
+                }
+            }
+            let (base_fps, base_max) = if fast.is_on() {
+                (enc.fast_fps, enc.fast_max_kbps)
+            } else if boost.is_on() {
+                (enc.boost_fps, enc.boost_max_kbps)
+            } else {
+                (enc.fps, enc.max_kbps)
+            };
             let (want_fps, want_max) = view.lock().unwrap().apply(base_fps, base_max, enc.fast_fps.max(enc.fps));
             if want_max != cur_max {
                 ctl.set_max(want_max);
@@ -646,6 +693,7 @@ fn spawn_rate_control(
                     "rttMs": rtt.map(|r| (r * 1000.0).round()),
                     "queueMs": ctl.queue_delay().map(|q| (q * 1000.0).round()),
                     "fast": fast.is_on(),
+                    "boost": boost.is_on(),
                 });
                 dc.send_string(Some(&msg.to_string()));
             }
@@ -974,6 +1022,45 @@ fn wire_data_channel(
     });
 }
 
+/// The x264 element. `sliced`: one slice per core (threads encode parts of
+/// one frame, so no added delay) for a LAN, where nothing is lost; one slice
+/// and one thread otherwise (see `encoder_desc` for why).
+fn x264_launch(kbps: u32, gop: &str, sliced: bool) -> String {
+    let threads = if sliced { "sliced-threads=true threads=0" } else { "sliced-threads=false threads=1" };
+    format!("x264enc name=enc tune=zerolatency speed-preset=ultrafast {threads} bitrate={kbps} vbv-buf-capacity=150 key-int-max={gop} bframes=0")
+}
+
+/// Replace the running x264 encoder with one set for `sliced` (see
+/// `x264_launch`), between the queue and the caps after it, without stopping
+/// the stream: data is held at the queue while the elements change, the new
+/// encoder starts with a keyframe.
+fn swap_x264(pipeline: &gst::Pipeline, kbps: u32, gop: u32, sliced: bool) -> Result<()> {
+    let old = pipeline.by_name("enc").context("no encoder")?;
+    let upstream = old.static_pad("sink").and_then(|p| p.peer()).context("encoder not linked")?;
+    let downstream = old.static_pad("src").and_then(|p| p.peer()).context("encoder not linked")?;
+    let new = gst::parse::launch(&x264_launch(kbps, &gop.to_string(), sliced))?;
+    let pipeline = pipeline.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    upstream.add_probe(gst::PadProbeType::BLOCK_DOWNSTREAM, move |pad, _| {
+        let swapped = (|| -> Result<()> {
+            let _ = pad.unlink(&old.static_pad("sink").context("old sink")?);
+            let _ = old.static_pad("src").context("old src")?.unlink(&downstream);
+            old.set_state(gst::State::Null)?;
+            pipeline.remove(&old)?;
+            pipeline.add(&new)?;
+            // Linking makes the queue send its caps and segment again.
+            new.static_pad("src").context("new src")?.link(&downstream)?;
+            pad.link(&new.static_pad("sink").context("new sink")?)?;
+            new.sync_state_with_parent()?;
+            Ok(())
+        })();
+        let _ = done_tx.send(swapped);
+        gst::PadProbeReturn::Remove
+    });
+    // A still screen sends a frame a second, so the swap happens within ~1 s.
+    done_rx.recv_timeout(std::time::Duration::from_secs(3)).map_err(|_| anyhow!("no frame came to swap on"))?
+}
+
 /// The encoder part of the pipeline.
 struct EncoderDesc {
     /// Launch fragment; `{gop}` still to fill in.
@@ -1023,10 +1110,9 @@ fn encoder_desc(opts: &MediaOpts) -> Result<EncoderDesc> {
             // seen in Chrome on a Mac as a green top part on a lossy direct
             // path. One slice arrives whole or not at all. It also means fewer
             // packets. Costs encoding speed: 1080p in one thread, ~70 fps here.
-            format!(
-                "x264enc name=enc tune=zerolatency speed-preset=ultrafast sliced-threads=false threads=1 bitrate={kbps} vbv-buf-capacity=150 key-int-max={{gop}} bframes=0 \
-                 ! video/x-h264,profile=constrained-baseline"
-            ),
+            // On a LAN (no loss) the session switches to one slice per core
+            // (`swap_x264`): see `x264_launch`.
+            format!("{} ! video/x-h264,profile=constrained-baseline", x264_launch(kbps, "{gop}", false)),
             // NV12 too: GPU capture paths deliver it, and videoconvert then passes it through.
             "(string){I420,NV12}", // no spaces: parse::launch splits on them
             1000,

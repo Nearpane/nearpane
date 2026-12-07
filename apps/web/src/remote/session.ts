@@ -369,7 +369,7 @@ class Session {
   private statsTimer?: ReturnType<typeof setInterval>;
   private readonly path = new PathReporter((m) => this.send(m));
   private done!: (reason: string) => void;
-  private rate: { kbps: number; fast?: boolean; queueMs?: number; rttMs?: number; loss: number } | null = null;
+  private rate: { kbps: number; fast?: boolean; boost?: boolean; queueMs?: number; rttMs?: number; loss: number } | null = null;
   private lastBytes: number | null = null;
   private lastAudioBytes: number | null = null;
   private incomingImage = { id: null as number | null, parts: [] as Uint8Array<ArrayBuffer>[] };
@@ -744,7 +744,7 @@ class Session {
       }
     });
     const r = this.rate;
-    const target = r ? `\ntarget ${r.kbps} kbps${r.fast ? ' (LAN)' : ''}  queue ${r.queueMs ?? '-'} ms\nagent rtt ${r.rttMs ?? '-'} ms  loss ${r.loss}%` : '';
+    const target = r ? `\ntarget ${r.kbps} kbps${r.fast ? ' (LAN)' : r.boost ? ' (more: the path has room)' : ''}  queue ${r.queueMs ?? '-'} ms\nagent rtt ${r.rttMs ?? '-'} ms  loss ${r.loss}%` : '';
     this.ctl.view.onStats(`${video.videoWidth}x${video.videoHeight}  ${codec}${path}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${repair}${audio}${target}`);
   }
 }

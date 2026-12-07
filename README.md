@@ -645,7 +645,13 @@ doesn't cut the sound.
   agent streams at `--fps` (30) under `--bitrate-kbps` (4000); once the link
   proves to be a fast local network (RTT under 20 ms, no loss, for 5 s) it
   switches to `--fast-fps` (60) and `--fast-bitrate-kbps` (20000), and back
-  if that stops being true; the overlay then shows "(LAN)". On Windows,
+  if that stops being true; the overlay then shows "(LAN)". There x264 also
+  switches to one slice per core (no delay added; over the internet it keeps
+  one slice in one thread, as a lost slice of a keyframe would leave a
+  garbled area). An internet path whose bitrate sits at the cap for 10 s with
+  no loss and no queue gets twice the frame rate and bitrate (within the LAN
+  values) until the first congestion, or three intervals with loss or a
+  growing queue; the overlay shows "(more)". On Windows,
   colours are converted on the GPU (`d3d11convert` to NV12) when the GPU
   can, so only 12 bits per pixel are copied to system memory.
 - **Encoders**: `--encoder auto` (the default) uses the GPU's H.264 encoder
