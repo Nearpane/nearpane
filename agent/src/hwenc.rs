@@ -119,21 +119,50 @@ pub fn fragment(hw: &Hw, kbps: u32, gop: &str) -> String {
     hw.fragment.replace("{kbps}", &kbps.to_string()).replace("{gop}", gop)
 }
 
-/// Encode a few frames; Ok if they come out.
+/// Size of the probe's frames: large enough for every encoder's minimum.
+const PROBE_W: usize = 1280;
+const PROBE_H: usize = 720;
+const PROBE_FRAMES: u64 = 10;
+
+/// Encode a few frames; Ok if they come out. The frames are pushed by hand
+/// (appsrc, which webrtcbin needs anyway) rather than from videotestsrc: the
+/// packaged agents don't carry that plugin.
 fn probe(hw: &Hw) -> Result<(), String> {
     let desc = format!(
-        "videotestsrc num-buffers=10 ! video/x-raw,format=NV12,width=1280,height=720,framerate=30/1 \
-         ! {} ! {CAPS} ! h264parse ! fakesink name=sink",
+        "appsrc name=frames format=time caps=video/x-raw,format=NV12,width={PROBE_W},height={PROBE_H},framerate=30/1 \
+         ! {} ! {CAPS} ! h264parse ! fakesink",
         fragment(hw, 2000, "60")
     );
     let pipeline = gst::parse::launch(&desc).map_err(|e| e.to_string())?;
-    let result = run_to_end(&pipeline);
+    let result = (|| {
+        let bin = pipeline.clone().downcast::<gst::Bin>().map_err(|_| "not a bin")?;
+        let src = bin.by_name("frames").ok_or("no appsrc")?;
+        pipeline.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
+        // Mid-grey NV12: luma, then interleaved chroma at quarter size.
+        let mut frame = vec![128u8; PROBE_W * PROBE_H * 3 / 2];
+        frame[..PROBE_W * PROBE_H].fill(100);
+        let step = gst::ClockTime::SECOND / 30;
+        for n in 0..PROBE_FRAMES {
+            let mut buf = gst::Buffer::from_slice(frame.clone());
+            {
+                let b = buf.get_mut().ok_or("buffer not writable")?;
+                b.set_pts(step * n);
+                b.set_duration(step);
+            }
+            let flow = src.emit_by_name::<gst::FlowReturn>("push-buffer", &[&buf]);
+            if flow != gst::FlowReturn::Ok {
+                return Err(format!("encoder refused frames ({flow:?})"));
+            }
+        }
+        let _ = src.emit_by_name::<gst::FlowReturn>("end-of-stream", &[]);
+        run_to_end(&pipeline)
+    })();
     let _ = pipeline.set_state(gst::State::Null);
     result
 }
 
+/// Wait for the pipeline (already playing) to finish.
 fn run_to_end(pipeline: &gst::Element) -> Result<(), String> {
-    pipeline.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
     let bus = pipeline.bus().ok_or("no bus")?;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -164,6 +193,20 @@ mod tests {
             assert!(f.contains("name=enc") && f.contains("1500") && f.contains("300"), "{f}");
             assert!(!f.contains('{'), "{f}");
         }
+    }
+
+    /// The probe itself, with a software encoder standing in for a GPU's:
+    /// one that encodes passes, one that can't be built fails.
+    #[test]
+    fn probe_encodes_frames() {
+        gst::init().unwrap();
+        if gst::ElementFactory::find("x264enc").is_none() {
+            return; // no encoder to stand in on this machine
+        }
+        let works = Hw { element: "x264enc", fragment: "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} key-int-max={gop}" };
+        assert_eq!(probe(&works), Ok(()));
+        let broken = Hw { element: "x264enc", fragment: "x264enc name=enc no-such-property=1 bitrate={kbps} key-int-max={gop}" };
+        assert!(probe(&broken).is_err());
     }
 
     #[test]
