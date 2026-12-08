@@ -603,13 +603,39 @@ Agents update themselves from builds CI signed:
 
 ## Measuring latency
 
+The viewer times every video frame from capture on the remote to its display
+here. Once a second the agent says when the frame it last sent was captured,
+on the page's clock (matched to the agent's through the data-channel RTT
+probes, `"at"` in the pong), and the page dates the other frames from their
+RTP timestamps (`requestVideoFrameCallback`; Chromium and Safari). The stats
+overlay (ⓘ, or Ctrl+Alt+Shift+S) shows it as
+`latency 48 ms (p95 70) = net 30 + decode 12 + display 6`: *net* is capture,
+encoding, sending and the network, *decode* the jitter buffer and decoder,
+*display* the compositor. It counts only frames that change: move something
+on the remote. The clocks are matched assuming the path is as slow one way as
+the other, so on an asymmetric path the figure is off by half the difference.
+The overlay also shows RTT, fps, bitrate, loss and jitter-buffer delay (and
+the sound's bitrate and level).
+
+To compare changes, `bench/latency.mjs` runs a headless Chrome viewer through
+a list of network conditions (netem on `lo` when everything runs on this
+machine, via sudo) and prints a table:
+
+```bash
+node bench/latency.mjs --link "$(RDESK_PROFILE=dev agent/target/debug/rdesk-agent link)" --animate :20 --out bench/run.json
+```
+
+`--animate :20` opens `bench/clock.html` on the remote display so every frame
+changes; `--scenarios off,25ms/0%,75ms/1%,75ms/2%/3mbit` (the default) picks
+the conditions; `--no-netem` measures the link as it is. Headless Chrome
+decodes in software, so *decode* is higher than in a normal browser.
+
+Glass to glass, including the screens, still needs a camera:
+
 1. `sudo bench/netem.sh on eth0 75ms 1%` on both ends (≈150 ms RTT, 2% loss).
 2. Open `bench/clock.html` on the remote desktop and locally, side by side.
 3. Film both at 240 fps; the clock difference is glass-to-glass latency.
 4. Compare against RDP / RustDesk under the same conditions.
-
-The client's stats overlay (ⓘ, or Ctrl+Alt+Shift+S) shows RTT, fps, bitrate, loss
-and jitter-buffer delay (and the sound's bitrate and level).
 
 **Connection menu.** The dot in the toolbar is green, amber or red for the round
 trip and packet loss. The menu also picks the route (direct or relay), a smaller
