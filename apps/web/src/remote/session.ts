@@ -7,6 +7,7 @@ import { createRemoteCursor, type RemoteCursor } from './cursor';
 import { attachFiles, createTransferUi, type FileChannel, type TransferUi } from './files';
 import { attachInput, type Channels } from './input';
 import { loadPrefs, savePrefs, type Prefs } from './prefs';
+import { LatencyMeter, type LatencySummary } from './latency';
 import { judge, type Quality } from './quality';
 import { PathReporter } from './usage';
 import { nearestRelay, type RelayChoice } from './relay';
@@ -62,6 +63,32 @@ export interface RemoteView {
 }
 
 type SignalMsg = { type: string; [k: string]: any };
+
+/** What the viewer measures, for bench scripts (bench/latency.mjs). Counters are totals. */
+export interface BenchSnapshot {
+  latency: LatencySummary | null;
+  width: number;
+  height: number;
+  codec: string | null;
+  encoder: string | null;
+  route: 'direct' | 'relay';
+  rttMs: number | null;
+  fps: number;
+  kbps: number | null;
+  packetsLost: number;
+  nack: number;
+  pli: number;
+  freezes: number;
+  targetKbps: number | null;
+  agentLossPct: number | null;
+}
+
+declare global {
+  interface Window {
+    /** Set while a session shows video. */
+    rdeskBench?: { owner: unknown; snapshot(windowMs?: number): BenchSnapshot | null; reset(): void };
+  }
+}
 
 export class RemoteController {
   private attempt = 0;
@@ -372,6 +399,10 @@ class Session {
   private rate: { kbps: number; fast?: boolean; boost?: boolean; queueMs?: number; rttMs?: number; loss: number } | null = null;
   private lastBytes: number | null = null;
   private lastAudioBytes: number | null = null;
+  private latency: LatencyMeter | null = null;
+  /** The last second's figures, for bench scripts (`window.rdeskBench`). */
+  private bench: Omit<BenchSnapshot, 'latency'> | null = null;
+  private benchBytes: { bytes: number; at: number } | null = null;
   private incomingImage = { id: null as number | null, parts: [] as Uint8Array<ArrayBuffer>[] };
 
   constructor(
@@ -409,6 +440,8 @@ class Session {
     this.ctl.view.onQuality?.(null);
     this.detachInput?.();
     clearInterval(this.statsTimer);
+    this.latency?.stop();
+    if (window.rdeskBench?.owner === this) delete window.rdeskBench;
     // Tell the agent why, so it can tell this from a broken link; and give
     // the message a moment to leave before the connection goes.
     const dc = this.channels.input;
@@ -562,6 +595,14 @@ class Session {
       }
       video.srcObject = new MediaStream([e.track]);
       video.play().catch(() => {});
+      this.latency?.stop();
+      this.latency = new LatencyMeter(video);
+      this.latency.start();
+      window.rdeskBench = {
+        owner: this,
+        snapshot: (windowMs = 5000) => (this.bench ? { ...this.bench, latency: this.latency?.summary(windowMs) ?? null } : null),
+        reset: () => this.latency?.reset(),
+      };
     };
     pc.ondatachannel = (e) => {
       channels[e.channel.label] = e.channel;
@@ -585,7 +626,10 @@ class Session {
         // RTT probe for the agent's bitrate control: echo immediately.
         e.channel.onmessage = (m) => {
           const msg = JSON.parse(m.data);
-          if (msg.t === 'ping' && e.channel.readyState === 'open') e.channel.send(JSON.stringify({ t: 'pong', ts: msg.ts }));
+          // `at`: when it got here on this page's clock, so the agent can
+          // match its clock to ours (frame capture times, latency.ts).
+          if (msg.t === 'ping' && e.channel.readyState === 'open')
+            e.channel.send(JSON.stringify({ t: 'pong', ts: msg.ts, at: Math.round(performance.now() * 1000) / 1000 }));
         };
       }
     };
@@ -630,6 +674,8 @@ class Session {
       this.applyView();
     } else if (msg.t === 'cursor') {
       this.ctl.cursor.set(msg);
+    } else if (msg.t === 'clock') {
+      this.latency?.setClock(msg);
     } else if (msg.t === 'rate') {
       this.rate = msg;
     } else if (msg.t === 'clip' && typeof msg.text === 'string') {
@@ -687,6 +733,33 @@ class Session {
     }
   }
 
+  /** Figures a bench script reads through `window.rdeskBench`, overlay or not. */
+  private collectBench(report: RTCStatsReport, rttMs: number | null) {
+    report.forEach((r) => {
+      if (r.type !== 'inbound-rtp' || r.kind !== 'video') return;
+      const now = performance.now();
+      const prev = this.benchBytes;
+      this.benchBytes = { bytes: r.bytesReceived, at: now };
+      const { video } = this.ctl.view;
+      this.bench = {
+        width: video.videoWidth,
+        height: video.videoHeight,
+        codec: report.get(r.codecId)?.mimeType ?? null,
+        encoder: this.caps.encoder ?? null,
+        route: this.onRelay ? 'relay' : 'direct',
+        rttMs,
+        fps: r.framesPerSecond ?? 0,
+        kbps: prev && now > prev.at ? Math.round(((r.bytesReceived - prev.bytes) * 8) / (now - prev.at)) : null,
+        packetsLost: r.packetsLost ?? 0,
+        nack: r.nackCount ?? 0,
+        pli: r.pliCount ?? 0,
+        freezes: r.freezeCount ?? 0,
+        targetKbps: this.rate?.kbps ?? null,
+        agentLossPct: this.rate?.loss ?? null,
+      };
+    });
+  }
+
   private async updateStats() {
     if (!this.pc) return;
     const report = await this.pc.getStats();
@@ -698,6 +771,7 @@ class Session {
       this.onRelay = report.get(r.localCandidateId)?.candidateType === 'relay';
     });
     this.ctl.view.onRtt?.(rttMs);
+    this.collectBench(report, rttMs);
     if (this.rate) {
       // Loss over the last few reports, so one bad second doesn't flash red.
       this.lossWindow = [...this.lossWindow.slice(-4), this.rate.loss];
@@ -743,8 +817,10 @@ class Session {
         repair = `\nfec ${r.fecPacketsReceived ?? '-'} (${r.fecPacketsDiscarded ?? 0} unused)  nack ${r.nackCount ?? '-'}  pli ${r.pliCount ?? '-'}  freezes ${r.freezeCount ?? '-'}`;
       }
     });
+    const lat = this.latency?.summary();
+    const latency = lat ? `\nlatency ${lat.p50} ms (p95 ${lat.p95})  = net ${lat.net} + decode ${lat.decode} + display ${lat.display}` : '';
     const r = this.rate;
     const target = r ? `\ntarget ${r.kbps} kbps${r.fast ? ' (LAN)' : r.boost ? ' (more: the path has room)' : ''}  queue ${r.queueMs ?? '-'} ms\nagent rtt ${r.rttMs ?? '-'} ms  loss ${r.loss}%` : '';
-    this.ctl.view.onStats(`${video.videoWidth}x${video.videoHeight}  ${codec}${path}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${repair}${audio}${target}`);
+    this.ctl.view.onStats(`${video.videoWidth}x${video.videoHeight}  ${codec}${path}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${latency}${repair}${audio}${target}`);
   }
 }

@@ -156,7 +156,7 @@ impl Peer {
              ! videoconvert name=convert n-threads=0 ! video/x-raw,format={fmt} \
              ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream \
              ! {enc} \
-             ! h264parse ! rtph264pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
+             ! h264parse ! rtph264pay name=pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
              ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 \
              ! webrtc.{audio_branch}",
             src = opts.desktop.capture_source(),
@@ -435,10 +435,39 @@ const MIN_KBPS: u32 = 300;
 /// network path, so a filling bottleneck queue shows up here; it is
 /// unreliable, so a lost probe yields no sample instead of a retransmit delay.
 /// (Browsers' RTCP receiver reports carry no usable RTT for us.)
+///
+/// The pong also says when the ping arrived on the browser's clock
+/// (`"at"`, its performance.now()), which gives the offset between the two
+/// clocks: see `ClockSync`.
 struct Pinger {
     /// Origin for probe timestamps.
     epoch: std::time::Instant,
     samples: Mutex<Vec<f64>>,
+    clock: Mutex<ClockSync>,
+}
+
+/// Offset from this agent's probe clock to the browser's, NTP-style: a probe
+/// sent at a1 and answered at a2 reached the browser at b, so b - (a1+a2)/2,
+/// assuming it took as long each way. The probe with the lowest round trip of
+/// the last few seconds is the least delayed by queues, so it is the one used.
+#[derive(Default)]
+struct ClockSync {
+    /// (received at, rtt, offset), all in ms.
+    recent: std::collections::VecDeque<(f64, f64, f64)>,
+}
+
+impl ClockSync {
+    const KEEP_MS: f64 = 10_000.0;
+    fn add(&mut self, now: f64, rtt: f64, offset: f64) {
+        self.recent.push_back((now, rtt, offset));
+        while self.recent.front().is_some_and(|s| now - s.0 > Self::KEEP_MS) {
+            self.recent.pop_front();
+        }
+    }
+    /// Browser time minus agent time, in ms.
+    fn offset(&self) -> Option<f64> {
+        self.recent.iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|s| s.2)
+    }
 }
 
 impl Pinger {
@@ -446,16 +475,25 @@ impl Pinger {
         Self {
             epoch: std::time::Instant::now(),
             samples: Mutex::default(),
+            clock: Mutex::default(),
         }
     }
     fn now_ms(&self) -> f64 {
         self.epoch.elapsed().as_secs_f64() * 1000.0
     }
-    fn pong(&self, ts: f64) {
-        let rtt = (self.now_ms() - ts) / 1000.0;
+    /// `at`: when the browser got the ping, on its clock.
+    fn pong(&self, ts: f64, at: Option<f64>) {
+        let now = self.now_ms();
+        let rtt = (now - ts) / 1000.0;
         if (0.0..10.0).contains(&rtt) {
             self.samples.lock().unwrap().push(rtt);
+            if let Some(at) = at {
+                self.clock.lock().unwrap().add(now, now - ts, at - (ts + now) / 2.0);
+            }
         }
+    }
+    fn clock_offset(&self) -> Option<f64> {
+        self.clock.lock().unwrap().offset()
     }
     /// Lowest RTT since the last call; the minimum filters scheduling noise.
     fn take(&self) -> Option<f64> {
@@ -464,6 +502,30 @@ impl Pinger {
         v.clear();
         min
     }
+}
+
+/// When the last frame sent was captured, on the browser's clock:
+/// `{"t":"clock","rtp":<its RTP timestamp>,"ms":<browser performance.now()>}`.
+/// With it the browser dates every frame from its RTP timestamp and measures
+/// capture-to-screen latency (apps/web/src/remote/latency.ts). None until the
+/// clocks are matched (browsers that send no `at` in pongs never are).
+fn capture_clock(pay: &gst::Element, pinger: &Pinger) -> Option<Value> {
+    let offset = pinger.clock_offset()?;
+    let stats = pay.property::<gst::Structure>("stats");
+    let rtp = stats.get::<u32>("timestamp").ok()?;
+    let base = stats.get::<u32>("timestamp-offset").ok()?;
+    let rate = stats.get::<u32>("clock-rate").ok().filter(|r| *r > 0)? as u64;
+    // RTP time is the offset plus the frame's running time, which comes from
+    // its timestamp, set at capture. Its age is then where RTP time would be
+    // now, less the frame's (wrapping: the 32-bit counter rolls over).
+    let now = pay.current_running_time()?.nseconds();
+    let now_rtp = base.wrapping_add((now as u128 * rate as u128 / 1_000_000_000) as u32);
+    let age_ms = now_rtp.wrapping_sub(rtp) as i32 as f64 * 1000.0 / rate as f64;
+    if !(-1.0..10_000.0).contains(&age_ms) {
+        return None; // nothing sent lately (a still screen sends a frame a second)
+    }
+    let ms = pinger.now_ms() - age_ms + offset;
+    Some(json!({ "t": "clock", "rtp": rtp, "ms": (ms * 1000.0).round() / 1000.0 }))
 }
 
 /// Encoder handle plus what's needed to drive its bitrate.
@@ -602,6 +664,11 @@ fn spawn_rate_control(
             }
             if n % PROBES_PER_TICK as u64 != 0 {
                 continue;
+            }
+            if let Some(msg) = enc.pipeline.upgrade().and_then(|p| p.by_name("pay")).and_then(|p| capture_clock(&p, &pinger)) {
+                if let Some(dc) = dc.lock().unwrap().as_ref().filter(|dc| open(dc)) {
+                    dc.send_string(Some(&msg.to_string()));
+                }
             }
             let Some(fb) = read_feedback(&webrtc) else { continue };
             // Loss over this interval, from cumulative counters.
@@ -908,7 +975,7 @@ fn wire_data_channel(
         match v.get("t").and_then(Value::as_str) {
             Some("pong") => {
                 if let Some(ts) = v.get("ts").and_then(Value::as_f64) {
-                    pinger.pong(ts);
+                    pinger.pong(ts, v.get("at").and_then(Value::as_f64));
                 }
             }
             Some("clipimg" | "clip") if !gates.clipboard() => {}
@@ -1233,7 +1300,35 @@ mod view_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::pct;
+    use super::{pct, ClockSync, Pinger};
+
+    #[test]
+    fn clock_offset_from_the_fastest_recent_probe() {
+        let mut c = ClockSync::default();
+        assert_eq!(c.offset(), None);
+        c.add(0.0, 80.0, 500.0); // queued: its offset is off by the queueing
+        c.add(1000.0, 20.0, 470.0);
+        c.add(2000.0, 60.0, 490.0);
+        assert_eq!(c.offset(), Some(470.0));
+        // The fast probe ages out; the best of what's left counts.
+        c.add(11_500.0, 40.0, 480.0);
+        assert_eq!(c.offset(), Some(480.0));
+    }
+
+    #[test]
+    fn pong_with_browser_time_gives_offset() {
+        let p = Pinger::new();
+        let sent = p.now_ms();
+        // The browser's clock is 1000 ms ahead; the ping took ~0 ms each way.
+        p.pong(sent, Some(sent + 1000.0));
+        let off = p.clock_offset().unwrap();
+        assert!((off - 1000.0).abs() < 5.0, "{off}");
+        // Pongs from browsers that don't send their time only give RTT.
+        let q = Pinger::new();
+        q.pong(q.now_ms(), None);
+        assert_eq!(q.clock_offset(), None);
+        assert!(q.take().is_some());
+    }
 
     #[test]
     fn percent_encodes_userinfo() {
