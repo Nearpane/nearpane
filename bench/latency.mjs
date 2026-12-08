@@ -77,7 +77,9 @@ process.on('SIGINT', () => {
 function netem(s) {
   if (s === 'as is') return;
   const args = s === 'off' ? ['off', o.dev] : ['on', o.dev, ...s.split('/')];
-  const r = spawnSync('sudo', [join(here, 'netem.sh'), ...args], { stdio: ['inherit', 'ignore', 'inherit'] });
+  // Already root (e.g. in a network namespace of one's own, `unshare -rn`): no sudo.
+  const cmd = process.getuid?.() === 0 ? [join(here, 'netem.sh'), ...args] : ['sudo', join(here, 'netem.sh'), ...args];
+  const r = spawnSync(cmd[0], cmd.slice(1), { stdio: ['inherit', 'ignore', 'inherit'] });
   if (r.status !== 0) throw new Error(`netem.sh ${args.join(' ')} failed`);
 }
 
@@ -90,6 +92,8 @@ function launchChrome(args, env) {
       '--no-first-run',
       '--no-default-browser-check',
       '--autoplay-policy=no-user-gesture-required',
+      // Chrome won't run as root with its sandbox (as in `unshare -rn`).
+      ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
       ...args,
     ],
     { env: { ...process.env, ...env }, stdio: ['ignore', 'ignore', 'pipe'] },
