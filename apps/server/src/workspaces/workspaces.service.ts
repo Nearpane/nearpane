@@ -12,6 +12,9 @@ import { randomBytes } from 'node:crypto';
 import { sha256 } from '../auth/auth.service.js';
 import { PrismaService } from '../prisma.service.js';
 import { ActivityService } from '../activity/activity.service.js';
+import { MailService } from '../mail/mail.service.js';
+import { PlansService } from '../plans/plans.service.js';
+import { planOf } from '../plans/plans.js';
 import { AgentHub } from '../signaling/agent-hub.js';
 
 export type Role = 'owner' | 'admin' | 'member';
@@ -28,6 +31,8 @@ export class WorkspacesService {
     private readonly db: PrismaService,
     private readonly hub: AgentHub,
     private readonly activity: ActivityService,
+    private readonly plans: PlansService,
+    private readonly mail: MailService,
   ) {}
 
   /** The user's role in a workspace, or null if they aren't in it. */
@@ -56,7 +61,7 @@ export class WorkspacesService {
       where: { userId },
       select: {
         role: true,
-        workspace: { select: { id: true, name: true, personal: true, _count: { select: { members: true, devices: true } } } },
+        workspace: { select: { id: true, name: true, personal: true, plan: true, _count: { select: { members: true, devices: true } } } },
       },
     });
     return ms
@@ -64,6 +69,7 @@ export class WorkspacesService {
         id: m.workspace.id,
         name: m.workspace.name,
         personal: m.workspace.personal,
+        plan: planOf(m.workspace.plan),
         role: m.role as Role,
         members: m.workspace._count.members,
         devices: m.workspace._count.devices,
@@ -77,7 +83,7 @@ export class WorkspacesService {
     const w = await this.db.workspace.create({
       data: { name, personal: false, members: { create: { userId, role: 'owner' } } },
     });
-    return { id: w.id, name: w.name, personal: false, role: 'owner' as Role, members: 1, devices: 0 };
+    return { id: w.id, name: w.name, personal: false, plan: planOf(w.plan), role: 'owner' as Role, members: 1, devices: 0 };
   }
 
   async rename(userId: string, id: string, nameIn: unknown) {
@@ -130,6 +136,7 @@ export class WorkspacesService {
     const role = body.role === 'admin' ? 'admin' : 'member';
     const already = await this.db.membership.count({ where: { workspaceId: id, user: { email } } });
     if (already) throw new ConflictException(`${email} is already in this team`);
+    await this.plans.checkMembers(id);
     const token = `rdi_${randomBytes(24).toString('base64url')}`;
     const inv = await this.db.invite.create({
       data: { tokenHash: sha256(token), workspaceId: id, email, role, createdBy: userId, expiresAt: new Date(Date.now() + INVITE_DAYS * 86_400_000) },
@@ -178,6 +185,11 @@ export class WorkspacesService {
     const inv = await this.findInvite(token);
     if (inv.email !== user.email) {
       throw new ForbiddenException(`This invite is for ${inv.email}; log in with that account to accept it`);
+    }
+    // Invites are bound to an address: where mail is delivered, prove you receive it.
+    if (this.mail.enabled) {
+      const u = await this.db.user.findUniqueOrThrow({ where: { id: user.id }, select: { emailVerifiedAt: true } });
+      if (!u.emailVerifiedAt) throw new ForbiddenException('Confirm your email address first: open the link we emailed you (or send it again from your account page)');
     }
     await this.db.$transaction(async (tx) => {
       const used = await tx.invite.updateMany({ where: { id: inv.id, acceptedAt: null }, data: { acceptedAt: new Date() } });
@@ -229,6 +241,21 @@ export class WorkspacesService {
       select: { user: { select: { email: true } } },
     });
     await this.activity.record(id, actorId, self ? 'member.left' : 'member.removed', null, { email: gone.user.email });
+  }
+
+  /** The plan, its limits and what's used (any member may read it). */
+  async usage(userId: string, id: string) {
+    await this.require(userId, id, 'member');
+    return this.plans.usage(id);
+  }
+
+  /** Allow or stop the relay fallback for the workspace's sessions (admin+). */
+  async setRelay(userId: string, id: string, on: unknown) {
+    await this.require(userId, id, 'admin');
+    if (typeof on !== 'boolean') throw new BadRequestException('on must be true or false');
+    await this.plans.setRelay(id, on);
+    await this.activity.record(id, userId, 'workspace.relay', null, { on });
+    return this.plans.usage(id);
   }
 
   /** The workspace's activity log (any member may read it). */

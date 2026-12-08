@@ -23,11 +23,11 @@ export function attachInput(video: HTMLVideoElement, channels: Channels, remoteC
   };
 
   /** Map a client point to remote screen pixels, accounting for letterboxing. */
-  function toRemote(clientX: number, clientY: number) {
+  function toRemote(clientX: number, clientY: number, rect?: DOMRect) {
     const vw = video.videoWidth;
     const vh = video.videoHeight;
     if (!vw || !vh) return null;
-    const r = video.getBoundingClientRect();
+    const r = rect ?? video.getBoundingClientRect();
     const scale = Math.min(r.width / vw, r.height / vh);
     const ox = r.left + (r.width - vw * scale) / 2;
     const oy = r.top + (r.height - vh * scale) / 2;
@@ -36,22 +36,49 @@ export function attachInput(video: HTMLVideoElement, channels: Channels, remoteC
     return { x: Math.min(Math.max(x, 0), vw - 1), y: Math.min(Math.max(y, 0), vh - 1) };
   }
 
-  // Coalesce pointer moves to one per animation frame.
+  // Pointer moves go out as soon as they arrive, at most one per MOVE_GAP_MS
+  // (the latest wins; the rest wait on a timer). Waiting for the next
+  // animation frame, as this used to, held each move up to a frame (~16 ms).
+  // Where the browser has `pointerrawupdate` (Chromium), moves are taken from
+  // it: it fires as the OS reports them, while `pointermove` is held to the
+  // next frame too. While a button is down (a drag, a stroke in a drawing
+  // app) every point counts, so all of them go, unthrottled.
+  const MOVE_GAP_MS = 4;
+  const rawMoves = 'onpointerrawupdate' in window;
+  const moveEvent = rawMoves ? 'pointerrawupdate' : 'pointermove';
   let pendingMove: { x: number; y: number } | null = null;
-  let rafQueued = false;
+  let lastMove: { x: number; y: number } | null = null;
+  let lastMoveAt = 0;
+  let moveTimer: ReturnType<typeof setTimeout> | null = null;
+  const sendMove = (p: { x: number; y: number }) => {
+    if (lastMove && lastMove.x === p.x && lastMove.y === p.y) return;
+    send('mouse', { t: 'mm', ...p });
+    lastMove = p;
+    lastMoveAt = performance.now();
+  };
   const flushMove = () => {
-    rafQueued = false;
-    if (pendingMove) send('mouse', { t: 'mm', ...pendingMove });
+    if (moveTimer) clearTimeout(moveTimer);
+    moveTimer = null;
+    if (pendingMove) sendMove(pendingMove);
     pendingMove = null;
   };
   const queueMove = (e: PointerEvent) => {
+    if (e.buttons) {
+      const rect = video.getBoundingClientRect();
+      const points = e.getCoalescedEvents?.() ?? [];
+      for (const c of points.length ? points : [e]) {
+        const p = toRemote(c.clientX, c.clientY, rect);
+        if (p) sendMove(p);
+      }
+      pendingMove = null;
+      return;
+    }
     const p = toRemote(e.clientX, e.clientY);
     if (!p) return;
     pendingMove = p;
-    if (!rafQueued) {
-      rafQueued = true;
-      requestAnimationFrame(flushMove);
-    }
+    const wait = lastMoveAt + MOVE_GAP_MS - performance.now();
+    if (wait <= 0) flushMove();
+    else moveTimer ??= setTimeout(flushMove, wait);
   };
 
   const onPointerMove = (e: PointerEvent) => {
@@ -406,7 +433,7 @@ export function attachInput(video: HTMLVideoElement, channels: Channels, remoteC
 
   video.tabIndex = 0;
   const active = { passive: false } as const;
-  video.addEventListener('pointermove', onPointerMove);
+  video.addEventListener(moveEvent, onPointerMove as EventListener);
   video.addEventListener('pointerdown', onPointerDown);
   video.addEventListener('pointerup', onPointerUp);
   video.addEventListener('contextmenu', noMenu);
@@ -422,7 +449,8 @@ export function attachInput(video: HTMLVideoElement, channels: Channels, remoteC
   window.addEventListener('focus', pushClipboard);
 
   return () => {
-    video.removeEventListener('pointermove', onPointerMove);
+    video.removeEventListener(moveEvent, onPointerMove as EventListener);
+    if (moveTimer) clearTimeout(moveTimer);
     video.removeEventListener('pointerdown', onPointerDown);
     video.removeEventListener('pointerup', onPointerUp);
     video.removeEventListener('contextmenu', noMenu);

@@ -1,10 +1,12 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { Logo } from '@/components/Logo';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { LangSwitch } from '@/components/LangSwitch';
 import { api } from '@/lib/api';
+import { fmt, useLang } from '@/lib/i18n';
 
 /** Where to go after logging in: back to a connect page or invite that sent us here, else the dashboard. */
 function safeNext(next: string | null) {
@@ -20,35 +22,143 @@ interface InvitePreview {
   invitedBy: string | null;
 }
 
-const COPY: Record<'login' | 'signup', { title: string; headline: ReactNode; lede: string; submit: string; busy: string; switchText: string; switchLink: string; path: string }> = {
-  login: {
-    title: 'Log in',
-    headline: (
-      <>
-        Welcome back
-      </>
-    ),
-    lede: 'Your desktops are where you left them.',
-    submit: 'Log in',
-    busy: 'Logging in…',
-    switchText: 'New here?',
-    switchLink: 'Create a free account',
-    path: '/api/login',
-  },
-  signup: {
-    title: 'Sign up',
-    headline: (
-      <>
-        Create your account
-      </>
-    ),
-    lede: 'Free during the beta. Add your first desktop in a minute.',
-    submit: 'Create account',
-    busy: 'Creating your account…',
-    switchText: 'Have an account?',
-    switchLink: 'Log in',
-    path: '/api/signup',
-  },
+export const AUTH_EN = {
+  'login.title': 'Log in',
+  'login.h1': 'Welcome',
+  'login.h2': 'back.',
+  'login.lede': 'Your desktops are where you left them.',
+  'login.submit': 'Log in',
+  'login.busy': 'Logging in…',
+  'login.switchText': 'New here?',
+  'login.switchLink': 'Create a free account',
+  'signup.title': 'Sign up',
+  'signup.h1': 'Get on',
+  'signup.h2': 'track.',
+  'signup.lede': 'Free during the beta. Add your first desktop in a minute.',
+  'signup.submit': 'Create account',
+  'signup.busy': 'Creating your account…',
+  'signup.switchText': 'Have an account?',
+  'signup.switchLink': 'Log in',
+  back: '← Back to site',
+  email: 'Email',
+  password: 'Password',
+  cantLogin: 'Can’t log in?',
+  show: 'Show',
+  hide: 'Hide',
+  showPw: 'Show password',
+  hidePw: 'Hide password',
+  ruleLen: 'At least {n} characters',
+  ruleNotEmail: 'Not your email address',
+  errLen: 'Use at least {n} characters for the password.',
+  errEmail: 'Don’t use your email address as the password.',
+  helpNoMail: 'This server can’t send email, so passwords can’t be reset by email. Ask the person who runs this rdesk service to reset yours.',
+  helpMail: 'Forgot your password? {link}.',
+  helpMailLink: 'Get a reset link by email',
+  beta: ' · free during the beta.',
+  helpCenter: 'Help center',
+  oss: 'Open source · AGPLv3',
+  inviteBy: '{who} invited you to {ws}',
+  inviteYou: 'You are invited to {ws}',
+  inviteLogin: 'as {role}. Log in with {email} to join.',
+  inviteSignup: 'as {role}. Sign up with {email} to join.',
+  'show.t1': 'Remote that feels',
+  'show.t2': 'local.',
+  'show.lede': 'The pointer is drawn on your side, so it never waits for the network. The agent only dials out, and the key in your link never reaches the server.',
+  'show.chips': 'Direct WebRTC|Up to 60 fps|End-to-end encrypted|No open ports',
+  'show.route': 'direct · 18 ms',
+};
+type AuthKey = keyof typeof AUTH_EN;
+
+export const AUTH_ZH: Partial<Record<AuthKey, string>> = {
+  'login.title': '登录',
+  'login.h1': '欢迎',
+  'login.h2': '回来。',
+  'login.lede': '你的桌面都还在原处。',
+  'login.submit': '登录',
+  'login.busy': '正在登录…',
+  'login.switchText': '第一次来？',
+  'login.switchLink': '免费创建账号',
+  'signup.title': '注册',
+  'signup.h1': '准备',
+  'signup.h2': '出发。',
+  'signup.lede': '测试期免费，一分钟加好第一台桌面。',
+  'signup.submit': '创建账号',
+  'signup.busy': '正在创建账号…',
+  'signup.switchText': '已有账号？',
+  'signup.switchLink': '登录',
+  back: '← 返回首页',
+  email: '邮箱',
+  password: '密码',
+  cantLogin: '登录不了？',
+  show: '显示',
+  hide: '隐藏',
+  showPw: '显示密码',
+  hidePw: '隐藏密码',
+  ruleLen: '至少 {n} 个字符',
+  ruleNotEmail: '不能和邮箱相同',
+  errLen: '密码至少需要 {n} 个字符。',
+  errEmail: '不要用邮箱地址当密码。',
+  helpNoMail: '这台服务器不能发邮件，所以无法通过邮件重置密码。请联系运营这个 rdesk 服务的人帮你重置。',
+  helpMail: '忘记密码？{link}。',
+  helpMailLink: '通过邮件获取重置链接',
+  beta: ' · 测试期免费。',
+  helpCenter: '帮助中心',
+  oss: '开源 · AGPLv3',
+  inviteBy: '{who} 邀请你加入 {ws}',
+  inviteYou: '你被邀请加入 {ws}',
+  inviteLogin: '角色为 {role}。请用 {email} 登录后加入。',
+  inviteSignup: '角色为 {role}。请用 {email} 注册后加入。',
+  'show.t1': '远程，快得像',
+  'show.t2': '本地。',
+  'show.lede': '指针在你这边绘制，不等网络。agent 只往外连，链接里的密钥不会到达服务器。',
+  'show.chips': 'WebRTC 直连|最高 60 帧|端到端加密|零开放端口',
+  'show.route': '直连 · 18 ms',
+};
+
+export const AUTH_RU: Partial<Record<AuthKey, string>> = {
+  'login.title': 'Вход',
+  'login.h1': 'С возвращением',
+  'login.h2': 'снова.',
+  'login.lede': 'Ваши рабочие столы там же, где вы их оставили.',
+  'login.submit': 'Войти',
+  'login.busy': 'Входим…',
+  'login.switchText': 'Впервые здесь?',
+  'login.switchLink': 'Создать бесплатный аккаунт',
+  'signup.title': 'Регистрация',
+  'signup.h1': 'На старт,',
+  'signup.h2': 'внимание.',
+  'signup.lede': 'Бесплатно во время беты. Первый рабочий стол — за минуту.',
+  'signup.submit': 'Создать аккаунт',
+  'signup.busy': 'Создаём аккаунт…',
+  'signup.switchText': 'Уже есть аккаунт?',
+  'signup.switchLink': 'Войти',
+  back: '← На сайт',
+  email: 'Email',
+  password: 'Пароль',
+  cantLogin: 'Не получается войти?',
+  show: 'Показать',
+  hide: 'Скрыть',
+  showPw: 'Показать пароль',
+  hidePw: 'Скрыть пароль',
+  ruleLen: 'Не короче {n} символов',
+  ruleNotEmail: 'Не совпадает с email',
+  errLen: 'Пароль должен быть не короче {n} символов.',
+  errEmail: 'Не используйте email в качестве пароля.',
+  helpNoMail: 'Этот сервер не умеет отправлять письма, поэтому сбросить пароль по почте нельзя. Попросите того, кто управляет этим сервисом rdesk, сбросить его.',
+  helpMail: 'Забыли пароль? {link}.',
+  helpMailLink: 'Получите ссылку для сброса по почте',
+  beta: ' · бесплатно во время беты.',
+  helpCenter: 'Справка',
+  oss: 'Открытый код · AGPLv3',
+  inviteBy: '{who} приглашает вас в {ws}',
+  inviteYou: 'Вас приглашают в {ws}',
+  inviteLogin: 'с ролью {role}. Войдите как {email}, чтобы присоединиться.',
+  inviteSignup: 'с ролью {role}. Зарегистрируйтесь как {email}, чтобы присоединиться.',
+  'show.t1': 'Удалённо, но как',
+  'show.t2': 'локально.',
+  'show.lede': 'Указатель рисуется на вашей стороне и не ждёт сети. Агент только подключается наружу, а ключ из ссылки не попадает на сервер.',
+  'show.chips': 'Прямой WebRTC|До 60 к/с|Сквозное шифрование|Без открытых портов',
+  'show.route': 'напрямую · 18 мс',
 };
 
 const field = 'h-12 text-base';
@@ -58,7 +168,9 @@ const field = 'h-12 text-base';
  * sits at the bottom of the screen, where a thumb reaches it.
  */
 export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
-  const c = COPY[mode];
+  const { lang, setLang, t } = useLang(AUTH_EN, { zh: AUTH_ZH, ru: AUTH_RU });
+  const m = (k: 'title' | 'h1' | 'h2' | 'lede' | 'submit' | 'busy' | 'switchText' | 'switchLink') => t(`${mode}.${k}`);
+  const [mail, setMail] = useState<boolean | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [show, setShow] = useState(false);
@@ -87,25 +199,34 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
   const lockEmail = mode === 'signup' && !!invite;
 
   useEffect(() => {
-    document.title = `${c.title} · rdesk`;
+    document.title = `${m('title')} · rdesk`;
     setError('');
     setHelp(false);
-  }, [c.title]);
+  }, [mode, lang]);
+
+  // Whether "Can't log in?" can offer a reset link by email.
+  useEffect(() => {
+    if (!help || mail !== null) return;
+    api<{ mail: boolean }>('GET', '/api/auth-options').then(
+      (o) => setMail(o.mail),
+      () => setMail(false),
+    );
+  }, [help, mail]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (mode === 'signup' && password.length < MIN_PASSWORD) {
-      setError(`Use at least ${MIN_PASSWORD} characters for the password.`);
+      setError(t('errLen').replace('{n}', String(MIN_PASSWORD)));
       return;
     }
     if (mode === 'signup' && notEmail === false) {
-      setError('Don’t use your email address as the password.');
+      setError(t('errEmail'));
       return;
     }
     setBusy(true);
     setError('');
     try {
-      await api('POST', c.path, { email, password });
+      await api('POST', mode === 'login' ? '/api/login' : '/api/signup', { email, password });
       const to = safeNext(next);
       // A connect page is a full page load (it reads the session cookie on its websocket).
       if (to.startsWith('/c/')) location.assign(to);
@@ -144,8 +265,9 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
           <Logo />
         </Link>
         <span className="flex-1" />
-        <Link to="/welcome" className="text-sm font-semibold text-ink-muted hover:text-ink">
-          ← Back to site
+        <LangSwitch lang={lang} onChange={setLang} />
+        <Link to="/welcome" className="hidden text-sm font-semibold text-ink-muted hover:text-ink sm:inline">
+          {t('back')}
         </Link>
       </header>
 
@@ -153,31 +275,31 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
         <div className="grid flex-1 content-center gap-6 py-8 sm:flex-none sm:py-0">
           <nav aria-label="Account" className="order-2 grid grid-cols-2 gap-0.5 rounded-[11px] bg-[#ececE7] p-[3px] dark:bg-muted">
             <Link to={`/login${keep}`} className={seg(mode === 'login')} aria-current={mode === 'login' ? 'page' : undefined}>
-              Log in
+              {t('login.title')}
             </Link>
             <Link to={`/signup${keep}`} className={seg(mode === 'signup')} aria-current={mode === 'signup' ? 'page' : undefined}>
-              Sign up
+              {t('signup.title')}
             </Link>
           </nav>
 
           {invite && (
             <p role="note" className="order-3 rounded-xl bg-tally px-3.5 py-3 text-sm leading-5 text-on-tally">
-              <b>
-                {invite.invitedBy ? `${invite.invitedBy} invited you` : 'You are invited'} to {invite.workspace}
-              </b>{' '}
-              as {invite.role}. {mode === 'signup' ? 'Sign up' : 'Log in'} with <b>{invite.email}</b> to join.
+              <b>{fmt(t(invite.invitedBy ? 'inviteBy' : 'inviteYou'), { who: invite.invitedBy, ws: invite.workspace })}</b>{' '}
+              {fmt(t(mode === 'signup' ? 'inviteSignup' : 'inviteLogin'), { role: invite.role, email: <b>{invite.email}</b> })}
             </p>
           )}
 
           <div className="order-1 grid gap-1.5">
-            <h1 className="display text-[32px] sm:text-[36px]">{c.headline}</h1>
-            <p className="text-[15px] text-ink-muted">{c.lede}</p>
+            <h1 className="display text-[32px] sm:text-[36px]">
+              {m('h1')} {m('h2')}
+            </h1>
+            <p className="text-[15px] text-ink-muted">{m('lede')}</p>
           </div>
 
-          <div className="order-4 grid gap-4 sm:gap-[18px]">
+          <div className="grid gap-4 sm:gap-[18px]">
             <div className="grid gap-2">
               <Label htmlFor="email" className="text-[13px] font-semibold">
-                Email
+                {t('email')}
               </Label>
               <Input
                 id="email"
@@ -194,11 +316,11 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
             <div className="grid gap-2">
               <div className="flex items-baseline justify-between gap-3">
                 <Label htmlFor="password" className="text-[13px] font-semibold">
-                  Password
+                  {t('password')}
                 </Label>
                 {mode === 'login' && (
                   <button type="button" className="text-[13px] text-ink-muted underline-offset-4 hover:text-ink hover:underline" aria-expanded={help} onClick={() => setHelp((h) => !h)}>
-                    Can’t log in?
+                    {t('cantLogin')}
                   </button>
                 )}
               </div>
@@ -218,22 +340,30 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
                 <button
                   type="button"
                   className="absolute top-2 right-2 h-8 rounded-md bg-surface-sunken px-2.5 text-xs font-semibold text-ink-muted hover:text-ink"
-                  aria-label={show ? 'Hide password' : 'Show password'}
+                  aria-label={show ? t('hidePw') : t('showPw')}
                   aria-pressed={show}
                   onClick={() => setShow((s) => !s)}
                 >
-                  {show ? 'Hide' : 'Show'}
+                  {show ? t('hide') : t('show')}
                 </button>
               </div>
               {mode === 'signup' && (
                 <p id="password-rule" className="grid gap-1.5 pt-1">
-                  {rule(longEnough || null, `At least ${MIN_PASSWORD} characters`)}
-                  {rule(notEmail, 'Not your email address')}
+                  {rule(longEnough || null, t('ruleLen').replace('{n}', String(MIN_PASSWORD)))}
+                  {rule(notEmail, t('ruleNotEmail'))}
                 </p>
               )}
-              {help && (
+              {help && mail !== null && (
                 <p id="login-help" className="rounded-lg bg-tally/20 px-3 py-2.5 text-sm text-ink">
-                  Passwords can’t be reset by email yet. Ask the person who runs this rdesk service to reset yours.
+                  {mail
+                    ? fmt(t('helpMail'), {
+                        link: (
+                          <Link to={`/forgot-password${email ? `?email=${encodeURIComponent(email)}` : ''}`} className="font-semibold text-ink underline underline-offset-4">
+                            {t('helpMailLink')}
+                          </Link>
+                        ),
+                      })
+                    : t('helpNoMail')}
                 </p>
               )}
             </div>
@@ -247,32 +377,32 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
 
         <div className="grid gap-3.5 sm:mt-7">
           <Button type="submit" variant="live" className="h-12 w-full text-[15px]" disabled={busy}>
-            {busy ? c.busy : c.submit}
+            {busy ? m('busy') : m('submit')}
           </Button>
           <p className="text-center text-sm text-ink-muted sm:text-left">
-            {c.switchText}{' '}
+            {m('switchText')}{' '}
             <Link to={other} className="font-semibold text-ink underline decoration-tally decoration-2 underline-offset-4">
-              {c.switchLink}
+              {m('switchLink')}
             </Link>
-            <span className="hidden sm:inline">{mode === 'login' && ' · free during the beta.'}</span>
+            <span className="hidden sm:inline">{mode === 'login' && t('beta')}</span>
           </p>
         </div>
       </form>
 
       <footer className="hidden flex-wrap gap-4 text-xs text-ink-muted sm:flex">
         <Link to="/help" className="hover:text-ink">
-          Help center
+          {t('helpCenter')}
         </Link>
-        <span>Open source · AGPLv3</span>
+        <span>{t('oss')}</span>
       </footer>
     </div>
-      <Showcase />
+      <Showcase t={t} />
     </div>
   );
 }
 
 /** The dark panel beside the form on wide screens: the product in one picture. */
-function Showcase() {
+function Showcase({ t }: { t: (k: AuthKey) => string }) {
   return (
     <aside className="relative hidden flex-[1.1] flex-col justify-center overflow-hidden rounded-3xl bg-[#111113] p-14 text-[#f4f4f4] lg:flex" aria-hidden>
       <span className="pointer-events-none absolute -top-32 -right-32 size-[420px] rounded-full bg-[radial-gradient(circle,rgba(255,212,0,0.28),rgba(255,212,0,0)_70%)]" />
@@ -285,7 +415,7 @@ function Showcase() {
               <span className="size-2.5 rounded-full bg-[#3a3a3f]" />
             </span>
             <span className="flex-1" />
-            <span className="rounded-full bg-tally/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-tally">direct · 18 ms</span>
+            <span className="rounded-full bg-tally/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-tally">{t('show.route')}</span>
           </div>
           <div className="relative aspect-video overflow-hidden rounded-[10px] bg-[linear-gradient(135deg,#1d2b3a,#2c4257)]">
             <span className="absolute top-[12%] left-[34%] h-[60%] w-[56%] rounded-md bg-[#e8ecf1] shadow-[0_10px_24px_rgba(0,0,0,0.3)]">
@@ -300,19 +430,19 @@ function Showcase() {
         </div>
         <div className="grid gap-2.5">
           <p className="display text-[32px]">
-            Remote that feels <span className="text-tally">local.</span>
+            {t('show.t1')} <span className="text-tally">{t('show.t2')}</span>
           </p>
-          <p className="text-[15px] leading-relaxed text-[#a7a7ad]">
-            The pointer is drawn on your side, so it never waits for the network. The agent only dials out, and the key in your link never reaches the server.
-          </p>
+          <p className="text-[15px] leading-relaxed text-[#a7a7ad]">{t('show.lede')}</p>
         </div>
         <div className="flex flex-wrap gap-2.5">
-          {['Direct WebRTC', 'Up to 60 fps', 'End-to-end encrypted', 'No open ports'].map((t) => (
-            <span key={t} className="inline-flex items-center gap-2 rounded-full border border-[#2a2a2e] bg-[#1b1b1e] px-3 py-1.5 text-[13px] font-semibold">
-              <span className="size-1.5 rounded-full bg-tally" />
-              {t}
-            </span>
-          ))}
+          {t('show.chips')
+            .split('|')
+            .map((c) => (
+              <span key={c} className="inline-flex items-center gap-2 rounded-full border border-[#2a2a2e] bg-[#1b1b1e] px-3 py-1.5 text-[13px] font-semibold">
+                <span className="size-1.5 rounded-full bg-tally" />
+                {c}
+              </span>
+            ))}
         </div>
       </div>
     </aside>

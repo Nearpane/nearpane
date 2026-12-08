@@ -149,11 +149,14 @@ server with the service's `TURN_SECRET`:
 sudo TURN_SECRET=<the service's TURN_SECRET> deploy/turn/install-turn.sh --domain turn-hk.rdesk.example.com
 ```
 
-and add the addresses it prints to `TURN_URLS`. Browsers measure every relay
-(the time to get a relay address) while connecting, and use the nearest; the
-names of one relay (say `rdesk.example.com` for UDP and `turn.rdesk.example.com`
-for TLS) are grouped by the address they lead to. Remote machines get every
-relay in the list.
+and add the relay it prints to `TURN_RELAYS`, under a name people recognise
+(`Singapore=turn:…,turn:…;Hong Kong=turn:…`). Each person picks a relay in
+their account (Account → Relay), or leaves it at *Nearest*: the browser then
+measures every relay (the time to get a relay address) while connecting, and
+uses the nearest; the names of one relay (say `rdesk.example.com` for UDP and
+`turn.rdesk.example.com` for TLS) are grouped by the address they lead to.
+Remote machines get the same relays as the browser. `TURN_URLS`, the older
+setting without names, still works: each host in it is a relay named after it.
 
 **Server on a private network** (DNS pointing at a LAN address): Let's Encrypt
 can't reach it, so install with `--lan`. Caddy then issues the certificates from
@@ -240,8 +243,11 @@ docker build -f apps/web/Dockerfile -t rdesk-web .
 - **`postgres`:** a StatefulSet.
 - **An Ingress for Traefik:** API paths go to `api`, everything else to
   `web`, on one domain.
-- **`turn.yaml`:** optional. coturn on the host network of one node, because
-  TURN needs a large UDP port range that a Service can't expose.
+- **`turn.yaml`:** optional. A DaemonSet: coturn on the host network of every
+  node labelled `rdesk/turn=true`, because TURN needs a large UDP port range
+  that a Service can't expose. List each of those nodes in `TURN_RELAYS`.
+  Replacing the earlier single-relay Deployment: delete it first
+  (`kubectl -n rdesk delete deployment turn`), or both bind port 3478.
 
 ```bash
 cd deploy/k8s
@@ -298,8 +304,9 @@ dashboard). Roles: *owner* (everything, including deleting the team and
 changing owners), *admin* (members except owners; adding, configuring, moving
 and removing desktops), *member* (see and connect to the team's desktops).
 People join through an invite link the dashboard creates for an email address
-(valid 7 days, once, only for the account with that email; there is no mail
-sending yet, so you pass the link on). A team keeps at least one owner.
+(valid 7 days, once, only for the account with that email; you pass the link
+on. Where the server sends mail, the account must have confirmed that address
+first). A team keeps at least one owner.
 Deleting a team takes its desktops out of the account; their connect links keep
 working.
 
@@ -347,6 +354,47 @@ as before (link only).
 - **Account** (`/account`): signed-in browsers (sign out one or all others),
   change password (signs out the others), change email, delete the account.
   Deleting is refused while you are the last owner of a team others are in.
+  Also the personal workspace's plan and usage.
+
+**Email.** With `SMTP_URL` (`smtp://user:password@host:587` or `smtps://…:465`),
+`MAIL_FROM` and `PUBLIC_URL` (the address links point to) set, the server
+emails a confirmation link after sign-up and email changes (the old address is
+told about the change), and "Can't log in?" offers a password reset link
+(valid an hour, single use; it signs out every browser). Links carry their
+token after `#`, like connect links. Without `SMTP_URL`, emails are only
+written to the log, password reset by email is off, and nothing waits for a
+confirmed address.
+
+**Plans and the relay.** Each workspace has a plan (`apps/server/src/plans/plans.ts`):
+
+| | Desktops | People per team | Share links per desktop | Relay |
+|---|---|---|---|---|
+| free | 2 | 3 | 3 | no |
+| pro | 10 | 5 | 20 | 20 GB/month |
+| team | 50 | 50 | 50 | 100 GB/month |
+
+The limits are checked when adding, enrolling and moving desktops, inviting
+people (pending invites count) and creating share links; the API answers 402
+with a message the dashboard shows. The team page and the account page show
+the plan and usage. There is no billing: an operator sets plans by hand,
+where the service runs:
+
+```bash
+node dist/cli.js plans
+node dist/cli.js workspaces someone@example.com
+node dist/cli.js set-plan someone@example.com pro      # their personal workspace
+node dist/cli.js set-plan <workspace-id> team
+# on Kubernetes: kubectl -n rdesk exec deploy/api -c api -- node dist/cli.js …
+```
+
+`RELAY_POLICY` decides who gets TURN credentials: `all` (every session; the
+default, as before), `plan` (only workspaces whose plan includes relay, that
+have it switched on, and haven't used up the month's allowance; desktops in no
+workspace never do), or `off` (direct connections only). Browsers report how
+media flows (direct or relay) and how many bytes went over it every 10
+seconds; relay bytes count against the workspace's month (UTC), and each
+session's path shows in the desktop's history. The count trusts the browser,
+so it is an allowance, not billing-grade metering.
 
 
 ## Single-file agent (Linux)
@@ -555,13 +603,39 @@ Agents update themselves from builds CI signed:
 
 ## Measuring latency
 
+The viewer times every video frame from capture on the remote to its display
+here. Once a second the agent says when the frame it last sent was captured,
+on the page's clock (matched to the agent's through the data-channel RTT
+probes, `"at"` in the pong), and the page dates the other frames from their
+RTP timestamps (`requestVideoFrameCallback`; Chromium and Safari). The stats
+overlay (ⓘ, or Ctrl+Alt+Shift+S) shows it as
+`latency 48 ms (p95 70) = net 30 + decode 12 + display 6`: *net* is capture,
+encoding, sending and the network, *decode* the jitter buffer and decoder,
+*display* the compositor. It counts only frames that change: move something
+on the remote. The clocks are matched assuming the path is as slow one way as
+the other, so on an asymmetric path the figure is off by half the difference.
+The overlay also shows RTT, fps, bitrate, loss and jitter-buffer delay (and
+the sound's bitrate and level).
+
+To compare changes, `bench/latency.mjs` runs a headless Chrome viewer through
+a list of network conditions (netem on `lo` when everything runs on this
+machine, via sudo) and prints a table:
+
+```bash
+node bench/latency.mjs --link "$(RDESK_PROFILE=dev agent/target/debug/rdesk-agent link)" --animate :20 --out bench/run.json
+```
+
+`--animate :20` opens `bench/clock.html` on the remote display so every frame
+changes; `--scenarios off,25ms/0%,75ms/1%,75ms/2%/3mbit` (the default) picks
+the conditions; `--no-netem` measures the link as it is. Headless Chrome
+decodes in software, so *decode* is higher than in a normal browser.
+
+Glass to glass, including the screens, still needs a camera:
+
 1. `sudo bench/netem.sh on eth0 75ms 1%` on both ends (≈150 ms RTT, 2% loss).
 2. Open `bench/clock.html` on the remote desktop and locally, side by side.
 3. Film both at 240 fps; the clock difference is glass-to-glass latency.
 4. Compare against RDP / RustDesk under the same conditions.
-
-The client's stats overlay (ⓘ, or Ctrl+Alt+Shift+S) shows RTT, fps, bitrate, loss
-and jitter-buffer delay (and the sound's bitrate and level).
 
 **Connection menu.** The dot in the toolbar is green, amber or red for the round
 trip and packet loss. The menu also picks the route (direct or relay), a smaller
@@ -597,7 +671,13 @@ doesn't cut the sound.
   agent streams at `--fps` (30) under `--bitrate-kbps` (4000); once the link
   proves to be a fast local network (RTT under 20 ms, no loss, for 5 s) it
   switches to `--fast-fps` (60) and `--fast-bitrate-kbps` (20000), and back
-  if that stops being true; the overlay then shows "(LAN)". On Windows,
+  if that stops being true; the overlay then shows "(LAN)". There x264 also
+  switches to one slice per core (no delay added; over the internet it keeps
+  one slice in one thread, as a lost slice of a keyframe would leave a
+  garbled area). An internet path whose bitrate sits at the cap for 10 s with
+  no loss and no queue gets twice the frame rate and bitrate (within the LAN
+  values) until the first congestion, or three intervals with loss or a
+  growing queue; the overlay shows "(more)". On Windows,
   colours are converted on the GPU (`d3d11convert` to NV12) when the GPU
   can, so only 12 bits per pixel are copied to system memory.
 - **Encoders**: `--encoder auto` (the default) uses the GPU's H.264 encoder

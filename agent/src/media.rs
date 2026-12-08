@@ -125,8 +125,10 @@ impl Peer {
     }
 
     pub fn start(sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Self> {
+        CAPTURED.store(true, std::sync::atomic::Ordering::Relaxed);
         let EncoderDesc { launch: enc, format: fmt, unit: bitrate_unit, name: encoder_name, hardware } = encoder_desc(opts)?;
-        let gop = opts.fps * 10; // long GOP; browsers request keyframes via PLI when needed
+        // Long GOP (10 s at the fastest rate); browsers request keyframes via PLI when needed.
+        let gop = opts.fast_fps.max(opts.fps) * 10;
         // Nothing past the converter may hold a capture buffer, so the queue
         // comes after it. ximagesrc's buffers are shared memory tied to its X
         // connection; restarting it for a resize opens a new one, and a buffer
@@ -154,7 +156,7 @@ impl Peer {
              ! videoconvert name=convert n-threads=0 ! video/x-raw,format={fmt} \
              ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream \
              ! {enc} \
-             ! h264parse ! rtph264pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
+             ! h264parse ! rtph264pay name=pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
              ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 \
              ! webrtc.{audio_branch}",
             src = opts.desktop.capture_source(),
@@ -342,15 +344,23 @@ impl Peer {
         pipeline.set_state(gst::State::Playing)?;
         let enc = pipeline.by_name("enc").context("encoder missing")?;
         let fps_caps = pipeline.by_name("fps").context("fps capsfilter missing")?;
+        let fast_fps = opts.desktop.refresh_rate().map_or(opts.fast_fps, |hz| opts.fast_fps.min(hz)).max(opts.fps);
+        let fast_max_kbps = opts.fast_bitrate_kbps.max(opts.bitrate_kbps);
         let enc = EncCtl {
-            enc: enc.downgrade(),
+            pipeline: pipeline.downgrade(),
+            x264: enc.factory().is_some_and(|f| f.name() == "x264enc"),
+            gop,
             unit: bitrate_unit,
             max_kbps: opts.bitrate_kbps,
             fps_caps: fps_caps.downgrade(),
             audio: pipeline.by_name("aenc").map(|a| a.downgrade()),
             fps: opts.fps,
-            fast_fps: opts.fast_fps.max(opts.fps),
-            fast_max_kbps: opts.fast_bitrate_kbps.max(opts.bitrate_kbps),
+            // Frames beyond the display's refresh rate would only repeat.
+            fast_fps,
+            fast_max_kbps,
+            // Twice the defaults, within the LAN's.
+            boost_fps: (opts.fps * 2).min(fast_fps).max(opts.fps),
+            boost_max_kbps: (opts.bitrate_kbps * 2).min(fast_max_kbps).max(opts.bitrate_kbps),
         };
         spawn_rate_control(sid, &webrtc, enc, links.active_dc.clone(), mouse_dc, pinger, view);
         Ok(Self { pipeline, webrtc })
@@ -382,6 +392,41 @@ impl Drop for Peer {
     }
 }
 
+/// A resize is under way that ends with the agent restarting (see
+/// `Desktop::restarts_after_resize`): new sessions wait for the new process.
+pub static RESIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This process has captured the screen. Until it has, a display mode change
+/// needs no restart even where `Desktop::restarts_after_resize` (capture in a
+/// process breaks only across a change it lived through).
+pub static CAPTURED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Size the screen for a browser about to stream (its window size came with
+/// its "auth"), before the stream starts. Returns whether the agent must
+/// restart to capture the new size (then `RESIZING` stays set).
+pub fn fit_before_stream(desktop: &dyn Desktop, w: u32, h: u32) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (w, h) = display::normalize(w, h);
+    let before = desktop.screen_size().ok();
+    // Close enough: the browser asks again only past 32 px.
+    if before.is_some_and(|(bw, bh)| bw.abs_diff(w) <= 32 && bh.abs_diff(h) <= 32) {
+        return false;
+    }
+    let layout = desktop.layout_changes();
+    let restarts = desktop.restarts_after_resize() && CAPTURED.load(Relaxed);
+    RESIZING.store(restarts, Relaxed);
+    let result = desktop.resize(w, h);
+    let changed = result.as_ref().is_ok_and(|s| Some(*s) != before) || desktop.layout_changes() != layout;
+    match &result {
+        Ok((rw, rh)) => tracing::info!("screen sized to {rw}x{rh} for the browser before streaming"),
+        Err(e) => tracing::warn!("resize failed: {e:#}"),
+    }
+    if !(restarts && changed) {
+        RESIZING.store(false, Relaxed);
+    }
+    restarts && changed
+}
+
 /// Lowest bitrate the controller will go to.
 const MIN_KBPS: u32 = 300;
 
@@ -390,10 +435,39 @@ const MIN_KBPS: u32 = 300;
 /// network path, so a filling bottleneck queue shows up here; it is
 /// unreliable, so a lost probe yields no sample instead of a retransmit delay.
 /// (Browsers' RTCP receiver reports carry no usable RTT for us.)
+///
+/// The pong also says when the ping arrived on the browser's clock
+/// (`"at"`, its performance.now()), which gives the offset between the two
+/// clocks: see `ClockSync`.
 struct Pinger {
     /// Origin for probe timestamps.
     epoch: std::time::Instant,
     samples: Mutex<Vec<f64>>,
+    clock: Mutex<ClockSync>,
+}
+
+/// Offset from this agent's probe clock to the browser's, NTP-style: a probe
+/// sent at a1 and answered at a2 reached the browser at b, so b - (a1+a2)/2,
+/// assuming it took as long each way. The probe with the lowest round trip of
+/// the last few seconds is the least delayed by queues, so it is the one used.
+#[derive(Default)]
+struct ClockSync {
+    /// (received at, rtt, offset), all in ms.
+    recent: std::collections::VecDeque<(f64, f64, f64)>,
+}
+
+impl ClockSync {
+    const KEEP_MS: f64 = 10_000.0;
+    fn add(&mut self, now: f64, rtt: f64, offset: f64) {
+        self.recent.push_back((now, rtt, offset));
+        while self.recent.front().is_some_and(|s| now - s.0 > Self::KEEP_MS) {
+            self.recent.pop_front();
+        }
+    }
+    /// Browser time minus agent time, in ms.
+    fn offset(&self) -> Option<f64> {
+        self.recent.iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|s| s.2)
+    }
 }
 
 impl Pinger {
@@ -401,16 +475,25 @@ impl Pinger {
         Self {
             epoch: std::time::Instant::now(),
             samples: Mutex::default(),
+            clock: Mutex::default(),
         }
     }
     fn now_ms(&self) -> f64 {
         self.epoch.elapsed().as_secs_f64() * 1000.0
     }
-    fn pong(&self, ts: f64) {
-        let rtt = (self.now_ms() - ts) / 1000.0;
+    /// `at`: when the browser got the ping, on its clock.
+    fn pong(&self, ts: f64, at: Option<f64>) {
+        let now = self.now_ms();
+        let rtt = (now - ts) / 1000.0;
         if (0.0..10.0).contains(&rtt) {
             self.samples.lock().unwrap().push(rtt);
+            if let Some(at) = at {
+                self.clock.lock().unwrap().add(now, now - ts, at - (ts + now) / 2.0);
+            }
         }
+    }
+    fn clock_offset(&self) -> Option<f64> {
+        self.clock.lock().unwrap().offset()
     }
     /// Lowest RTT since the last call; the minimum filters scheduling noise.
     fn take(&self) -> Option<f64> {
@@ -421,9 +504,39 @@ impl Pinger {
     }
 }
 
+/// When the last frame sent was captured, on the browser's clock:
+/// `{"t":"clock","rtp":<its RTP timestamp>,"ms":<browser performance.now()>}`.
+/// With it the browser dates every frame from its RTP timestamp and measures
+/// capture-to-screen latency (apps/web/src/remote/latency.ts). None until the
+/// clocks are matched (browsers that send no `at` in pongs never are).
+fn capture_clock(pay: &gst::Element, pinger: &Pinger) -> Option<Value> {
+    let offset = pinger.clock_offset()?;
+    let stats = pay.property::<gst::Structure>("stats");
+    let rtp = stats.get::<u32>("timestamp").ok()?;
+    let base = stats.get::<u32>("timestamp-offset").ok()?;
+    let rate = stats.get::<u32>("clock-rate").ok().filter(|r| *r > 0)? as u64;
+    // RTP time is the offset plus the frame's running time, which comes from
+    // its timestamp, set at capture. Its age is then where RTP time would be
+    // now, less the frame's (wrapping: the 32-bit counter rolls over).
+    let now = pay.current_running_time()?.nseconds();
+    let now_rtp = base.wrapping_add((now as u128 * rate as u128 / 1_000_000_000) as u32);
+    let age_ms = now_rtp.wrapping_sub(rtp) as i32 as f64 * 1000.0 / rate as f64;
+    if !(-1.0..10_000.0).contains(&age_ms) {
+        return None; // nothing sent lately (a still screen sends a frame a second)
+    }
+    let ms = pinger.now_ms() - age_ms + offset;
+    Some(json!({ "t": "clock", "rtp": rtp, "ms": (ms * 1000.0).round() / 1000.0 }))
+}
+
 /// Encoder handle plus what's needed to drive its bitrate.
 struct EncCtl {
-    enc: gst::glib::WeakRef<gst::Element>,
+    /// The pipeline; its encoder is the element named "enc" (it may be
+    /// replaced, see `swap_x264`).
+    pipeline: gst::glib::WeakRef<gst::Pipeline>,
+    /// The encoder is x264, which a LAN switches to one slice per core.
+    x264: bool,
+    /// Keyframe interval in frames.
+    gop: u32,
     /// Bits per second per unit of the encoder's `bitrate` property.
     unit: u32,
     max_kbps: u32,
@@ -436,9 +549,17 @@ struct EncCtl {
     /// Frame rate and bitrate cap on a fast local network.
     fast_fps: u32,
     fast_max_kbps: u32,
+    /// Frame rate and bitrate cap on an internet path with room to spare
+    /// (`rate::Boost`).
+    boost_fps: u32,
+    boost_max_kbps: u32,
 }
 
 impl EncCtl {
+    fn encoder(&self) -> Option<gst::Element> {
+        self.pipeline.upgrade()?.by_name("enc")
+    }
+
     fn set_fps(&self, fps: u32) {
         if let Some(f) = self.fps_caps.upgrade() {
             // Capture and encoder renegotiate; the encoder restarts with a keyframe.
@@ -528,11 +649,13 @@ fn spawn_rate_control(
         // shaped by what the viewer prefers.
         let (mut cur_fps, mut cur_max) = (enc.fps, enc.max_kbps);
         let mut fast = rate::FastLink::default();
+        let mut boost = rate::Boost::default();
         let can_go_faster = enc.fast_fps > enc.fps || enc.fast_max_kbps > enc.max_kbps;
+        let can_boost = enc.boost_fps > enc.fps || enc.boost_max_kbps > enc.max_kbps;
         let open = |dc: &WebRTCDataChannel| dc.ready_state() == gst_webrtc::WebRTCDataChannelState::Open;
         for n in 1u64.. {
             std::thread::sleep(std::time::Duration::from_millis(1000 / PROBES_PER_TICK as u64));
-            let (Some(webrtc), Some(encoder)) = (webrtc.upgrade(), enc.enc.upgrade()) else { return };
+            let (Some(webrtc), Some(encoder)) = (webrtc.upgrade(), enc.encoder()) else { return };
             if webrtc.current_state() != gst::State::Playing {
                 return;
             }
@@ -541,6 +664,11 @@ fn spawn_rate_control(
             }
             if n % PROBES_PER_TICK as u64 != 0 {
                 continue;
+            }
+            if let Some(msg) = enc.pipeline.upgrade().and_then(|p| p.by_name("pay")).and_then(|p| capture_clock(&p, &pinger)) {
+                if let Some(dc) = dc.lock().unwrap().as_ref().filter(|dc| open(dc)) {
+                    dc.send_string(Some(&msg.to_string()));
+                }
             }
             let Some(fb) = read_feedback(&webrtc) else { continue };
             // Loss over this interval, from cumulative counters.
@@ -553,7 +681,8 @@ fn spawn_rate_control(
             let sample = rate::Sample { loss, rtt };
             let (mut target, verdict) = ctl.update(sample);
             if can_go_faster {
-                match fast.update(sample, verdict) {
+                let changed = fast.update(sample, verdict);
+                match changed {
                     Some(true) => tracing::info!(
                         "[{sid}] fast local network: up to {} fps, {} kbps",
                         enc.fast_fps,
@@ -562,8 +691,31 @@ fn spawn_rate_control(
                     Some(false) => tracing::info!("[{sid}] network slowed down: back to {} fps, {} kbps", enc.fps, enc.max_kbps),
                     None => {}
                 }
+                if let (Some(lan), true, Some(pipeline)) = (changed, enc.x264, enc.pipeline.upgrade()) {
+                    // A LAN loses nothing: one slice per core is safe there.
+                    match swap_x264(&pipeline, applied, enc.gop, lan) {
+                        Ok(()) => tracing::info!("[{sid}] x264: {}", if lan { "one slice per core" } else { "one slice, one thread" }),
+                        Err(e) => tracing::warn!("[{sid}] x264 swap failed: {e:#}"),
+                    }
+                }
             }
-            let (base_fps, base_max) = if fast.is_on() { (enc.fast_fps, enc.fast_max_kbps) } else { (enc.fps, enc.max_kbps) };
+            if fast.is_on() {
+                boost.reset();
+            } else if can_boost {
+                let at_cap = target as f64 >= cur_max as f64 * rate::BOOST_AT_CAP;
+                match boost.update(sample, verdict, at_cap) {
+                    Some(true) => tracing::info!("[{sid}] the path has room: up to {} fps, {} kbps", enc.boost_fps, enc.boost_max_kbps),
+                    Some(false) => tracing::info!("[{sid}] the path is busier: back to {} fps, {} kbps", enc.fps, enc.max_kbps),
+                    None => {}
+                }
+            }
+            let (base_fps, base_max) = if fast.is_on() {
+                (enc.fast_fps, enc.fast_max_kbps)
+            } else if boost.is_on() {
+                (enc.boost_fps, enc.boost_max_kbps)
+            } else {
+                (enc.fps, enc.max_kbps)
+            };
             let (want_fps, want_max) = view.lock().unwrap().apply(base_fps, base_max, enc.fast_fps.max(enc.fps));
             if want_max != cur_max {
                 ctl.set_max(want_max);
@@ -608,6 +760,7 @@ fn spawn_rate_control(
                     "rttMs": rtt.map(|r| (r * 1000.0).round()),
                     "queueMs": ctl.queue_delay().map(|q| (q * 1000.0).round()),
                     "fast": fast.is_on(),
+                    "boost": boost.is_on(),
                 });
                 dc.send_string(Some(&msg.to_string()));
             }
@@ -822,7 +975,7 @@ fn wire_data_channel(
         match v.get("t").and_then(Value::as_str) {
             Some("pong") => {
                 if let Some(ts) = v.get("ts").and_then(Value::as_f64) {
-                    pinger.pong(ts);
+                    pinger.pong(ts, v.get("at").and_then(Value::as_f64));
                 }
             }
             Some("clipimg" | "clip") if !gates.clipboard() => {}
@@ -888,9 +1041,23 @@ fn wire_data_channel(
                 std::thread::spawn(move || {
                     let _one_at_a_time = resizing.lock().unwrap();
                     let before = desktop.screen_size().ok();
+                    let layout = desktop.layout_changes();
                     let (w, h) = display::normalize(w as u32, h as u32);
-                    match desktop.resize(w, h) {
-                        Ok(size) if Some(size) == before => {}
+                    // Where a fresh process has to capture the new size, hold
+                    // off new sessions meanwhile (a virtual display reload can
+                    // take seconds and breaks capture on the way).
+                    let restarts = desktop.restarts_after_resize() && CAPTURED.load(std::sync::atomic::Ordering::Relaxed);
+                    RESIZING.store(restarts, std::sync::atomic::Ordering::Relaxed);
+                    let result = desktop.resize(w, h);
+                    let same = matches!(result, Ok(size) if Some(size) == before) && desktop.layout_changes() == layout;
+                    if restarts && (same || result.is_err()) {
+                        RESIZING.store(false, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    match result {
+                        Ok(_) if same => {}
+                        Ok(_) if restarts => {
+                            let _ = ctl.send(Ctl::RestartAfterResize { sid });
+                        }
                         Ok(_) => {
                             // Restart capture in place; the session stays up.
                             // If that fails, fall back to having the browser reconnect.
@@ -920,6 +1087,45 @@ fn wire_data_channel(
             },
         }
     });
+}
+
+/// The x264 element. `sliced`: one slice per core (threads encode parts of
+/// one frame, so no added delay) for a LAN, where nothing is lost; one slice
+/// and one thread otherwise (see `encoder_desc` for why).
+fn x264_launch(kbps: u32, gop: &str, sliced: bool) -> String {
+    let threads = if sliced { "sliced-threads=true threads=0" } else { "sliced-threads=false threads=1" };
+    format!("x264enc name=enc tune=zerolatency speed-preset=ultrafast {threads} bitrate={kbps} vbv-buf-capacity=150 key-int-max={gop} bframes=0")
+}
+
+/// Replace the running x264 encoder with one set for `sliced` (see
+/// `x264_launch`), between the queue and the caps after it, without stopping
+/// the stream: data is held at the queue while the elements change, the new
+/// encoder starts with a keyframe.
+fn swap_x264(pipeline: &gst::Pipeline, kbps: u32, gop: u32, sliced: bool) -> Result<()> {
+    let old = pipeline.by_name("enc").context("no encoder")?;
+    let upstream = old.static_pad("sink").and_then(|p| p.peer()).context("encoder not linked")?;
+    let downstream = old.static_pad("src").and_then(|p| p.peer()).context("encoder not linked")?;
+    let new = gst::parse::launch(&x264_launch(kbps, &gop.to_string(), sliced))?;
+    let pipeline = pipeline.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    upstream.add_probe(gst::PadProbeType::BLOCK_DOWNSTREAM, move |pad, _| {
+        let swapped = (|| -> Result<()> {
+            let _ = pad.unlink(&old.static_pad("sink").context("old sink")?);
+            let _ = old.static_pad("src").context("old src")?.unlink(&downstream);
+            old.set_state(gst::State::Null)?;
+            pipeline.remove(&old)?;
+            pipeline.add(&new)?;
+            // Linking makes the queue send its caps and segment again.
+            new.static_pad("src").context("new src")?.link(&downstream)?;
+            pad.link(&new.static_pad("sink").context("new sink")?)?;
+            new.sync_state_with_parent()?;
+            Ok(())
+        })();
+        let _ = done_tx.send(swapped);
+        gst::PadProbeReturn::Remove
+    });
+    // A still screen sends a frame a second, so the swap happens within ~1 s.
+    done_rx.recv_timeout(std::time::Duration::from_secs(3)).map_err(|_| anyhow!("no frame came to swap on"))?
 }
 
 /// The encoder part of the pipeline.
@@ -971,10 +1177,9 @@ fn encoder_desc(opts: &MediaOpts) -> Result<EncoderDesc> {
             // seen in Chrome on a Mac as a green top part on a lossy direct
             // path. One slice arrives whole or not at all. It also means fewer
             // packets. Costs encoding speed: 1080p in one thread, ~70 fps here.
-            format!(
-                "x264enc name=enc tune=zerolatency speed-preset=ultrafast sliced-threads=false threads=1 bitrate={kbps} vbv-buf-capacity=150 key-int-max={{gop}} bframes=0 \
-                 ! video/x-h264,profile=constrained-baseline"
-            ),
+            // On a LAN (no loss) the session switches to one slice per core
+            // (`swap_x264`): see `x264_launch`.
+            format!("{} ! video/x-h264,profile=constrained-baseline", x264_launch(kbps, "{gop}", false)),
             // NV12 too: GPU capture paths deliver it, and videoconvert then passes it through.
             "(string){I420,NV12}", // no spaces: parse::launch splits on them
             1000,
@@ -1095,7 +1300,35 @@ mod view_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::pct;
+    use super::{pct, ClockSync, Pinger};
+
+    #[test]
+    fn clock_offset_from_the_fastest_recent_probe() {
+        let mut c = ClockSync::default();
+        assert_eq!(c.offset(), None);
+        c.add(0.0, 80.0, 500.0); // queued: its offset is off by the queueing
+        c.add(1000.0, 20.0, 470.0);
+        c.add(2000.0, 60.0, 490.0);
+        assert_eq!(c.offset(), Some(470.0));
+        // The fast probe ages out; the best of what's left counts.
+        c.add(11_500.0, 40.0, 480.0);
+        assert_eq!(c.offset(), Some(480.0));
+    }
+
+    #[test]
+    fn pong_with_browser_time_gives_offset() {
+        let p = Pinger::new();
+        let sent = p.now_ms();
+        // The browser's clock is 1000 ms ahead; the ping took ~0 ms each way.
+        p.pong(sent, Some(sent + 1000.0));
+        let off = p.clock_offset().unwrap();
+        assert!((off - 1000.0).abs() < 5.0, "{off}");
+        // Pongs from browsers that don't send their time only give RTT.
+        let q = Pinger::new();
+        q.pong(q.now_ms(), None);
+        assert_eq!(q.clock_offset(), None);
+        assert!(q.take().is_some());
+    }
 
     #[test]
     fn percent_encodes_userinfo() {

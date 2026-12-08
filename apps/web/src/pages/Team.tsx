@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import AppShell from '@/components/AppShell';
+import PlanCard from '@/components/PlanCard';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -215,6 +216,8 @@ export default function Team() {
             </CardContent>
           </Card>
         )}
+
+        <PlanCard key={`${id}-${data.members.length + data.invites.length}`} workspaceId={id} manage={admin} personal={false} />
 
         {admin && (
           <Card>

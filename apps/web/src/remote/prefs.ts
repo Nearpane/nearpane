@@ -13,8 +13,11 @@ export interface Prefs {
    */
   picture: 'balanced' | 'sharp' | 'smooth';
   /** A fixed frame rate; null: whatever the link allows. */
-  fps: null | 15 | 30 | 60;
+  fps: null | 15 | 30 | 60 | 120 | 240;
 }
+
+/** Fixed frame rates offered; above 60 only on a fast local network (the agent caps it). */
+export const FPS_CHOICES = [15, 30, 60, 120, 240] as const;
 
 const KEY = 'rdesk.view';
 const DEFAULTS: Prefs = { route: 'auto', scale: 1, sound: false, picture: 'balanced', fps: null };
@@ -27,7 +30,7 @@ export function loadPrefs(): Prefs {
       scale: p?.scale === 0.75 || p?.scale === 0.5 ? p.scale : DEFAULTS.scale,
       sound: p?.sound === true,
       picture: p?.picture === 'sharp' || p?.picture === 'smooth' ? p.picture : DEFAULTS.picture,
-      fps: p?.fps === 15 || p?.fps === 30 || p?.fps === 60 ? p.fps : DEFAULTS.fps,
+      fps: FPS_CHOICES.includes(p?.fps as never) ? (p!.fps as Prefs['fps']) : DEFAULTS.fps,
     };
   } catch {
     return { ...DEFAULTS }; // storage blocked or garbled

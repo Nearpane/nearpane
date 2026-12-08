@@ -7,7 +7,9 @@ import { createRemoteCursor, type RemoteCursor } from './cursor';
 import { attachFiles, createTransferUi, type FileChannel, type TransferUi } from './files';
 import { attachInput, type Channels } from './input';
 import { loadPrefs, savePrefs, type Prefs } from './prefs';
+import { LatencyMeter, type LatencySummary } from './latency';
 import { judge, type Quality } from './quality';
+import { PathReporter } from './usage';
 import { nearestRelay, type RelayChoice } from './relay';
 
 export interface Features {
@@ -61,6 +63,32 @@ export interface RemoteView {
 }
 
 type SignalMsg = { type: string; [k: string]: any };
+
+/** What the viewer measures, for bench scripts (bench/latency.mjs). Counters are totals. */
+export interface BenchSnapshot {
+  latency: LatencySummary | null;
+  width: number;
+  height: number;
+  codec: string | null;
+  encoder: string | null;
+  route: 'direct' | 'relay';
+  rttMs: number | null;
+  fps: number;
+  kbps: number | null;
+  packetsLost: number;
+  nack: number;
+  pli: number;
+  freezes: number;
+  targetKbps: number | null;
+  agentLossPct: number | null;
+}
+
+declare global {
+  interface Window {
+    /** Set while a session shows video. */
+    rdeskBench?: { owner: unknown; snapshot(windowMs?: number): BenchSnapshot | null; reset(): void };
+  }
+}
 
 export class RemoteController {
   private attempt = 0;
@@ -366,10 +394,15 @@ class Session {
   private onRelay = false;
   private detachInput?: () => void;
   private statsTimer?: ReturnType<typeof setInterval>;
+  private readonly path = new PathReporter((m) => this.send(m));
   private done!: (reason: string) => void;
-  private rate: { kbps: number; fast?: boolean; queueMs?: number; rttMs?: number; loss: number } | null = null;
+  private rate: { kbps: number; fast?: boolean; boost?: boolean; queueMs?: number; rttMs?: number; loss: number } | null = null;
   private lastBytes: number | null = null;
   private lastAudioBytes: number | null = null;
+  private latency: LatencyMeter | null = null;
+  /** The last second's figures, for bench scripts (`window.rdeskBench`). */
+  private bench: Omit<BenchSnapshot, 'latency'> | null = null;
+  private benchBytes: { bytes: number; at: number } | null = null;
   private incomingImage = { id: null as number | null, parts: [] as Uint8Array<ArrayBuffer>[] };
 
   constructor(
@@ -407,6 +440,8 @@ class Session {
     this.ctl.view.onQuality?.(null);
     this.detachInput?.();
     clearInterval(this.statsTimer);
+    this.latency?.stop();
+    if (window.rdeskBench?.owner === this) delete window.rdeskBench;
     // Tell the agent why, so it can tell this from a broken link; and give
     // the message a moment to leave before the connection goes.
     const dc = this.channels.input;
@@ -484,7 +519,10 @@ class Session {
           this.fatal = "Key mismatch: this link's key doesn't match the agent. It's probably an old link (run `rdesk-agent link` for the current one).";
           return this.done('agent auth failed');
         }
-        this.send({ type: 'auth', mac: await mac(this.key!, 'client', this.sid, msg.nonce) });
+        // The window's size comes along, so the agent can size the screen
+        // before the stream starts (no picture at the old size, no reconnect).
+        const fit = this.wantedSize();
+        this.send({ type: 'auth', mac: await mac(this.key!, 'client', this.sid, msg.nonce), ...(fit ? { fit } : {}) });
         this.ctl.view.onStatus({ text: 'Starting stream…' });
         break;
       }
@@ -524,7 +562,10 @@ class Session {
   private async answer(offerSdp: string) {
     const { video } = this.ctl.view;
     // The toolbar's choice, the automatic route, or ?relay=1: force the TURN relay.
-    const relayOnly = this.ctl.relayOnly;
+    // Without one (the server offers none, e.g. the desktop's plan has no relay)
+    // that could never connect, so go direct instead.
+    if (this.ctl.relayOnly && !this.hasRelay) console.info('route: no relay is offered for this desktop; connecting directly');
+    const relayOnly = this.ctl.relayOnly && this.hasRelay;
     this.relayInfo = this.relay ? await this.relay : null;
     if (this.closed) return;
     const pc = (this.pc = new RTCPeerConnection({
@@ -554,6 +595,14 @@ class Session {
       }
       video.srcObject = new MediaStream([e.track]);
       video.play().catch(() => {});
+      this.latency?.stop();
+      this.latency = new LatencyMeter(video);
+      this.latency.start();
+      window.rdeskBench = {
+        owner: this,
+        snapshot: (windowMs = 5000) => (this.bench ? { ...this.bench, latency: this.latency?.summary(windowMs) ?? null } : null),
+        reset: () => this.latency?.reset(),
+      };
     };
     pc.ondatachannel = (e) => {
       channels[e.channel.label] = e.channel;
@@ -567,13 +616,20 @@ class Session {
         // The agent ended the session (it can't always say so through the server).
         e.channel.onclose = () => this.done('the remote desktop ended the session');
         e.channel.onmessage = (m) => this.onAgentMessage(JSON.parse(m.data));
+        // Fit the remote screen to this window as soon as the agent can hear
+        // it: the video's first frame often arrives before this channel opens.
+        if (e.channel.readyState === 'open') this.maybeFit(false);
+        else e.channel.addEventListener('open', () => this.maybeFit(false), { once: true });
       } else if (e.channel.label === 'file') {
         this.files = attachFiles(e.channel, this.ctl.transfers);
       } else if (e.channel.label === 'mouse') {
         // RTT probe for the agent's bitrate control: echo immediately.
         e.channel.onmessage = (m) => {
           const msg = JSON.parse(m.data);
-          if (msg.t === 'ping' && e.channel.readyState === 'open') e.channel.send(JSON.stringify({ t: 'pong', ts: msg.ts }));
+          // `at`: when it got here on this page's clock, so the agent can
+          // match its clock to ours (frame capture times, latency.ts).
+          if (msg.t === 'ping' && e.channel.readyState === 'open')
+            e.channel.send(JSON.stringify({ t: 'pong', ts: msg.ts, at: Math.round(performance.now() * 1000) / 1000 }));
         };
       }
     };
@@ -618,6 +674,8 @@ class Session {
       this.applyView();
     } else if (msg.t === 'cursor') {
       this.ctl.cursor.set(msg);
+    } else if (msg.t === 'clock') {
+      this.latency?.setClock(msg);
     } else if (msg.t === 'rate') {
       this.rate = msg;
     } else if (msg.t === 'clip' && typeof msg.text === 'string') {
@@ -648,31 +706,64 @@ class Session {
     if (dc && dc.readyState === 'open') dc.send(JSON.stringify(msg));
   }
 
+  /** The remote screen size that fits this window, or null if fitting is off here. */
+  private wantedSize(): { w: number; h: number } | null {
+    try {
+      if (localStorage.getItem('rdesk.autofit') === '0') return null;
+    } catch {
+      // storage blocked: default on
+    }
+    // Round down: a remote screen larger than the window would be scaled down a bit.
+    const { scale } = this.ctl.prefs;
+    return { w: Math.floor((window.innerWidth * scale) / 8) * 8, h: Math.floor((window.innerHeight * scale) / 8) * 8 };
+  }
+
   /** Ask the agent to match the remote screen to this window (once per session). */
   maybeFit(force: boolean) {
     const dc = this.channels.input;
     if (!dc || dc.readyState !== 'open') return;
     const { video } = this.ctl.view;
-    // Round down: a remote screen larger than the window would be scaled down a bit.
-    const { scale } = this.ctl.prefs;
-    const w = Math.floor((window.innerWidth * scale) / 8) * 8;
-    const h = Math.floor((window.innerHeight * scale) / 8) * 8;
+    const want = this.wantedSize();
+    if (!want) return;
+    const { w, h } = want;
     const off = Math.abs(video.videoWidth - w) > 32 || Math.abs(video.videoHeight - h) > 32;
-    let autofit = true;
-    try {
-      autofit = localStorage.getItem('rdesk.autofit') !== '0';
-    } catch {
-      // storage blocked: default on
-    }
-    if ((force || (off && !this.ctl.resizedThisSession)) && autofit) {
+    if (force || (off && !this.ctl.resizedThisSession)) {
       this.ctl.resizedThisSession = true;
       dc.send(JSON.stringify({ t: 'resize', w, h }));
     }
   }
 
+  /** Figures a bench script reads through `window.rdeskBench`, overlay or not. */
+  private collectBench(report: RTCStatsReport, rttMs: number | null) {
+    report.forEach((r) => {
+      if (r.type !== 'inbound-rtp' || r.kind !== 'video') return;
+      const now = performance.now();
+      const prev = this.benchBytes;
+      this.benchBytes = { bytes: r.bytesReceived, at: now };
+      const { video } = this.ctl.view;
+      this.bench = {
+        width: video.videoWidth,
+        height: video.videoHeight,
+        codec: report.get(r.codecId)?.mimeType ?? null,
+        encoder: this.caps.encoder ?? null,
+        route: this.onRelay ? 'relay' : 'direct',
+        rttMs,
+        fps: r.framesPerSecond ?? 0,
+        kbps: prev && now > prev.at ? Math.round(((r.bytesReceived - prev.bytes) * 8) / (now - prev.at)) : null,
+        packetsLost: r.packetsLost ?? 0,
+        nack: r.nackCount ?? 0,
+        pli: r.pliCount ?? 0,
+        freezes: r.freezeCount ?? 0,
+        targetKbps: this.rate?.kbps ?? null,
+        agentLossPct: this.rate?.loss ?? null,
+      };
+    });
+  }
+
   private async updateStats() {
     if (!this.pc) return;
     const report = await this.pc.getStats();
+    this.path.report(report);
     let rttMs: number | null = null;
     report.forEach((r) => {
       if (r.type !== 'candidate-pair' || !r.nominated || r.state !== 'succeeded') return;
@@ -680,6 +771,7 @@ class Session {
       this.onRelay = report.get(r.localCandidateId)?.candidateType === 'relay';
     });
     this.ctl.view.onRtt?.(rttMs);
+    this.collectBench(report, rttMs);
     if (this.rate) {
       // Loss over the last few reports, so one bad second doesn't flash red.
       this.lossWindow = [...this.lossWindow.slice(-4), this.rate.loss];
@@ -725,8 +817,10 @@ class Session {
         repair = `\nfec ${r.fecPacketsReceived ?? '-'} (${r.fecPacketsDiscarded ?? 0} unused)  nack ${r.nackCount ?? '-'}  pli ${r.pliCount ?? '-'}  freezes ${r.freezeCount ?? '-'}`;
       }
     });
+    const lat = this.latency?.summary();
+    const latency = lat ? `\nlatency ${lat.p50} ms (p95 ${lat.p95})  = net ${lat.net} + decode ${lat.decode} + display ${lat.display}` : '';
     const r = this.rate;
-    const target = r ? `\ntarget ${r.kbps} kbps${r.fast ? ' (LAN)' : ''}  queue ${r.queueMs ?? '-'} ms\nagent rtt ${r.rttMs ?? '-'} ms  loss ${r.loss}%` : '';
-    this.ctl.view.onStats(`${video.videoWidth}x${video.videoHeight}  ${codec}${path}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${repair}${audio}${target}`);
+    const target = r ? `\ntarget ${r.kbps} kbps${r.fast ? ' (LAN)' : r.boost ? ' (more: the path has room)' : ''}  queue ${r.queueMs ?? '-'} ms\nagent rtt ${r.rttMs ?? '-'} ms  loss ${r.loss}%` : '';
+    this.ctl.view.onStats(`${video.videoWidth}x${video.videoHeight}  ${codec}${path}\nrtt ${rtt}  fps ${fps}\n${kbps} kbps  lost ${lost}\njitter buf ${jitter}${latency}${repair}${audio}${target}`);
   }
 }

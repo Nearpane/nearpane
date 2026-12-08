@@ -14,7 +14,9 @@ import { WebSocket } from 'ws';
 import { b64urlEncode, importDeviceKey, mac, parseConnectLocation, randomNonce, verifyMac } from '@rdesk/protocol';
 import { createApp } from '../src/app.js';
 import { type Config, loadConfig } from '../src/config.js';
+import { MailService } from '../src/mail/mail.service.js';
 import { PrismaService } from '../src/prisma.service.js';
+import { parseRelays, relayUrls } from '../src/relays.js';
 import { PassService } from '../src/signaling/passes.js';
 import { DeviceRegistry } from '../src/signaling/registry.js';
 import { iceServersFor } from '../src/signaling/signaling.service.js';
@@ -41,7 +43,10 @@ const cfg: Config = {
   databaseUrl: TEST_DB,
   webRoot: '/nonexistent',
   stunUrls: ['stun:stun.example.org:3478'],
-  turnUrls: ['turn:turn.example.org:3478'],
+  ...(() => {
+    const turnRelays = parseRelays('Singapore=turn:sg.example.org:3478?transport=udp,turn:sg.example.org:3478?transport=tcp;Frankfurt=turn:fra.example.org:3478');
+    return { turnRelays, turnUrls: turnRelays.flatMap((r) => r.urls) };
+  })(),
   turnSecret: 'shh',
   turnTtl: 600,
   updatesDir: UPDATES,
@@ -407,6 +412,28 @@ test('members get a signed pass for desktops that accept them; others and link-o
   agent.ws.close();
 });
 
+test('a viewer joining a freshly restarted agent waits for its access mode', async () => {
+  const cookie = await signup('restart@example.com');
+  const { token } = (await api('POST', '/api/enroll-tokens', {}, cookie)).body;
+  const first = await onlineAgent('restartdev001', 'account');
+  first.send({ type: 'enroll', token });
+  await first.next('enrolled');
+  first.ws.close();
+  await new Promise((r) => setTimeout(r, 100));
+
+  // The new process is registered, but hasn't sent its status yet.
+  const again = connect('/ws/agent?id=restartdev001');
+  await again.opened;
+  again.send({ type: 'register', secret: SECRET });
+  await again.next('registered');
+  const member = connect('/ws/client?id=restartdev001', { cookie });
+  await new Promise((r) => setTimeout(r, 300));
+  again.send({ type: 'status', info: { hostname: 'host-restartdev001', os: 'windows', access: 'account' } });
+  assert.ok((await member.next('config')).pass, 'the member still gets a pass');
+  member.ws.close();
+  again.ws.close();
+});
+
 test('the pass vector the Rust agent is tested against still verifies', async () => {
   // Same format as agent/src/auth.rs::verify_pass expects.
   const pass = app.get(PassService).issue({ deviceId: 'vectordevice01', sid: 'sid-1', email: 'v@example.com' }, 0);
@@ -767,4 +794,250 @@ test('agents install from this server: downloads and the setup info', async () =
     { platform: 'linux-x86_64', version: '0.2.0', commit: 'abc1234', file: 'rdesk-agent-linux-x86_64', size: 3, sha256: '0'.repeat(64), url: '/download/linux-x86_64' },
   ]);
   assert.equal(Buffer.from(body.ca, 'base64').toString(), `${CA_PEM}\n`);
+});
+
+test('plans: limits on desktops, people and share links, and usage', async () => {
+  const cookie = await signup('planner@example.com');
+  const ws = (await api('GET', '/api/workspaces', null, cookie)).body.workspaces[0];
+  assert.equal(ws.plan, 'free');
+  const enroll = async (id: string) => {
+    const { token } = (await api('POST', '/api/enroll-tokens', {}, cookie)).body;
+    const a = await onlineAgent(id, 'account');
+    a.send({ type: 'enroll', token });
+    await a.next('enrolled');
+    return a;
+  };
+  const a1 = await enroll('plandevice001');
+  // A token made while there was room still can't take the workspace past it.
+  const { token: spare } = (await api('POST', '/api/enroll-tokens', {}, cookie)).body;
+  const a2 = await enroll('plandevice002');
+  const tooMany = await api('POST', '/api/enroll-tokens', {}, cookie);
+  assert.equal(tooMany.status, 402);
+  assert.match(tooMany.body.error, /Free plan allows 2 desktops/);
+  const a3 = await onlineAgent('plandevice003', 'account');
+  a3.send({ type: 'enroll', token: spare });
+  assert.match((await a3.next('error')).message, /Free plan/);
+
+  let usage = (await api('GET', `/api/workspaces/${ws.id}/usage`, null, cookie)).body.usage;
+  assert.equal(usage.plan, 'free');
+  assert.deepEqual(usage.usage, { devices: 2, members: 1, relayBytes: 0 });
+  assert.equal(usage.limits.relay, false);
+
+  // Moving into a full workspace is refused too.
+  const team = (await api('POST', '/api/workspaces', { name: 'Planners' }, cookie)).body.workspace;
+  assert.equal((await api('POST', '/api/devices/plandevice001/move', { workspaceId: team.id }, cookie)).status, 200);
+  const { token: t3 } = (await api('POST', '/api/enroll-tokens', {}, cookie)).body;
+  a3.send({ type: 'enroll', token: t3 });
+  await a3.next('enrolled');
+  assert.equal((await api('POST', '/api/devices/plandevice003/move', { workspaceId: team.id }, cookie)).status, 200);
+  assert.equal((await api('POST', '/api/devices/plandevice002/move', { workspaceId: team.id }, cookie)).status, 402);
+
+  // People: members plus pending invites.
+  for (const e of ['p1@example.com', 'p2@example.com']) {
+    assert.equal((await api('POST', `/api/workspaces/${team.id}/invites`, { email: e, role: 'member' }, cookie)).status, 200);
+  }
+  assert.equal((await api('POST', `/api/workspaces/${team.id}/invites`, { email: 'p3@example.com', role: 'member' }, cookie)).status, 402);
+
+  // Share links per desktop.
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await api('POST', '/api/devices/plandevice001/shares', { label: `s${i}`, hours: 1 }, cookie)).status, 200);
+  }
+  assert.equal((await api('POST', '/api/devices/plandevice001/shares', { label: 's3', hours: 1 }, cookie)).status, 402);
+
+  // An operator raises the plan.
+  await db.workspace.update({ where: { id: team.id }, data: { plan: 'pro' } });
+  assert.equal((await api('POST', '/api/devices/plandevice002/move', { workspaceId: team.id }, cookie)).status, 200);
+  usage = (await api('GET', `/api/workspaces/${team.id}/usage`, null, cookie)).body.usage;
+  assert.equal(usage.plan, 'pro');
+  assert.deepEqual(usage.usage, { devices: 3, members: 3, relayBytes: 0 });
+  assert.equal((await api('GET', `/api/workspaces/${team.id}/usage`, null, await signup('nosy@example.com'))).status, 404);
+  for (const a of [a1, a2, a3]) a.ws.close();
+});
+
+test('relays: named list, TURN_URLS grouped by host, and the choice', () => {
+  const r = parseRelays('Hong Kong=turn:hk.example:3478?transport=udp,turns:hk.example:443;bad entry;turn:bare.example:3478', 'turn:old.example:3478?transport=udp,turn:old.example:3478?transport=tcp,turn:[::1]:3478');
+  assert.deepEqual(
+    r.map((x) => [x.id, x.name, x.urls.length]),
+    [
+      ['hong-kong', 'Hong Kong', 2],
+      ['bare-example', 'bare.example', 1],
+      ['old-example', 'old.example', 2],
+      ['1', '[::1]', 1],
+    ],
+  );
+  assert.deepEqual(relayUrls(r, 'old-example'), ['turn:old.example:3478?transport=udp', 'turn:old.example:3478?transport=tcp']);
+  assert.equal(relayUrls(r, null).length, 6, 'no choice: every relay');
+  assert.equal(relayUrls(r, 'gone').length, 6, 'a removed relay: every relay');
+  assert.deepEqual(parseRelays('A=turn:x;B=turn:y;a=turn:z').map((x) => x.id), ['a', 'b', 'a-2']);
+});
+
+test('relays: an account picks one, and its sessions get only that relay', async () => {
+  const { cookie, agent } = await teamDesktop('picker@example.com', 'pickdevice001');
+  const urls = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.flatMap((s) => s.urls).filter((u) => u.startsWith('turn'));
+
+  let r = (await api('GET', '/api/me/relay', null, cookie)).body;
+  assert.deepEqual(r, { choice: null, relays: [{ id: 'singapore', name: 'Singapore' }, { id: 'frankfurt', name: 'Frankfurt' }] });
+  const all = connect('/ws/client?id=pickdevice001', { cookie });
+  assert.equal(urls(await all.next('config')).length, 3, 'nearest: the browser gets every relay');
+  all.ws.close();
+  await agent.next('client-joined');
+  await agent.next('client-left');
+
+  assert.equal((await api('POST', '/api/me/relay', { choice: 'nowhere' }, cookie)).status, 400);
+  r = (await api('POST', '/api/me/relay', { choice: 'frankfurt' }, cookie)).body;
+  assert.equal(r.choice, 'frankfurt');
+  const one = connect('/ws/client?id=pickdevice001', { cookie });
+  assert.deepEqual(urls(await one.next('config')), ['turn:fra.example.org:3478']);
+  assert.deepEqual(urls(await agent.next('client-joined')), ['turn:fra.example.org:3478'], 'the agent gets the same');
+  one.ws.close();
+  await agent.next('client-left');
+
+  assert.equal((await api('POST', '/api/me/relay', { choice: null }, cookie)).body.choice, null);
+  assert.equal((await api('GET', '/api/me/relay')).status, 401);
+  agent.ws.close();
+});
+
+test('relay: under RELAY_POLICY=plan only plans with relay get TURN, and relay traffic is counted', async () => {
+  cfg.relayPolicy = 'plan';
+  try {
+    const { cookie, team, agent } = await teamDesktop('relay@example.com', 'relaydevice01');
+    const turn = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.some((s) => s.urls.some((u) => u.startsWith('turn')));
+
+    const free = connect('/ws/client?id=relaydevice01', { cookie });
+    assert.equal(turn(await free.next('config')), false, 'free plan: direct only');
+    free.ws.close();
+    await agent.next('client-joined');
+    await agent.next('client-left');
+
+    await db.workspace.update({ where: { id: team.id }, data: { plan: 'pro' } });
+    const v = await viewer('relaydevice01', agent, { cookie });
+    const c = connect('/ws/client?id=relaydevice01', { cookie });
+    const cm = await c.next('config');
+    assert.equal(turn(cm), true, 'pro plan: relay offered');
+    assert.equal(turn(await agent.next('client-joined')), true, 'to the agent too');
+    c.ws.close();
+
+    // The browser reports its path; relay bytes count against the month.
+    v.send({ type: 'path', relay: true, bytes: 1000 });
+    v.send({ type: 'path', relay: true, bytes: 5000 });
+    v.send({ type: 'path', relay: true, bytes: 300 }); // new candidate pair: counts from zero
+    v.send({ type: 'path', relay: true, bytes: -5 });
+    await wait();
+    let usage = (await api('GET', `/api/workspaces/${team.id}/usage`, null, cookie)).body.usage;
+    assert.equal(usage.usage.relayBytes, 5300);
+    v.ws.close();
+    await wait(200);
+    const conns = (await api('GET', '/api/devices/relaydevice01/connections', null, cookie)).body.connections;
+    assert.equal(conns[0].path, 'relay');
+    assert.equal(conns[0].bytes, 5300);
+
+    // Admins can switch relay off; and a used-up allowance stops it.
+    const off = await api('PUT', `/api/workspaces/${team.id}/relay`, { on: false }, cookie);
+    assert.equal(off.body.usage.relayOn, false);
+    const c2 = connect('/ws/client?id=relaydevice01', { cookie });
+    assert.equal(turn(await c2.next('config')), false);
+    c2.ws.close();
+    await api('PUT', `/api/workspaces/${team.id}/relay`, { on: true }, cookie);
+    await db.relayUsage.updateMany({ where: { workspaceId: team.id }, data: { bytes: 21n * 1024n ** 3n } });
+    const c3 = connect('/ws/client?id=relaydevice01', { cookie });
+    assert.equal(turn(await c3.next('config')), false, 'allowance used up');
+    c3.ws.close();
+    usage = (await api('GET', `/api/workspaces/${team.id}/usage`, null, cookie)).body.usage;
+    assert.equal(usage.relayPolicy, 'plan');
+
+    // Desktops outside any workspace (connect link only) never get relay.
+    const loose = await onlineAgent('relaydevice02', 'link');
+    const c4 = connect('/ws/client?id=relaydevice02');
+    assert.equal(turn(await c4.next('config')), false);
+    c4.ws.close();
+    loose.ws.close();
+    agent.ws.close();
+  } finally {
+    cfg.relayPolicy = 'all';
+  }
+});
+
+/** The token in the last email to `to`. */
+function mailedToken(to: string, path: string) {
+  const outbox = app.get(MailService).outbox;
+  const m = [...outbox].reverse().find((x) => x.to === to && x.text.includes(path));
+  assert.ok(m, `an email to ${to} with ${path}`);
+  return m.text.match(/#t=(rde_[A-Za-z0-9_-]{32})/)![1];
+}
+
+test('email: verification after sign-up and email changes; invites want a verified address', async () => {
+  cfg.smtpUrl = 'memory:';
+  try {
+    assert.deepEqual((await api('GET', '/api/auth-options')).body, { signup: 'open', mail: true });
+    const cookie = await signup('verify@example.com');
+    assert.equal((await api('GET', '/api/me', null, cookie)).body.user.emailVerified, false);
+    const first = mailedToken('verify@example.com', '/verify-email');
+    // Resending replaces the earlier link.
+    assert.equal((await api('POST', '/api/me/verify-email', {}, cookie)).body.alreadyVerified, false);
+    const token = mailedToken('verify@example.com', '/verify-email');
+    assert.notEqual(token, first);
+    assert.equal((await api('POST', '/api/verify-email', { token: first })).status, 404);
+    assert.equal((await api('POST', '/api/verify-email', { token: 'rde_nope' })).status, 404);
+    const ok = await api('POST', '/api/verify-email', { token });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.email, 'verify@example.com');
+    assert.equal((await api('POST', '/api/verify-email', { token })).status, 410, 'single use');
+    assert.equal((await api('GET', '/api/me', null, cookie)).body.user.emailVerified, true);
+    assert.equal((await api('POST', '/api/me/verify-email', {}, cookie)).body.alreadyVerified, true);
+
+    // A changed address must be verified again; the old one is told.
+    const old = mailedToken('verify@example.com', '/verify-email');
+    await api('POST', '/api/me/email', { password: 'correct horse battery', email: 'verified2@example.com' }, cookie);
+    assert.equal((await api('GET', '/api/me', null, cookie)).body.user.emailVerified, false);
+    assert.ok(app.get(MailService).outbox.some((m) => m.to === 'verify@example.com' && /changed/.test(m.subject)));
+    assert.equal((await api('POST', '/api/verify-email', { token: old })).status, 410, 'old links are spent');
+
+    // Invites: only verified accounts may accept, while mail works.
+    const host = await signup('inviter@example.com');
+    const team = (await api('POST', '/api/workspaces', { name: 'Verified only' }, host)).body.workspace;
+    const inv = (await api('POST', `/api/workspaces/${team.id}/invites`, { email: 'verified2@example.com', role: 'member' }, host)).body;
+    assert.equal((await api('POST', `/api/invites/${inv.token}/accept`, {}, cookie)).status, 403);
+    await api('POST', '/api/verify-email', { token: mailedToken('verified2@example.com', '/verify-email') });
+    assert.equal((await api('POST', `/api/invites/${inv.token}/accept`, {}, cookie)).status, 200);
+  } finally {
+    cfg.smtpUrl = '';
+  }
+});
+
+test('email: password reset by link, without revealing who has an account', async () => {
+  assert.equal((await api('POST', '/api/password-reset', { email: 'nobody@example.com' })).status, 503, 'needs mail');
+  cfg.smtpUrl = 'memory:';
+  try {
+    const cookie = await signup('forgetful@example.com');
+    const mails = app.get(MailService).outbox.length;
+    const unknown = await api('POST', '/api/password-reset', { email: 'nobody@example.com' });
+    assert.equal(unknown.status, 200);
+    assert.equal(app.get(MailService).outbox.length, mails, 'no email for unknown addresses');
+    assert.equal((await api('POST', '/api/password-reset', { email: 'not an email' })).status, 400);
+    assert.equal((await api('POST', '/api/password-reset', { email: 'Forgetful@Example.com' })).status, 200);
+    const token = mailedToken('forgetful@example.com', '/reset-password');
+
+    assert.equal((await api('POST', '/api/password-reset/confirm', { token, password: 'short' })).status, 400);
+    assert.equal((await api('POST', '/api/password-reset/confirm', { token: 'rde_' + 'x'.repeat(32), password: 'a long new password' })).status, 404);
+    const done = await api('POST', '/api/password-reset/confirm', { token, password: 'a long new password' });
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.equal((await api('POST', '/api/password-reset/confirm', { token, password: 'another new password' })).status, 410);
+    assert.equal((await api('GET', '/api/me', null, cookie)).status, 401, 'every browser is signed out');
+    assert.equal((await api('POST', '/api/login', { email: 'forgetful@example.com', password: 'correct horse battery' })).status, 401);
+    const login = await api('POST', '/api/login', { email: 'forgetful@example.com', password: 'a long new password' });
+    assert.equal(login.status, 200);
+    assert.equal((await api('GET', '/api/me', null, login.cookie)).body.user.emailVerified, true, 'the link proved the address');
+    // A verification link can't reset a password.
+    await api('POST', '/api/me/email', { password: 'a long new password', email: 'forgetful2@example.com' }, login.cookie);
+    const verify = mailedToken('forgetful2@example.com', '/verify-email');
+    assert.equal((await api('POST', '/api/password-reset/confirm', { token: verify, password: 'a long new password 2' })).status, 404);
+
+    // Per-address limit.
+    for (let i = 0; i < 3; i++) await api('POST', '/api/password-reset', { email: 'forgetful2@example.com' });
+    const before = app.get(MailService).outbox.length;
+    assert.equal((await api('POST', '/api/password-reset', { email: 'forgetful2@example.com' })).status, 200);
+    assert.equal(app.get(MailService).outbox.length, before, 'quietly not sent');
+  } finally {
+    cfg.smtpUrl = '';
+  }
 });

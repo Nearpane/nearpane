@@ -111,6 +111,13 @@ enum Cmd {
         #[arg(long)]
         user: Option<String>,
     },
+    /// Windows: install the Virtual Display Driver from this package, or remove
+    /// it if rdesk installed it (the "virtual display" setting does this itself).
+    #[command(hide = true)]
+    VirtualDisplay {
+        #[arg(value_parser = ["install", "remove"])]
+        action: String,
+    },
     /// Check that GStreamer and every element the stream needs load (no
     /// config or desktop needed). Exits non-zero if something is missing.
     Check,
@@ -129,10 +136,12 @@ enum Cmd {
         #[arg(long, default_value_t = 4000)]
         bitrate_kbps: u32,
         /// Frame rate once the link proves to be a fast local network
-        /// (RTT under 20 ms, no loss); set it to --fps to stay put.
+        /// (RTT under 20 ms, no loss), up to 240 and never above the display's
+        /// refresh rate where that's known; set it to --fps to stay put.
         #[arg(long, default_value_t = 60)]
         fast_fps: u32,
-        /// Bitrate cap on a fast local network.
+        /// Bitrate cap on a fast local network (up to 300000: 4K at 240 fps
+        /// needs well over 100000).
         #[arg(long, default_value_t = 20000)]
         fast_bitrate_kbps: u32,
         /// Ignore browser requests to resize the screen.
@@ -255,6 +264,11 @@ fn read_ca(path: &std::path::Path) -> Result<String> {
     Ok(pem)
 }
 
+/// Most a fast local network may use: 4K at 240 Hz, given a GPU encoder (and
+/// a browser) that keep up.
+const MAX_FAST_FPS: u32 = 240;
+const MAX_FAST_KBPS: u32 = 300_000;
+
 /// A second capture failure within this long restarts the agent.
 const CAPTURE_RETRY_WINDOW: Duration = Duration::from_secs(180);
 
@@ -264,6 +278,14 @@ pub enum Ctl {
     /// The capture element failed; the session ends, and if it keeps failing
     /// the agent restarts (see `Agent::capture_failed`).
     CaptureFailed { sid: String },
+    /// The screen was resized where only a new agent process captures the
+    /// new size (`Desktop::restarts_after_resize`): end the session, restart.
+    RestartAfterResize { sid: String },
+    /// The screen was sized for an authenticated browser before streaming
+    /// (`media::fit_before_stream`): start its stream, or restart first.
+    Fitted { sid: String, restart: bool },
+    /// A while after the last session ended: see `Agent::recycle_when_idle`.
+    Recycle,
 }
 
 fn main() -> Result<()> {
@@ -327,6 +349,12 @@ fn main() -> Result<()> {
         }
         Cmd::Install(o) => install::install(o)?,
         Cmd::Uninstall { user } => install::uninstall(user)?,
+        Cmd::VirtualDisplay { action } => {
+            #[cfg(windows)]
+            platform::windows::virtual_display_driver(action == "install")?;
+            #[cfg(not(windows))]
+            anyhow::bail!("the virtual display driver is Windows only ({action})");
+        }
         Cmd::Check => {
             gst::init()?;
             println!("{}", gst::version_string());
@@ -338,6 +366,9 @@ fn main() -> Result<()> {
                 .collect();
             let encoders: Vec<&str> = ["x264enc", "openh264enc"].into_iter().filter(|e| gst::ElementFactory::find(e).is_some()).collect();
             println!("H.264 encoders: {}", if encoders.is_empty() { "none".to_string() } else { encoders.join(", ") });
+            for line in hwenc::report() {
+                println!("  {line}");
+            }
             println!("hardware H.264 encoder: {}", hwenc::pick().map_or("none that works", |h| h.element));
             if !missing.is_empty() || encoders.is_empty() {
                 anyhow::bail!("missing GStreamer elements: {}", missing.join(" "));
@@ -420,8 +451,8 @@ fn main() -> Result<()> {
                 encoder,
                 fps: fps.clamp(5, 60),
                 bitrate_kbps: bitrate_kbps.clamp(300, 50_000),
-                fast_fps: fast_fps.clamp(5, 60),
-                fast_bitrate_kbps: fast_bitrate_kbps.clamp(300, 100_000),
+                fast_fps: fast_fps.clamp(5, MAX_FAST_FPS),
+                fast_bitrate_kbps: fast_bitrate_kbps.clamp(300, MAX_FAST_KBPS),
                 allow_resize: !no_resize,
             };
             tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run(cfg, path, opts, &cli.profile))?;
@@ -603,7 +634,17 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str)
                 // A session carrying on without the server ended (the browser
                 // left, the link broke): clean up now, not at the next connect.
                 Some(c) = ctl_rx.recv() => {
-                    let (Ctl::EndSession { sid, .. } | Ctl::CaptureFailed { sid }) = c;
+                    // An idle recycle only with no session carrying on peer to peer.
+                    let restart = matches!(c, Ctl::RestartAfterResize { .. } | Ctl::Fitted { restart: true, .. })
+                        || (matches!(c, Ctl::Recycle) && sessions.is_empty());
+                    let sid = match c {
+                        Ctl::EndSession { sid, .. } | Ctl::CaptureFailed { sid } | Ctl::RestartAfterResize { sid } | Ctl::Fitted { sid, .. } => sid,
+                        Ctl::Recycle => String::new(),
+                    };
+                    if restart {
+                        tracing::info!("[{sid}] screen resized; restarting the agent so capture follows");
+                        std::process::exit(update::EXIT_RESTART);
+                    }
                     if sessions.remove(&sid).is_some() {
                         *active_dc.lock().unwrap() = None;
                         *active_file_dc.lock().unwrap() = None;
@@ -806,6 +847,8 @@ impl Lockout {
 enum State {
     Joined,
     Challenged { nonce: String },
+    /// Authenticated; the screen is being sized for the browser first.
+    Fitting,
     Active(Peer),
 }
 
@@ -857,8 +900,30 @@ impl Agent<'_> {
                 self.shared.viewing.store(false, Relaxed);
                 self.tray.set(|s| s.viewer = None);
                 self.restart_if_ready();
+                self.recycle_when_idle(true);
             }
         }
+    }
+
+    /// Where the screen can only be resized by restarting the agent (Windows),
+    /// start a fresh process a little after the last session ends: the next
+    /// browser's size is then set before anything is captured, so it streams
+    /// at once instead of reconnecting. `first`: schedule the check.
+    fn recycle_when_idle(&mut self, first: bool) {
+        let worth = self.opts.desktop.restarts_after_resize() && self.links.gates.resize() && media::CAPTURED.load(Relaxed);
+        if !worth || !self.sessions.is_empty() || media::RESIZING.load(Relaxed) {
+            return;
+        }
+        if first {
+            let ctl = self.links.ctl.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let _ = ctl.send(Ctl::Recycle);
+            });
+            return;
+        }
+        tracing::info!("idle: restarting the agent so the next browser's screen size needs no reconnect");
+        std::process::exit(update::EXIT_RESTART);
     }
 
     /// Tell the server what to show on the dashboard.
@@ -878,6 +943,7 @@ impl Agent<'_> {
                 (None, None) => json!({}),
             },
             "screen": screen,
+            "notice": platform::screen_notice(),
             "access": self.cfg.access(),
             "actions": actions::available(),
             "system": machine::snapshot(),
@@ -898,10 +964,12 @@ impl Agent<'_> {
         let base = self.base_opts;
         self.opts.fps = num("fps", 5, 60).unwrap_or(base.fps);
         self.opts.bitrate_kbps = num("bitrateKbps", 300, 50_000).unwrap_or(base.bitrate_kbps);
-        self.opts.fast_fps = num("fastFps", 5, 60).unwrap_or(base.fast_fps);
-        self.opts.fast_bitrate_kbps = num("fastBitrateKbps", 300, 100_000).unwrap_or(base.fast_bitrate_kbps);
+        self.opts.fast_fps = num("fastFps", 5, MAX_FAST_FPS).unwrap_or(base.fast_fps);
+        self.opts.fast_bitrate_kbps = num("fastBitrateKbps", 300, MAX_FAST_KBPS).unwrap_or(base.fast_bitrate_kbps);
         self.opts.allow_resize = flag("allowResize").unwrap_or(base.allow_resize);
         self.links.gates.resize.store(self.opts.allow_resize, Relaxed);
+        let virtual_display = flag("virtualDisplay").unwrap_or(false);
+        platform::set_virtual_display(virtual_display);
         self.links.gates.clipboard.store(flag("clipboard").unwrap_or(true), Relaxed);
         self.links.gates.files.store(flag("fileTransfer").unwrap_or(true), Relaxed);
         self.upd.auto.store(flag("autoUpdate").unwrap_or(true), Relaxed);
@@ -911,12 +979,13 @@ impl Agent<'_> {
         }
         self.shared.previews.store(previews, Relaxed);
         tracing::info!(
-            "settings: {} fps / {} kbps ({} fps / {} kbps on a LAN), resize {}, clipboard {}, files {}",
+            "settings: {} fps / {} kbps ({} fps / {} kbps on a LAN), resize {}{}, clipboard {}, files {}",
             self.opts.fps,
             self.opts.bitrate_kbps,
             self.opts.fast_fps,
             self.opts.fast_bitrate_kbps,
             self.opts.allow_resize,
+            if virtual_display { " (virtual display)" } else { "" },
             self.links.gates.clipboard(),
             self.links.gates.files()
         );
@@ -1020,6 +1089,33 @@ impl Agent<'_> {
         }
     }
 
+    /// Start the stream for an authenticated session.
+    fn start_stream(&mut self, sid: &str) {
+        let sid = sid.to_string();
+        let key = self.sessions[&sid].key.clone();
+        let ice = self.sessions[&sid].ice.clone();
+        // The offer is MACed with this session's handshake key.
+        let links = Links { key, ..self.links.clone() };
+        match Peer::start(&sid, &self.opts, &ice, &links) {
+            Ok(peer) => {
+                tracing::info!("[{sid}] authenticated; streaming");
+                let sess = self.sessions.get_mut(&sid).unwrap();
+                sess.state = State::Active(peer);
+                let viewer = ipc::Viewer {
+                    who: sess.who.clone(),
+                    since: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+                };
+                self.tray.set(|s| s.viewer = Some(viewer));
+                self.send(json!({ "type": "status", "active": true }));
+                self.shared.viewing.store(true, Relaxed);
+            }
+            Err(e) => {
+                tracing::error!("[{sid}] could not start stream: {e:#}");
+                self.bye(&sid, "agent could not start the stream");
+            }
+        }
+    }
+
     fn handle_ctl(&mut self, c: Ctl) {
         match c {
             Ctl::EndSession { sid, reason } => {
@@ -1028,6 +1124,27 @@ impl Agent<'_> {
                 }
             }
             Ctl::CaptureFailed { sid } => self.capture_failed(&sid),
+            Ctl::Fitted { sid, restart: false } => {
+                if matches!(self.sessions.get(&sid), Some(Session { state: State::Fitting, .. })) {
+                    self.start_stream(&sid);
+                }
+            }
+            Ctl::Recycle => self.recycle_when_idle(false),
+            Ctl::Fitted { sid, restart: true } | Ctl::RestartAfterResize { sid } => {
+                // The browser reconnects at once on "resize", and keeps
+                // retrying while the new process signs in. Restart even if
+                // the session is gone (capture often breaks first, which ends
+                // it): until then, new sessions are held off.
+                if self.sessions.contains_key(&sid) {
+                    self.bye(&sid, "resize");
+                }
+                tracing::info!("[{sid}] screen resized; restarting the agent so capture follows");
+                tokio::spawn(async {
+                    // Let the goodbye go out first.
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    std::process::exit(update::EXIT_RESTART);
+                });
+            }
         }
     }
 
@@ -1035,6 +1152,11 @@ impl Agent<'_> {
     /// this process can't capture any more, so a supervised agent restarts.
     fn capture_failed(&mut self, sid: &str) {
         if !self.sessions.contains_key(sid) {
+            return;
+        }
+        if media::RESIZING.load(std::sync::atomic::Ordering::Relaxed) {
+            // Expected while the screen changes; the agent restarts after.
+            self.bye(sid, "resize");
             return;
         }
         self.bye(sid, "stream error");
@@ -1107,6 +1229,11 @@ impl Agent<'_> {
                  if this config was copied from another machine, run `rdesk-agent init --force` for a new id"
             ),
             "client-joined" => {
+                if media::RESIZING.load(Relaxed) {
+                    // The browser retries; the restarted agent answers.
+                    tracing::info!("[{sid}] resizing the screen; this session waits for the restart");
+                    return;
+                }
                 let ice = serde_json::from_value(v.get("iceServers").cloned().unwrap_or_default()).unwrap_or_default();
                 self.sessions.insert(sid, Session { ice, state: State::Joined, key: self.links.key.clone(), who: "link".into() });
             }
@@ -1173,27 +1300,19 @@ impl Agent<'_> {
                 for other in others {
                     self.bye(&other, "another browser connected");
                 }
-                let ice = self.sessions[&sid].ice.clone();
-                // The offer is MACed with this session's handshake key.
-                let links = Links { key, ..self.links.clone() };
-                match Peer::start(&sid, &self.opts, &ice, &links) {
-                    Ok(peer) => {
-                        tracing::info!("[{sid}] authenticated; streaming");
-                        let sess = self.sessions.get_mut(&sid).unwrap();
-                        sess.state = State::Active(peer);
-                        let viewer = ipc::Viewer {
-                            who: sess.who.clone(),
-                            since: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-                        };
-                        self.tray.set(|s| s.viewer = Some(viewer));
-                        self.send(json!({ "type": "status", "active": true }));
-                        self.shared.viewing.store(true, Relaxed);
-                    }
-                    Err(e) => {
-                        tracing::error!("[{sid}] could not start stream: {e:#}");
-                        self.bye(&sid, "agent could not start the stream");
-                    }
+                // The browser's window size: size the screen before the
+                // stream starts, off this thread (a driver reload takes seconds).
+                let fit = v.get("fit").and_then(|f| Some((f.get("w")?.as_u64()?, f.get("h")?.as_u64()?)));
+                if let Some((w, h)) = fit.filter(|_| self.links.gates.resize()) {
+                    self.sessions.get_mut(&sid).unwrap().state = State::Fitting;
+                    let (desktop, ctl, sid) = (self.opts.desktop.clone(), self.links.ctl.clone(), sid.to_string());
+                    std::thread::spawn(move || {
+                        let restart = media::fit_before_stream(desktop.as_ref(), w.min(10_000) as u32, h.min(10_000) as u32);
+                        let _ = ctl.send(Ctl::Fitted { sid, restart });
+                    });
+                    return;
                 }
+                self.start_stream(&sid);
             }
             "answer" => {
                 let sdp = s("sdp");

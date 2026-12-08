@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
+import { LANG_LABEL, LANG_TAG, LANGS, type Translate, useLang } from '@/lib/i18n';
 import './landing.css';
 
 // The public landing page, shown at / to anyone not logged in: the race board.
 
 const REPO = 'https://github.com/Nearpane/nearpane';
 const INSTALL = 'curl -fsSL https://rdesk.example.com/install.sh | sudo bash';
+// The hosted Free plan's limits (apps/server/src/plans/plans.ts) appear in
+// 'pr.a.2' below: keep them in step.
 
 const EN = {
   'nav.features': 'Features', 'nav.speed': 'Speed', 'nav.pricing': 'Pricing', 'nav.start': 'Get started',
@@ -40,13 +43,13 @@ const EN = {
   'tr.3.t': 'Your own machine', 'tr.3.d': 'Your server, your data. We only help the two ends find each other.',
   'tr.4.t': 'Open source', 'tr.4.d': 'AGPLv3. Read every line, or host the whole service yourself.',
   'pr.kicker': 'Pricing', 'pr.t1': 'Free while', 'pr.t2': 'in beta',
-  'pr.a.name': 'Hosted', 'pr.a.price': 'Free', 'pr.a.note': 'during the beta', 'pr.a.1': 'We run the connection service, nothing to set up', 'pr.a.2': 'Unlimited machines', 'pr.a.3': "End-to-end encrypted: we can't watch your video and don't keep it", 'pr.a.cta': 'Start in one command',
+  'pr.a.name': 'Hosted', 'pr.a.price': 'Free', 'pr.a.note': 'during the beta', 'pr.a.1': 'We run the connection service, nothing to set up', 'pr.a.2': 'Up to 2 desktops, teams of up to 3 people', 'pr.a.3': "End-to-end encrypted: we can't watch your video and don't keep it", 'pr.a.cta': 'Start in one command',
   'pr.b.name': 'Self-hosted', 'pr.b.price': 'Free', 'pr.b.note': 'forever, AGPLv3', 'pr.b.1': 'Run the whole service on your own servers', 'pr.b.2': 'Fully open source: read it, change it', 'pr.b.3': 'Community support', 'pr.b.cta': 'Star on GitHub',
   'faq.title': 'Pit stop questions',
   'faq.1.q': 'How fast is it, really?', 'faq.1.a': "Your pointer moves with zero network delay because it's drawn on your side. Everything else is limited by the distance to your server: the closer it is, the more it feels local.",
   'faq.2.q': 'Which AI agents work with it?', 'faq.2.a': 'Any agent that runs on Linux and works with a desktop or a shell. rdesk gives you a live view of that machine and lets you take over at any moment.',
   'faq.3.q': 'Is it free?', 'faq.3.a': 'Yes, during the beta. The code is open source under AGPLv3, so you can always host it yourself.',
-  'faq.4.q': 'Does my screen pass through your servers?', 'faq.4.a': "Usually not: most connections go directly between your server and your browser. When a network blocks direct connections, the video passes through our relay. It stays end-to-end encrypted the whole way, so we can't watch it, and we don't keep any of it.",
+  'faq.4.q': 'Does my screen pass through your servers?', 'faq.4.a': "No. On the free plan every connection goes directly between your server and your browser, end-to-end encrypted. If a network blocks direct connections, rdesk tells you why and what to change. A relay for those networks will come later as a paid option; it can't see your video either.",
   'faq.5.q': 'What does my server need?', 'faq.5.a': 'Linux with an X11 desktop and a public IP or IPv6 during the beta. For servers without a screen, the installer sets up a lightweight desktop.',
   'final.title': 'Stop waiting on your remote.',
   footer: 'rdesk · Open source under AGPLv3',
@@ -85,53 +88,73 @@ const ZH: Partial<Record<Key, string>> = {
   'tr.3.t': '你自己的机器', 'tr.3.d': '服务器和数据都是你的，我们只负责让两端找到彼此。',
   'tr.4.t': '开源', 'tr.4.d': 'AGPLv3。每一行代码都能审阅，也可以完全自己部署。',
   'pr.kicker': '价格', 'pr.t1': '测试期', 'pr.t2': '全部免费',
-  'pr.a.name': '托管版', 'pr.a.price': '免费', 'pr.a.note': '测试期间', 'pr.a.1': '我们托管连接服务，开箱即用', 'pr.a.2': '设备数量不限', 'pr.a.3': '端到端加密，我们看不到也不保存你的画面', 'pr.a.cta': '一条命令开始',
+  'pr.a.name': '托管版', 'pr.a.price': '免费', 'pr.a.note': '测试期间', 'pr.a.1': '我们托管连接服务，开箱即用', 'pr.a.2': '最多 2 台桌面，团队最多 3 人', 'pr.a.3': '端到端加密，我们看不到也不保存你的画面', 'pr.a.cta': '一条命令开始',
   'pr.b.name': '自部署', 'pr.b.price': '免费', 'pr.b.note': '永久，AGPLv3', 'pr.b.1': '整套服务部署在你自己的服务器上', 'pr.b.2': '代码完全开源，可审阅、可修改', 'pr.b.3': '社区支持', 'pr.b.cta': '在 GitHub 上查看',
   'faq.title': '进站问答',
   'faq.1.q': '到底有多快？', 'faq.1.a': '鼠标指针在你这边绘制，完全没有网络延迟。其余操作的速度取决于你和服务器之间的距离：离得越近，越像在本地。',
   'faq.2.q': '支持哪些 AI agent？', 'faq.2.a': '任何能在 Linux 上运行、操作桌面或终端的 agent 都可以。rdesk 让你实时看到那台机器，并随时接手。',
   'faq.3.q': '免费吗？', 'faq.3.a': '测试期间免费。代码以 AGPLv3 开源，你随时可以自己部署。',
-  'faq.4.q': '我的画面会经过你们的服务器吗？', 'faq.4.a': '通常不会：大多数连接是你的服务器和浏览器直接相连。当网络阻断直连时，画面会经过我们的中转服务器。画面全程端到端加密，我们看不到内容，也不会保存任何数据。',
+  'faq.4.q': '我的画面会经过你们的服务器吗？', 'faq.4.a': '不会。免费版的每个连接都是你的服务器和浏览器直接相连，全程端到端加密。如果网络阻断了直连，rdesk 会告诉你原因和需要调整的地方。面向这类网络的中转服务以后会作为付费选项提供，它同样看不到你的画面。',
   'faq.5.q': '我的服务器需要什么条件？', 'faq.5.a': '测试期间需要带 X11 桌面的 Linux，以及公网 IP 或 IPv6。没有显示器的服务器，安装脚本会装好一个轻量桌面。',
   'final.title': '别再等你的远程桌面了。',
   footer: 'rdesk · 以 AGPLv3 开源',
 };
 
+const RU: Partial<Record<Key, string>> = {
+  'nav.features': 'Возможности', 'nav.speed': 'Скорость', 'nav.pricing': 'Цены', 'nav.start': 'Начать',
+  'auth.login': 'Войти', 'auth.signup': 'Регистрация',
+  'hero.kicker': 'Открытый код · Бесплатно в бета-версии',
+  'hero.t1': 'Удалённо, но', 'hero.t2': 'как локально.',
+  'hero.lede': 'Доверьте серверы ИИ, открывайте любой рабочий стол прямо в браузере и делитесь машинами с командой. Прямой WebRTC, курсор без задержки, до 60 кадров в секунду.',
+  'cta.start': 'Начать одной командой', 'cta.gh': 'Звезда на GitHub',
+  'p.ai': 'Управление ИИ', 'p.desk': 'Удалённый рабочий стол', 'p.team': 'Общий доступ',
+  'race.kicker': 'Гонка курсоров · подвигайте мышью',
+  'race.lede': 'Обе дорожки повторяют вашу мышь. Одна рисует курсор у вас, другая ждёт, пока видео вернётся с сервера.',
+  'race.rtt': 'Задержка до сервера', 'race.local': 'курсор рисуется локально', 'race.slowName': 'Курсор в видео',
+  'pil.kicker': 'Один агент на сервере, три способа работы', 'pil.t1': 'ИИ. Рабочий стол. Команда.', 'pil.t2': 'Всё быстро.',
+  'ai.t': 'Пусть сервером управляет ИИ', 'ai.d': 'Дайте своим агентам настоящий рабочий стол и терминал. Следите за каждым действием вживую и перехватывайте управление в любой момент.',
+  'desk.t': 'Любой рабочий стол в браузере', 'desk.d': 'Откройте ссылку — и вы на полном рабочем столе сервера. На компьютер перед вами ничего ставить не нужно.',
+  'desk.1': 'Локальный курсор без задержки', 'desk.2': 'Буфер обмена в обе стороны', 'desk.3': 'Перетащите файлы для загрузки', 'desk.4': 'Экран подстраивается под окно',
+  'team.t': 'Делитесь машинами с командой', 'team.d': 'Выдайте коллегам собственный доступ к серверу, решите, кто смотрит, а кто управляет, и отзовите доступ в один клик.',
+  'works.title': 'Работает с любым агентом', 'works.1': 'Агенты computer-use', 'works.2': 'Автоматизация браузера', 'works.3': 'Агенты для кода', 'works.4': 'Скрипты и cron', 'works.5': 'Машины для обучения на GPU',
+  'spd.kicker': 'Протокол кругов', 'spd.t1': 'Откуда берётся', 'spd.t2': 'скорость',
+  's1.t': 'Курсор рисуется локально', 's1.d': 'Курсор никогда не ждёт сеть, как бы далеко ни был сервер.',
+  's2.t': 'Прямое соединение', 's2.d': 'Когда сеть позволяет, видео идёт с сервера прямо в браузер, без посредников.', 's2.u': 'узлов',
+  's3.t': 'Транспорт UDP', 's3.d': 'Один потерянный пакет не замораживает кадры за ним, в отличие от удалённых столов на TCP.',
+  's4.t': 'Плавное видео', 's4.d': 'До 60 кадров в секунду в H.264, с аппаратным кодированием, если сервер его поддерживает.',
+  's5.t': 'Установка', 's5.d': 'Поставьте агент, откройте ссылку — готово. Без портов, без VPN, без клиента.', 's5.u': 'команда',
+  'st.kicker': 'Начать', 'st.title': 'Огни погасли — поехали',
+  'st.1.t': 'Установите на сервер', 'st.1.d': 'Одна команда. Агент подключается только наружу, порты открывать не нужно.',
+  'st.2.t': 'Откройте ссылку', 'st.2.d': 'В ссылке ваш секретный ключ. Храните её как пароль.',
+  'st.3.t': 'Работайте, поручайте, делитесь', 'st.3.d': 'Пользуйтесь рабочим столом сами, отдайте его ИИ-агенту или пригласите команду.',
+  copy: 'Копировать', copied: 'Скопировано',
+  'tr.1.t': 'Сквозное шифрование', 'tr.1.d': 'Ключ хранится после # в ссылке и никогда не попадает на наши серверы.',
+  'tr.2.t': 'Без открытых портов', 'tr.2.d': 'Агент подключается сам. На сервере ничего не слушает интернет.',
+  'tr.3.t': 'Ваша собственная машина', 'tr.3.d': 'Ваш сервер, ваши данные. Мы только помогаем двум сторонам найти друг друга.',
+  'tr.4.t': 'Открытый код', 'tr.4.d': 'AGPLv3. Читайте каждую строку или разверните весь сервис у себя.',
+  'pr.kicker': 'Цены', 'pr.t1': 'Бесплатно,', 'pr.t2': 'пока бета',
+  'pr.a.name': 'Облако', 'pr.a.price': 'Бесплатно', 'pr.a.note': 'во время беты', 'pr.a.1': 'Сервис соединений ведём мы, настраивать нечего', 'pr.a.2': 'До 2 рабочих столов, команды до 3 человек', 'pr.a.3': 'Сквозное шифрование: мы не видим ваше видео и не храним его', 'pr.a.cta': 'Начать одной командой',
+  'pr.b.name': 'Свой сервер', 'pr.b.price': 'Бесплатно', 'pr.b.note': 'навсегда, AGPLv3', 'pr.b.1': 'Весь сервис на ваших собственных серверах', 'pr.b.2': 'Полностью открытый код: читайте, меняйте', 'pr.b.3': 'Поддержка сообщества', 'pr.b.cta': 'Звезда на GitHub',
+  'faq.title': 'Вопросы на пит-стопе',
+  'faq.1.q': 'Насколько это быстро на самом деле?', 'faq.1.a': 'Курсор движется без сетевой задержки, потому что рисуется у вас. Всё остальное зависит от расстояния до сервера: чем он ближе, тем больше похоже на локальную работу.',
+  'faq.2.q': 'С какими ИИ-агентами это работает?', 'faq.2.a': 'С любым агентом, который работает в Linux с рабочим столом или терминалом. rdesk показывает эту машину вживую и позволяет перехватить управление в любой момент.',
+  'faq.3.q': 'Это бесплатно?', 'faq.3.a': 'Да, во время беты. Код открыт под AGPLv3, так что вы всегда можете развернуть его у себя.',
+  'faq.4.q': 'Проходит ли мой экран через ваши серверы?', 'faq.4.a': 'Нет. В бесплатном плане каждое соединение идёт напрямую между сервером и браузером со сквозным шифрованием. Если сеть блокирует прямые соединения, rdesk объяснит почему и что поменять. Ретранслятор для таких сетей появится позже как платная опция; он тоже не видит ваше видео.',
+  'faq.5.q': 'Что нужно моему серверу?', 'faq.5.a': 'Во время беты — Linux с рабочим столом X11 и публичный IP или IPv6. Для серверов без экрана установщик поставит лёгкий рабочий стол.',
+  'final.title': 'Хватит ждать удалённый стол.',
+  footer: 'rdesk · Открытый код под AGPLv3',
+};
+
 const TICKER = {
   en: ['0 ms pointer', '60 fps', 'Direct P2P', 'UDP', 'End-to-end encrypted', 'No open ports', 'AI control', 'Team sharing'],
   zh: ['指针 0 毫秒', '60 帧', '点对点直连', 'UDP', '端到端加密', '零开放端口', 'AI 操控', '团队共享'],
+  ru: ['Курсор 0 мс', '60 к/с', 'Прямое P2P', 'UDP', 'Сквозное шифрование', 'Без открытых портов', 'Управление ИИ', 'Общий доступ'],
 };
-
-type Lang = 'en' | 'zh';
-const LANG_KEY = 'rdesk.lang';
-
-function initialLang(): Lang {
-  try {
-    const saved = localStorage.getItem(LANG_KEY);
-    if (saved === 'en' || saved === 'zh') return saved;
-  } catch {
-    // storage blocked
-  }
-  return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
-}
-
-function useLang() {
-  const [lang, setLang] = useState<Lang>(initialLang);
-  useEffect(() => {
-    try {
-      localStorage.setItem(LANG_KEY, lang);
-    } catch {
-      // storage blocked
-    }
-  }, [lang]);
-  const t = (k: Key) => (lang === 'zh' ? (ZH[k] ?? EN[k]) : EN[k]);
-  return { lang, setLang, t };
-}
 
 /** Text in a slanted button: the button is skewed, the label straightened. */
 const B = ({ children }: { children: string }) => <span>{children}</span>;
 
-function CopyCommand({ text, t }: { text: string; t: (k: Key) => string }) {
+function CopyCommand({ text, t }: { text: string; t: Translate<Key> }) {
   const [copied, setCopied] = useState(false);
   const ref = useRef<HTMLElement>(null);
   return (
@@ -160,7 +183,7 @@ function CopyCommand({ text, t }: { text: string; t: (k: Key) => string }) {
 }
 
 /** Both lanes follow one pointer; the slow one shows where it was one round trip ago. */
-function PointerRace({ t }: { t: (k: Key) => string }) {
+function PointerRace({ t }: { t: Translate<Key> }) {
   const [rtt, setRtt] = useState(250);
   const rttRef = useRef(rtt);
   rttRef.current = rtt;
@@ -268,7 +291,7 @@ function PointerRace({ t }: { t: (k: Key) => string }) {
 }
 
 export default function Landing() {
-  const { lang, setLang, t } = useLang();
+  const { lang, setLang, t } = useLang(EN, { zh: ZH, ru: RU });
 
   useEffect(() => {
     document.title = 'rdesk · Remote that feels local';
@@ -289,7 +312,7 @@ export default function Landing() {
   const words = TICKER[lang];
 
   return (
-    <div className="landing" lang={lang === 'zh' ? 'zh-CN' : 'en'}>
+    <div className="landing" lang={LANG_TAG[lang]}>
       <header>
         <div className="wrap">
           <a className="logo" href="#top" aria-label="rdesk">
@@ -303,12 +326,11 @@ export default function Landing() {
             <a href={REPO}>GitHub</a>
           </nav>
           <div className="lang" role="group" aria-label="Language">
-            <button type="button" aria-pressed={lang === 'en'} onClick={() => setLang('en')}>
-              EN
-            </button>
-            <button type="button" aria-pressed={lang === 'zh'} onClick={() => setLang('zh')}>
-              中文
-            </button>
+            {LANGS.map((l) => (
+              <button key={l} type="button" aria-pressed={lang === l} onClick={() => setLang(l)}>
+                {LANG_LABEL[l]}
+              </button>
+            ))}
           </div>
           <div className="auth">
             <Link className="login" to="/login">

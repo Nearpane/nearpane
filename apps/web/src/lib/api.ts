@@ -23,6 +23,8 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 export interface User {
   id: string;
   email: string;
+  /** Proved by a link sent there (GET /api/me only). */
+  emailVerified?: boolean;
 }
 
 export interface DeviceInfo {
@@ -37,6 +39,8 @@ export interface DeviceInfo {
   /** A newer version waiting for the viewer to leave, or why the last check failed. */
   update?: { ready?: string; error?: string };
   screen?: [number, number];
+  /** Something about the screen to show, e.g. the virtual display unavailable. */
+  notice?: string;
   /** Remote actions the agent can do. */
   actions?: string[];
   system?: SystemInfo;
@@ -49,6 +53,7 @@ export type Settings = Partial<{
   fastFps: number;
   fastBitrateKbps: number;
   allowResize: boolean;
+  virtualDisplay: boolean;
   clipboard: boolean;
   fileTransfer: boolean;
   autoUpdate: boolean;
@@ -79,6 +84,8 @@ export interface Viewer {
   ip: string;
   userAgent: string;
   since: string;
+  /** How media flows, as the browser reports it (null: not yet known). */
+  path: 'direct' | 'relay' | null;
 }
 
 /** A past or current session with a desktop. */
@@ -92,6 +99,9 @@ export interface Connection {
   startedAt: string;
   endedAt: string | null;
   endReason: string | null;
+  path: 'direct' | 'relay' | null;
+  /** Sent and received over that path. */
+  bytes: number;
 }
 
 export interface Share {
@@ -123,10 +133,24 @@ export interface Release {
 export type Role = 'owner' | 'admin' | 'member';
 export const canManage = (role?: Role | null) => role === 'owner' || role === 'admin';
 
+export type PlanId = 'free' | 'pro' | 'team';
+
+/** GET /api/workspaces/:id/usage (apps/server/src/plans). */
+export interface Usage {
+  plan: PlanId;
+  planName: string;
+  limits: { devices: number; members: number; sharesPerDevice: number; relay: boolean; relayBytesPerMonth: number };
+  relayOn: boolean;
+  /** all: every session may use the relay; plan: the plan decides; off: direct only. */
+  relayPolicy: 'all' | 'plan' | 'off';
+  usage: { devices: number; members: number; relayBytes: number };
+}
+
 export interface Workspace {
   id: string;
   name: string;
   personal: boolean;
+  plan: PlanId;
   role: Role;
   members: number;
   devices: number;

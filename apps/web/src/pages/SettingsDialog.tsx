@@ -11,12 +11,16 @@ import { api, canManage, type Device, type Settings, type Workspace, versionText
 const NUMBERS = [
   { key: 'fps', label: 'Frame rate', min: 5, max: 60, step: 1, placeholder: '30' },
   { key: 'bitrateKbps', label: 'Bitrate cap (kbps)', min: 300, max: 50000, step: 100, placeholder: '4000' },
-  { key: 'fastFps', label: 'On a LAN: frame rate', min: 5, max: 60, step: 1, placeholder: '60' },
-  { key: 'fastBitrateKbps', label: 'On a LAN: bitrate cap', min: 300, max: 100000, step: 100, placeholder: '20000' },
+  { key: 'fastFps', label: 'On a LAN: frame rate (up to 240)', min: 5, max: 240, step: 1, placeholder: '60' },
+  { key: 'fastBitrateKbps', label: 'On a LAN: bitrate cap', min: 300, max: 300000, step: 100, placeholder: '20000' },
 ] as const;
 
 const FLAGS = [
   { key: 'allowResize', label: 'Let the browser resize the remote screen' },
+  {
+    key: 'virtualDisplay',
+    label: 'Windows: resize with a virtual display (exact sizes; installs a virtual display driver and turns off this computer’s own screens while on)',
+  },
   { key: 'clipboard', label: 'Clipboard sync' },
   { key: 'fileTransfer', label: 'File transfer' },
   { key: 'autoUpdate', label: 'Install updates automatically' },
@@ -42,6 +46,7 @@ export default function SettingsDialog({
   const [nums, setNums] = useState<Record<NumKey, string>>({ fps: '', bitrateKbps: '', fastFps: '', fastBitrateKbps: '' });
   const [flags, setFlags] = useState<Record<FlagKey, boolean>>({
     allowResize: true,
+    virtualDisplay: false,
     clipboard: true,
     fileTransfer: true,
     autoUpdate: true,
@@ -64,6 +69,7 @@ export default function SettingsDialog({
     });
     setFlags({
       allowResize: s.allowResize ?? true,
+      virtualDisplay: s.virtualDisplay ?? false,
       clipboard: s.clipboard ?? true,
       fileTransfer: s.fileTransfer ?? true,
       autoUpdate: s.autoUpdate ?? true,

@@ -49,6 +49,16 @@ pub fn resize(w: u32, h: u32) -> Result<(u32, u32)> {
     Ok((mw, mh))
 }
 
+/// The primary display's refresh rate now (Hz); None if the driver says "default" (0 or 1).
+pub fn refresh_rate() -> Option<u32> {
+    let mut dm = devmode();
+    // SAFETY: dm is a properly sized DEVMODEW; null = the primary display.
+    if unsafe { EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut dm) } == 0 {
+        return None;
+    }
+    Some(dm.dmDisplayFrequency).filter(|hz| *hz > 1)
+}
+
 fn devmode() -> DEVMODEW {
     // SAFETY: DEVMODEW is plain data; dmSize tells Windows which version it is.
     let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };

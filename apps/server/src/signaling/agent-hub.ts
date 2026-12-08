@@ -18,6 +18,8 @@ export interface AgentInfo {
   update?: { ready?: string; error?: string };
   desktop?: string;
   screen?: [number, number];
+  /** Something about the screen to show, e.g. the virtual display unavailable. */
+  notice?: string;
   /** "account": accepts server passes; "link": only the connect link. */
   access?: 'account' | 'link';
   /** Remote actions it can do (see devices.service ACTIONS). */
@@ -62,6 +64,14 @@ export interface Viewer {
   streamingSince?: Date;
   /** Why it ended, if the server ended it. */
   endReason?: string;
+  /** How media flows, as the browser last reported it. */
+  path?: 'direct' | 'relay';
+  /** Bytes sent and received so far. */
+  bytes: number;
+  /** The browser's last running total (it restarts if the candidate pair changes). */
+  reported: number;
+  /** The workspace whose relay allowance this session counts against (null: none). */
+  relayWorkspace: string | null;
   /** Writing its connections row (the end is written after it). */
   recorded?: Promise<unknown>;
 }
@@ -123,7 +133,7 @@ export class AgentHub {
       agentIp: a?.ip ?? null,
       viewers: [...(a?.viewers.values() ?? [])]
         .filter((v) => v.streamingSince)
-        .map((v) => ({ sid: v.sid, email: v.email ?? null, via: v.via, share: v.shareLabel ?? null, ip: v.ip, userAgent: v.userAgent, since: v.streamingSince })),
+        .map((v) => ({ sid: v.sid, email: v.email ?? null, via: v.via, share: v.shareLabel ?? null, ip: v.ip, userAgent: v.userAgent, since: v.streamingSince, path: v.path ?? null })),
     };
   }
 
@@ -175,6 +185,7 @@ export function cleanInfo(info: unknown): AgentInfo {
     if (ready || error) out.update = { ...(ready ? { ready } : {}), ...(error ? { error } : {}) };
   }
   if (Array.isArray(i.screen) && i.screen.length === 2 && i.screen.every(Number.isInteger)) out.screen = i.screen as [number, number];
+  if (typeof i.notice === 'string' && i.notice) out.notice = i.notice.slice(0, 400);
   if (i.access === 'account' || i.access === 'link') out.access = i.access;
   if (Array.isArray(i.actions)) out.actions = i.actions.filter((a): a is string => typeof a === 'string').slice(0, 10).map((a) => a.slice(0, 30));
   if (i.system && typeof i.system === 'object') {

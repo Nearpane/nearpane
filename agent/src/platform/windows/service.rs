@@ -34,7 +34,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::session::{EXIT_TO_DEFAULT, EXIT_TO_SCREENSAVER, EXIT_TO_WINLOGON};
-use crate::update::{self, EXIT_CAPTURE_BROKEN, EXIT_FOR_UPDATE};
+use crate::update::{self, EXIT_CAPTURE_BROKEN, EXIT_FOR_UPDATE, EXIT_RESTART};
 
 pub const SERVICE_NAME: &str = "rdesk-agent";
 const NO_SESSION: u32 = 0xFFFF_FFFF;
@@ -158,6 +158,10 @@ fn supervise(stop: &mpsc::Receiver<()>) {
                             tracing::info!("agent exited to switch to an update");
                             desktop
                         }
+                        EXIT_RESTART => {
+                            tracing::info!("agent asked to be started again");
+                            desktop
+                        }
                         EXIT_TO_DEFAULT => "Default",
                         EXIT_TO_WINLOGON => "Winlogon",
                         EXIT_TO_SCREENSAVER => "Screen-saver",
@@ -179,7 +183,7 @@ fn supervise(stop: &mpsc::Receiver<()>) {
                             "Default"
                         }
                     };
-                    if matches!(code as i32, EXIT_TO_DEFAULT | EXIT_TO_WINLOGON | EXIT_TO_SCREENSAVER | EXIT_FOR_UPDATE) {
+                    if matches!(code as i32, EXIT_TO_DEFAULT | EXIT_TO_WINLOGON | EXIT_TO_SCREENSAVER | EXIT_FOR_UPDATE | EXIT_RESTART) {
                         failures = 0;
                     }
                 }

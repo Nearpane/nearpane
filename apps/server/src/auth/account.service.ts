@@ -1,7 +1,8 @@
-// The account page: sign-in sessions, password and email changes, deleting
-// the account.
+// The account page: sign-in sessions, password and email changes, the TURN
+// relay to use, deleting the account.
 
-import { BadRequestException, ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { CONFIG, type Config } from '../config.js';
 import { PrismaService } from '../prisma.service.js';
 import { AgentHub } from '../signaling/agent-hub.js';
 import { checkNewPassword, EMAIL_RE, sha256, type SessionUser } from './auth.service.js';
@@ -14,7 +15,24 @@ export class AccountService {
   constructor(
     private readonly db: PrismaService,
     private readonly hub: AgentHub,
+    @Inject(CONFIG) private readonly cfg: Config,
   ) {}
+
+  /** The relays this service has, and the one this person chose (null: the nearest). */
+  async relay(userId: string) {
+    const u = await this.db.user.findUniqueOrThrow({ where: { id: userId }, select: { relay: true } });
+    const relays = this.cfg.turnRelays.map(({ id, name }) => ({ id, name }));
+    // A relay since removed from the configuration counts as no choice.
+    return { choice: relays.some((r) => r.id === u.relay) ? u.relay : null, relays };
+  }
+
+  async setRelay(userId: string, choice: unknown) {
+    if (choice !== null && !(typeof choice === 'string' && this.cfg.turnRelays.some((r) => r.id === choice))) {
+      throw new BadRequestException('No such relay');
+    }
+    await this.db.user.update({ where: { id: userId }, data: { relay: choice } });
+    return this.relay(userId);
+  }
 
   private async checkPassword(userId: string, password: unknown) {
     const u = await this.db.user.findUniqueOrThrow({ where: { id: userId }, select: { passwordHash: true } });
@@ -65,7 +83,7 @@ export class AccountService {
     if (email === user.email) return { id: user.id, email };
     try {
       await this.db.$transaction([
-        this.db.user.update({ where: { id: user.id }, data: { email } }),
+        this.db.user.update({ where: { id: user.id }, data: { email, emailVerifiedAt: null } }),
         // The personal workspace is named after the account.
         this.db.workspace.updateMany({ where: { personal: true, name: user.email, members: { some: { userId: user.id } } }, data: { name: email } }),
       ]);

@@ -248,6 +248,7 @@ function Overview({ device: d }: { device: Device }) {
           <Row label="Hostname">{d.info.hostname ?? '—'}</Row>
           <Row label="Screen">
             {[d.info.desktop, d.info.screen ? `${d.info.screen[0]}×${d.info.screen[1]}` : null].filter(Boolean).join(' · ') || '—'}
+            {d.info.notice && <div className="mt-1 text-sm text-amber-600 dark:text-amber-400">{d.info.notice}</div>}
           </Row>
           <Row label="Local addresses">{s.ips?.length ? s.ips.join(', ') : '—'}</Row>
           <Row label="Public address">{d.agentIp ?? '—'}</Row>
@@ -346,6 +347,7 @@ function Sessions({ device: d, manage, onChange }: { device: Device; manage: boo
                     <div className="font-medium">{who(c)}</div>
                     <div className="text-xs text-muted-foreground">
                       {browser(c.userAgent)} · {c.ip}
+                      {c.path === 'relay' ? ` · via relay, ${bytes(c.bytes)}` : c.path === 'direct' ? ' · direct' : ''}
                       {c.endReason && c.endReason !== 'closed' ? ` · ${c.endReason}` : ''}
                     </div>
                   </div>

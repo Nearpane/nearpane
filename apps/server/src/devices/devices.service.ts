@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, GatewayTime
 import { randomBytes } from 'node:crypto';
 import { ActivityService } from '../activity/activity.service.js';
 import { sha256 } from '../auth/auth.service.js';
+import { PlansService } from '../plans/plans.service.js';
 import { PrismaService } from '../prisma.service.js';
 import { AgentHub, type AgentInfo } from '../signaling/agent-hub.js';
 import { UpdatesService } from '../updates/updates.service.js';
@@ -34,6 +35,7 @@ export class DevicesService {
     private readonly updates: UpdatesService,
     private readonly activity: ActivityService,
     private readonly shares: SharesService,
+    private readonly plans: PlansService,
   ) {}
 
   /** Desktops in the user's workspaces (or one of them), with live status and the user's role there. */
@@ -161,6 +163,7 @@ export class DevicesService {
     if (typeof target !== 'string') throw new BadRequestException('Which workspace?');
     if (target === from) return this.get(userId, id);
     await this.workspaces.require(userId, target, 'admin');
+    await this.plans.checkDevices(target);
     const [src, dst] = await Promise.all([
       this.db.workspace.findUniqueOrThrow({ where: { id: from }, select: { name: true } }),
       this.db.workspace.findUniqueOrThrow({ where: { id: target }, select: { name: true } }),
@@ -196,11 +199,13 @@ export class DevicesService {
         startedAt: true,
         endedAt: true,
         endReason: true,
+        path: true,
+        bytes: true,
         user: { select: { email: true } },
         share: { select: { label: true } },
       },
     });
-    return rows.map(({ user, share, ...r }) => ({ ...r, email: user?.email ?? null, share: share?.label ?? null }));
+    return rows.map(({ user, share, bytes, ...r }) => ({ ...r, bytes: Number(bytes), email: user?.email ?? null, share: share?.label ?? null }));
   }
 
   /** End someone's session with the desktop. */
@@ -252,6 +257,7 @@ export class DevicesService {
     if ((d.info as AgentInfo).access === 'link') {
       throw new ConflictException('This desktop accepts only its connect link (set on that machine), so share links can’t work');
     }
+    await this.plans.checkShares(ws, id);
     const share = await this.shares.create(id, userId, label, hours);
     await this.activity.record(ws, userId, 'share.created', id, { label, hours });
     return share;
@@ -280,6 +286,7 @@ export class DevicesService {
       ? (await this.workspaces.role(userId, workspaceId)) && (await this.db.membership.findFirst({ where: { userId, workspaceId, role: { in: ['owner', 'admin'] } } }))
       : await this.db.membership.findFirst({ where: { userId, workspace: { personal: true } } });
     if (!m) throw new ForbiddenException('You cannot add desktops to that workspace');
+    await this.plans.checkDevices(m.workspaceId);
     const token = `rdt_${randomBytes(24).toString('base64url')}`;
     const t = await this.db.enrollToken.create({
       data: {

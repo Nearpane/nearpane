@@ -1,0 +1,62 @@
+// TURN relays, each with a name people pick it by (account setting "relay").
+//
+//   TURN_RELAYS=Singapore=turn:sg.example.com:3478?transport=udp,turn:sg.example.com:3478?transport=tcp;Frankfurt=turn:fra.example.com:3478?transport=udp
+//
+// Relays are separated by ";", a relay's addresses by ",". TURN_URLS (the
+// older setting, no names) still works: its addresses are grouped by host,
+// and each host is a relay named after it. Every relay must share
+// TURN_SECRET, since the credentials are minted once per session.
+
+export interface Relay {
+  /** Stable id stored in the account setting (from the name). */
+  id: string;
+  name: string;
+  urls: string[];
+}
+
+const list = (v: string) => v.split(',').map((s) => s.trim()).filter(Boolean);
+
+/** turn:host:3478?transport=udp, turns:host, turn:[::1]:3478 → the host. */
+export function relayHost(url: string): string {
+  const rest = url.replace(/^turns?:/, '').split('?')[0];
+  if (rest.startsWith('[')) return rest.slice(0, rest.indexOf(']') + 1);
+  return rest.split(':')[0];
+}
+
+const slug = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'relay';
+
+export function parseRelays(turnRelays = '', turnUrls = ''): Relay[] {
+  const named: { name: string; urls: string[] }[] = [];
+  for (const entry of turnRelays.split(';').map((s) => s.trim()).filter(Boolean)) {
+    const eq = entry.indexOf('=');
+    // "name=urls"; the urls themselves contain "=" (transport=udp), so split on the first.
+    const name = eq > 0 && !/^turns?:/.test(entry) ? entry.slice(0, eq).trim() : '';
+    const urls = list(name ? entry.slice(eq + 1) : entry).filter((u) => /^turns?:/.test(u));
+    if (urls.length) named.push({ name: name || relayHost(urls[0]), urls });
+  }
+  const byHost = new Map<string, string[]>();
+  for (const u of list(turnUrls).filter((u) => /^turns?:/.test(u))) {
+    const h = relayHost(u);
+    byHost.set(h, [...(byHost.get(h) ?? []), u]);
+  }
+  for (const [host, urls] of byHost) named.push({ name: host, urls });
+
+  const seen = new Set<string>();
+  return named.map(({ name, urls }) => {
+    const base = slug(name);
+    let id = base;
+    for (let n = 2; seen.has(id); n++) id = `${base}-${n}`;
+    seen.add(id);
+    return { id, name, urls };
+  });
+}
+
+/** The addresses a session gets: the chosen relay's, or every relay's (the browser then uses the nearest). */
+export function relayUrls(relays: Relay[], choice: string | null | undefined): string[] {
+  const chosen = choice ? relays.find((r) => r.id === choice) : undefined;
+  return (chosen ? [chosen] : relays).flatMap((r) => r.urls);
+}

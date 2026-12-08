@@ -1,6 +1,7 @@
 // Service settings, from the environment (see deploy/server/signal.env.example).
 
 import { resolve } from 'node:path';
+import { parseRelays, type Relay } from './relays.js';
 
 export interface Config {
   port: number;
@@ -9,10 +10,19 @@ export interface Config {
   /** The built web app (apps/web/dist). */
   webRoot: string;
   stunUrls: string[];
+  /** Every relay's addresses (see turnRelays). */
   turnUrls: string[];
+  /** TURN relays by name (relays.ts): TURN_RELAYS, plus TURN_URLS grouped by host. */
+  turnRelays: Relay[];
   turnSecret: string;
   /** Lifetime of TURN credentials, seconds. */
   turnTtl: number;
+  /**
+   * Who gets TURN credentials (plans/plans.ts): all (every session; the
+   * default, for self-hosting), plan (workspaces whose plan includes relay and
+   * that have it on), off (nobody: direct connections only).
+   */
+  relayPolicy: 'all' | 'plan' | 'off';
   /** Which proxies' X-Forwarded-* headers to trust (Express "trust proxy"):
    * TRUST_PROXY=1 means Caddy on this machine; "uniquelocal" a proxy on a
    * private network (Docker). false: none. */
@@ -31,11 +41,29 @@ export interface Config {
    */
   caFile: string;
   caUrl: string;
+  /**
+   * The service's public address (https://rdesk.example.com), for links in
+   * emails. Never taken from request headers. Default: http://127.0.0.1:<port>.
+   */
+  publicUrl: string;
+  /**
+   * Outgoing mail (email verification, password reset): smtp://user:pass@host:587
+   * or smtps://…:465. Empty: emails are only written to the log, password reset
+   * by email is off and unverified addresses aren't held back.
+   */
+  smtpUrl: string;
+  /** Sender, e.g. "rdesk <no-reply@rdesk.example.com>". */
+  mailFrom: string;
 }
 
 export const CONFIG = Symbol('CONFIG');
 
 const list = (v?: string) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+
+function relaySettings(env: NodeJS.ProcessEnv) {
+  const turnRelays = parseRelays(env.TURN_RELAYS, env.TURN_URLS);
+  return { turnRelays, turnUrls: turnRelays.flatMap((r) => r.urls) };
+}
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
@@ -43,9 +71,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     host: env.HOST ?? '127.0.0.1',
     webRoot: env.WEB_ROOT ?? resolve(import.meta.dirname, '../../web/dist'),
     stunUrls: list(env.STUN_URLS ?? 'stun:stun.l.google.com:19302'),
-    turnUrls: list(env.TURN_URLS),
+    ...relaySettings(env),
     turnSecret: env.TURN_SECRET ?? '',
     turnTtl: Number(env.TURN_TTL ?? 6 * 3600),
+    relayPolicy: env.RELAY_POLICY === 'plan' || env.RELAY_POLICY === 'off' ? env.RELAY_POLICY : 'all',
     trustProxy: !env.TRUST_PROXY || env.TRUST_PROXY === '0' ? false : env.TRUST_PROXY === '1' ? 'loopback' : env.TRUST_PROXY,
     databaseUrl: env.DATABASE_URL ?? '',
     signup: env.SIGNUP === 'closed' ? 'closed' : 'open',
@@ -53,5 +82,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     updatesDir: env.UPDATES_DIR ?? '/opt/rdesk/updates',
     caFile: env.CA_FILE ?? '',
     caUrl: env.CA_URL ?? '',
+    publicUrl: (env.PUBLIC_URL || `http://127.0.0.1:${env.PORT ?? 8080}`).replace(/\/+$/, ''),
+    smtpUrl: env.SMTP_URL ?? '',
+    mailFrom: env.MAIL_FROM ?? 'rdesk <no-reply@localhost>',
   };
 }

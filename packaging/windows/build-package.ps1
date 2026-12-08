@@ -6,7 +6,8 @@ Build the Windows agent package: dist\rdesk-agent-windows-x86_64.zip
 
 The zip holds rdesk-agent.exe, the GStreamer DLLs it and its plugins need
 (found by walking the PE import tables), the plugins in lib\gstreamer-1.0,
-and install.ps1. Users need nothing else installed.
+install.ps1, and the Virtual Display Driver in vdd\. Users need nothing else
+installed.
 
 Needs on the build machine: Rust (MSVC toolchain), the GStreamer 1.22+ MSVC
 x86_64 runtime and development installers (complete install, which includes
@@ -54,6 +55,15 @@ $Elements = @(
     'rtpfunnel', 'rtprtxsend', 'rtpstorage', 'rtpulpfecenc', 'rtpredenc',
     'wasapi2src', 'audioconvert', 'audioresample', 'valve', 'opusenc', 'rtpopuspay'
 )
+
+# The Virtual Display Driver (github.com/VirtualDrivers/Virtual-Display-Driver,
+# MIT, signed by the SignPath Foundation), for the "virtual display" setting:
+# screens of the browser's exact size. The agent installs it only when that
+# setting is turned on (agent/src/platform/windows/vdd.rs). Downloaded here, not
+# at install time, since many machines can't reach GitHub.
+$VddUrl = 'https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.5.2/Signed-Driver-v24.12.24-x64.zip'
+$VddSha256 = 'f93e7ce3d640c83c419b1b72d2c83b2d8e34d83e8b7ba11f3328a40d2da82fa4'
+$VddSigner = '*O=SignPath Foundation*'
 
 # Names of the DLLs a PE file imports (normal and delay-loaded).
 function Get-PeImports([string]$Path) {
@@ -105,6 +115,21 @@ New-Item -ItemType Directory -Force $StagePlugins | Out-Null
 try {
     Copy-Item (Join-Path $Root 'agent\target\release\rdesk-agent.exe') $Stage
     Copy-Item (Join-Path $Root 'deploy\windows\install.ps1') $Stage
+
+    Write-Host '==> Virtual Display Driver'
+    $vdd = Join-Path $Stage 'vdd'
+    $vddZip = Join-Path $Stage 'vdd.zip'
+    Invoke-WebRequest -UseBasicParsing $VddUrl -OutFile $vddZip
+    if ((Get-FileHash -Algorithm SHA256 $vddZip).Hash -ne $VddSha256) { throw "the Virtual Display Driver download doesn't match its SHA-256" }
+    Expand-Archive $vddZip $vdd
+    Remove-Item $vddZip
+    $sig = Get-AuthenticodeSignature (Join-Path $vdd 'mttvdd.cat')
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike $VddSigner) {
+        throw "the Virtual Display Driver's catalog isn't validly signed by the SignPath Foundation ($($sig.Status), $($sig.SignerCertificate.Subject))"
+    }
+    # The agent trusts this publisher only while it installs the driver.
+    [IO.File]::WriteAllBytes((Join-Path $vdd 'signer.cer'), $sig.SignerCertificate.RawData)
+    Copy-Item (Join-Path $Root 'packaging\windows\vdd\LICENSE.txt') $vdd
 
     Write-Host "==> Plugins from $GstPlugins"
     foreach ($p in $Plugins) {

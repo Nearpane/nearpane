@@ -50,6 +50,9 @@ pub const EXIT_FOR_UPDATE: i32 = 13;
 /// Screen capture is broken in this process (it failed again on a new session,
 /// e.g. after a resolution change on Windows); a fresh one works.
 pub const EXIT_CAPTURE_BROKEN: i32 = 14;
+/// Start again now, on the same desktop (e.g. after a resize on Windows,
+/// where only a fresh process captures the new display mode).
+pub const EXIT_RESTART: i32 = 15;
 
 /// Build number: the commit time (Unix seconds) CI built from, so later
 /// builds have larger numbers. 0 for local builds, which never update.

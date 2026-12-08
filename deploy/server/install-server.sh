@@ -92,6 +92,7 @@ grep -q '^TURN_URLS=.*turns:' "$ENV_FILE" ||
   sed -i "s|^TURN_URLS=.*|$(fill "$HERE/signal.env.example" | grep '^TURN_URLS=')|" "$ENV_FILE"
 grep -q '^STATE_FILE=' "$ENV_FILE" || echo "STATE_FILE=/var/lib/rdesk/devices.json" >>"$ENV_FILE"
 grep -q '^SIGNUP=' "$ENV_FILE" || echo "SIGNUP=open" >>"$ENV_FILE"
+grep -q '^PUBLIC_URL=' "$ENV_FILE" || echo "PUBLIC_URL=https://$DOMAIN" >>"$ENV_FILE"
 sed -i '/^WEB_ROOT=/d' "$ENV_FILE" && echo "WEB_ROOT=/opt/rdesk/web" >>"$ENV_FILE"
 # --lan: the dashboard puts this CA into agent install commands.
 sed -i '/^CA_FILE=/d' "$ENV_FILE"

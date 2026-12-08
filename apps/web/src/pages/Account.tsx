@@ -4,11 +4,13 @@ import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import AppShell from '@/components/AppShell';
+import PlanCard from '@/components/PlanCard';
+import RelayCard from '@/components/RelayCard';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { ApiError, api, type User } from '@/lib/api';
+import { ApiError, api, type User, type Workspace } from '@/lib/api';
 import { ago, browser } from '@/lib/format';
 
 interface LoginSession {
@@ -32,11 +34,17 @@ function Field({ id, label, children }: { id: string; label: string; children: R
 export default function Account() {
   const navigate = useNavigate();
   const [user, setUser] = useState<User | null>(null);
+  const [personal, setPersonal] = useState<Workspace | null>(null);
+  /** The server sends email (else addresses can't be confirmed, and that isn't asked for). */
+  const [mail, setMail] = useState(false);
   const [sessions, setSessions] = useState<LoginSession[]>([]);
 
   const load = useCallback(async () => {
     try {
-      setUser((await api<{ user: User }>('GET', '/api/me')).user);
+      const me = await api<{ user: User; workspaces: Workspace[] }>('GET', '/api/me');
+      setUser(me.user);
+      setPersonal(me.workspaces.find((w) => w.personal) ?? null);
+      setMail((await api<{ mail: boolean }>('GET', '/api/auth-options')).mail);
       setSessions((await api<{ sessions: LoginSession[] }>('GET', '/api/me/sessions')).sessions);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) navigate('/login?next=%2Faccount', { replace: true });
@@ -74,6 +82,10 @@ export default function Account() {
           <h1 className="display text-[30px] sm:text-[34px]">Account</h1>
           <p className="text-sm text-muted-foreground">{user.email}</p>
         </div>
+
+        {personal && <PlanCard workspaceId={personal.id} manage personal />}
+
+        <RelayCard />
 
         <Card>
           <CardHeader>
@@ -151,17 +163,37 @@ export default function Account() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Email</CardTitle>
+            <CardTitle className="flex items-center gap-2 text-base">
+              Email
+              {mail && (user.emailVerified ? <Badge variant="secondary">Confirmed</Badge> : <Badge variant="outline">Not confirmed</Badge>)}
+            </CardTitle>
             <CardDescription>You log in with it, and team invites are matched to it.</CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="grid gap-4">
+            {mail && !user.emailVerified && (
+              <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/40 p-3 text-sm">
+                <span className="min-w-0 flex-1">
+                  We sent a confirmation link to <b>{user.email}</b>. Open it to confirm the address; teams can only add you once it is confirmed.
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={act(async () => {
+                    const r = await api<{ alreadyVerified: boolean }>('POST', '/api/me/verify-email', {});
+                    return r.alreadyVerified ? 'Already confirmed' : 'Link sent; check your inbox';
+                  })}
+                >
+                  Send it again
+                </Button>
+              </div>
+            )}
             <form
               className="grid gap-3"
               onSubmit={act(async () => {
                 await api('POST', '/api/me/email', { email, password: emailPassword });
                 setEmail('');
                 setEmailPassword('');
-                return 'Email changed';
+                return mail ? 'Email changed; we sent a confirmation link to the new address' : 'Email changed';
               })}
             >
               <Field id="em-new" label="New email">

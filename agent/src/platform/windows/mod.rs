@@ -21,6 +21,26 @@ mod display;
 mod input;
 pub mod service;
 pub mod session;
+mod vdd;
+
+/// The desktop's "virtual display" setting (see vdd.rs).
+pub fn set_virtual_display(on: bool) {
+    vdd::set_enabled(on);
+}
+
+/// Why the virtual display isn't in use although it's on, for the dashboard.
+pub fn virtual_display_notice() -> Option<String> {
+    vdd::notice()
+}
+
+/// `rdesk-agent virtual-display install|remove`.
+pub fn virtual_display_driver(install: bool) -> Result<()> {
+    if install {
+        vdd::install()
+    } else {
+        vdd::remove()
+    }
+}
 pub(super) use super::windows_pure as pure;
 
 pub struct WindowsDesktop;
@@ -124,7 +144,31 @@ impl Desktop for WindowsDesktop {
         display::current_size()
     }
 
+    fn layout_changes(&self) -> u64 {
+        vdd::changes()
+    }
+
+    fn restarts_after_resize(&self) -> bool {
+        // Desktop Duplication in this process stays broken after a display
+        // mode change (every new capture fails at once), while a new process
+        // captures the new mode fine. The service starts one at once.
+        session::is_session_child()
+    }
+
+    fn refresh_rate(&self) -> Option<u32> {
+        display::refresh_rate()
+    }
+
     fn resize(&self, w: u32, h: u32) -> Result<(u32, u32)> {
+        // With the Virtual Display Driver and the setting on: exactly this
+        // size; otherwise the closest mode the display offers.
+        // If the virtual display fails, it stands aside for a while (vdd.rs)
+        // and the real display does what it can, so the desktop stays usable.
+        if vdd::active() {
+            if let Ok(size) = vdd::resize(w, h, 60) {
+                return Ok(size);
+            }
+        }
         display::resize(w, h)
     }
 

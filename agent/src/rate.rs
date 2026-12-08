@@ -251,6 +251,60 @@ impl FastLink {
     }
 }
 
+/// Tells whether an internet path keeps up with the bitrate cap with room to
+/// spare: the target has sat at the cap for a while with no loss and no
+/// queue. The session may then go beyond the defaults (a higher frame rate and
+/// bitrate), and comes back at the first sign of trouble.
+#[derive(Debug, Default)]
+pub struct Boost {
+    on: bool,
+    streak: u32,
+}
+
+/// Clear intervals at the cap needed to boost.
+const BOOST_STREAK: u32 = 10;
+/// Intervals with loss or a growing queue (but not congestion) that end it.
+const UNBOOST_STREAK: u32 = 3;
+/// The target counts as "at the cap" above this share of it.
+pub const BOOST_AT_CAP: f64 = 0.95;
+
+impl Boost {
+    pub fn is_on(&self) -> bool {
+        self.on
+    }
+
+    /// Back to the defaults (the link became a LAN, say).
+    pub fn reset(&mut self) {
+        self.on = false;
+        self.streak = 0;
+    }
+
+    /// Feed one interval; `at_cap`: the target is at the cap. Returns the
+    /// new state when it changes.
+    pub fn update(&mut self, s: Sample, verdict: Verdict, at_cap: bool) -> Option<bool> {
+        if self.on {
+            self.streak = match verdict {
+                Verdict::Congested => UNBOOST_STREAK,
+                Verdict::Mild => self.streak + 1,
+                Verdict::Clear => 0,
+            };
+            if self.streak >= UNBOOST_STREAK {
+                self.reset();
+                return Some(false);
+            }
+        } else {
+            let room = verdict == Verdict::Clear && s.loss < 0.005 && at_cap;
+            self.streak = if room { self.streak + 1 } else { 0 };
+            if self.streak >= BOOST_STREAK {
+                self.on = true;
+                self.streak = 0;
+                return Some(true);
+            }
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,6 +314,30 @@ mod tests {
             loss: 0.0,
             rtt: Some(rtt),
         }
+    }
+
+    #[test]
+    fn boost_needs_room_and_ends_on_trouble() {
+        let mut b = Boost::default();
+        // Clear but below the cap: the path isn't proven to have room.
+        for _ in 0..20 {
+            assert_eq!(b.update(clean(0.200), Verdict::Clear, false), None);
+        }
+        for _ in 0..BOOST_STREAK - 1 {
+            assert_eq!(b.update(clean(0.200), Verdict::Clear, true), None);
+        }
+        assert_eq!(b.update(clean(0.200), Verdict::Clear, true), Some(true));
+        // One mild interval doesn't end it; congestion does, at once.
+        assert_eq!(b.update(clean(0.200), Verdict::Mild, true), None);
+        assert_eq!(b.update(clean(0.200), Verdict::Clear, true), None);
+        assert_eq!(b.update(clean(0.200), Verdict::Congested, true), Some(false));
+        assert!(!b.is_on());
+        // A loss interval breaks the streak.
+        for _ in 0..BOOST_STREAK - 1 {
+            b.update(clean(0.200), Verdict::Clear, true);
+        }
+        b.update(Sample { loss: 0.01, rtt: Some(0.2) }, Verdict::Clear, true);
+        assert_eq!(b.update(clean(0.200), Verdict::Clear, true), None);
     }
 
     #[test]

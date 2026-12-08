@@ -55,16 +55,20 @@ ksni = { version = "0.3", features = ["blocking"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Devices_Display",
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Gdi",
   "Win32_Security",
   "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
   "Win32_System_Com",
   "Win32_System_Console",
   "Win32_System_DataExchange",
   "Win32_System_Environment",
   "Win32_System_LibraryLoader",
+  "Win32_System_Registry",
   "Win32_System_RemoteDesktop",
   "Win32_System_Shutdown",
   "Win32_System_StationsAndDesktops",

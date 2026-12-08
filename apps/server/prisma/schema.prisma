@@ -17,7 +17,12 @@ model User {
   /// Stored lowercased, so uniqueness is case-insensitive.
   email        String       @unique
   passwordHash String       @map("password_hash")
+  /// When the owner proved they receive mail at `email` (null: not yet, or it changed since).
+  emailVerifiedAt DateTime? @map("email_verified_at") @db.Timestamptz
+  /// The TURN relay this person chose (relays.ts id); null: the nearest.
+  relay        String?
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  emailTokens  EmailToken[]
   memberships  Membership[]
   sessions     Session[]
   enrollTokens EnrollToken[]
@@ -33,7 +38,12 @@ model Workspace {
   id           String        @id @default(uuid()) @db.Uuid
   name         String
   personal     Boolean       @default(false)
+  /// free | pro | team (plans/plans.ts); set by an operator (cli.ts).
+  plan         String        @default("free")
+  /// Sessions may fall back to the TURN relay (if the plan includes it).
+  relay        Boolean       @default(true)
   createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  relayUsage   RelayUsage[]
   members      Membership[]
   devices      Device[]
   enrollTokens EnrollToken[]
@@ -154,6 +164,10 @@ model Connection {
   startedAt   DateTime  @map("started_at") @db.Timestamptz
   endedAt     DateTime? @map("ended_at") @db.Timestamptz
   endReason   String?   @map("end_reason")
+  /// How media flowed, as the browser reported it: direct | relay (null: unknown).
+  path        String?
+  /// Bytes the browser sent and received over that path.
+  bytes       BigInt    @default(0)
   user        User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
   share       Share?    @relation(fields: [shareId], references: [id], onDelete: SetNull)
 
@@ -195,4 +209,35 @@ model Share {
 
   @@index([deviceId])
   @@map("shares")
+}
+
+/// TURN relay traffic per workspace and calendar month (UTC), counted from
+/// what browsers report, to enforce the plan's monthly allowance.
+model RelayUsage {
+  workspaceId String    @map("workspace_id") @db.Uuid
+  /// First day of the month.
+  month       DateTime  @db.Date
+  bytes       BigInt    @default(0)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, month])
+  @@map("relay_usage")
+}
+
+/// A link sent by email: verify the address, or reset the password. Single
+/// use; only valid for the address it was sent to.
+model EmailToken {
+  /// SHA-256 of the link's token.
+  tokenHash Bytes     @id @map("token_hash")
+  userId    String    @map("user_id") @db.Uuid
+  /// verify | reset
+  kind      String
+  email     String
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz
+  usedAt    DateTime? @map("used_at") @db.Timestamptz
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("email_tokens")
 }
