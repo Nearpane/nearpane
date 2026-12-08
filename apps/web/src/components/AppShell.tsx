@@ -85,8 +85,8 @@ function NavItem({ to, icon, children, end, count, big }: { to: string; icon: Re
       to={to}
       end={end}
       className={({ isActive }) =>
-        `flex shrink-0 items-center gap-2.5 px-3 font-semibold uppercase tracking-wide transition-colors [&_svg]:size-4 ${big ? 'h-[52px] text-base' : 'h-10 text-sm'} ${
-          isActive ? 'bg-tally font-extrabold text-on-tally italic' : 'text-ink-muted hover:bg-surface hover:text-ink'
+        `flex shrink-0 items-center gap-2.5 rounded-lg px-3 font-semibold transition-colors [&_svg]:size-4 ${big ? 'h-[52px] text-base' : 'h-9 text-sm'} ${
+          isActive ? 'bg-ink text-canvas' : 'text-ink-muted hover:bg-surface-sunken hover:text-ink'
         }`
       }
     >
@@ -177,8 +177,8 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
 
   return (
     <ShellContext.Provider value={{ user, workspaces, current, select, reloadWorkspaces }}>
-      <div className="min-h-svh bg-background md:flex">
-        <header className="sticky top-0 z-20 flex h-14 items-center gap-1 border-b-2 border-ink bg-canvas pr-2 pl-1 md:hidden">
+      <div className="min-h-svh bg-background">
+        <header className="sticky top-0 z-20 flex h-14 items-center gap-1 border-b border-line bg-surface/85 pr-2 pl-1 backdrop-blur-md md:hidden">
           <Button variant="ghost" size="icon" className="size-11 [&_svg]:size-[22px]" aria-label="Menu" aria-expanded={menu} onClick={() => setMenu(true)}>
             <Menu />
           </Button>
@@ -186,13 +186,13 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
             <Logo />
           </Link>
           <span className="flex-1" />
-          <span className="max-w-[45%] truncate kicker text-ink-muted">{wsLabel(current)}</span>
+          <span className="max-w-[45%] truncate kicker">{wsLabel(current)}</span>
         </header>
 
         <DialogPrimitive.Root open={menu} onOpenChange={setMenu}>
           <DialogPrimitive.Portal>
             <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/60 data-open:animate-in data-open:fade-in-0 md:hidden" />
-            <DialogPrimitive.Content className="fixed inset-y-0 left-0 z-50 flex w-[min(320px,85vw)] flex-col gap-1.5 overflow-y-auto border-r-2 border-ink bg-canvas px-3.5 pt-1.5 pb-[max(18px,env(safe-area-inset-bottom))] shadow-[8px_0_0_var(--tally)] outline-none data-open:animate-in data-open:slide-in-from-left md:hidden">
+            <DialogPrimitive.Content className="fixed inset-y-0 left-0 z-50 flex w-[min(320px,85vw)] flex-col gap-1.5 overflow-y-auto rounded-r-3xl bg-canvas px-3.5 pt-1.5 pb-[max(18px,env(safe-area-inset-bottom))] shadow-float outline-none data-open:animate-in data-open:slide-in-from-left md:hidden">
               <DialogPrimitive.Title className="sr-only">Menu</DialogPrimitive.Title>
               <DialogPrimitive.Description className="sr-only">Workspaces and pages</DialogPrimitive.Description>
               <div className="-mx-2.5 mb-2.5 flex items-center gap-1">
@@ -204,7 +204,7 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
                 <Logo />
               </div>
 
-              <span className="kicker text-ink-muted">Workspaces</span>
+              <span className="kicker">Workspaces</span>
               {workspaces.map((w) => (
                 <button
                   key={w.id}
@@ -214,9 +214,9 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
                     select(w.id);
                     setMenu(false);
                   }}
-                  className={`flex h-[52px] shrink-0 items-center gap-2.5 border-2 px-3 text-left ${w.id === current.id ? 'border-ink' : 'border-line'}`}
+                  className={`flex h-[56px] shrink-0 items-center gap-2.5 rounded-xl border bg-surface px-3 text-left ${w.id === current.id ? 'border-ink ring-2 ring-tally' : 'border-line'}`}
                 >
-                  <span className={`grid size-[26px] shrink-0 -skew-x-12 place-items-center text-[11px] font-black ${w.id === current.id ? 'bg-tally text-on-tally' : 'bg-surface-sunken'}`}>
+                  <span className={`grid size-[28px] shrink-0 place-items-center rounded-lg text-[11px] font-black ${w.id === current.id ? 'bg-tally text-on-tally' : 'bg-surface-sunken'}`}>
                     {w.personal ? 'ME' : w.name.slice(0, 2).toUpperCase()}
                   </span>
                   <span className="grid min-w-0 flex-1 leading-tight">
@@ -238,7 +238,7 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
               </button>
 
               <nav aria-label="Main" className="grid gap-1">
-                <span className="pt-1.5 kicker text-ink-muted">{wsLabel(current)}</span>
+                <span className="pt-1.5 kicker">{wsLabel(current)}</span>
                 <NavItem big to="/" end icon={<Monitor />} count={current.devices}>
                   Desktops
                 </NavItem>
@@ -250,7 +250,7 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
                     Members
                   </NavItem>
                 )}
-                <span className="pt-2.5 kicker text-ink-muted">You</span>
+                <span className="pt-2.5 kicker">You</span>
                 <NavItem big to="/account" icon={<CircleUser />}>
                   Account
                 </NavItem>
@@ -260,12 +260,12 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
               </nav>
 
               <span className="flex-1" />
-              <div className="flex items-center gap-2.5 border-t-2 border-line pt-3">
+              <div className="flex items-center gap-2.5 border-t border-line pt-3">
                 <span className="grid size-8 shrink-0 place-items-center rounded-full border border-line bg-surface-sunken text-[11px] font-semibold uppercase">
                   {user.email.slice(0, 2)}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-sm text-ink-muted">{user.email}</span>
-                <Button variant="outline" size="sm" className="h-10 border-2 border-ink" onClick={logout}>
+                <Button variant="outline" size="sm" className="h-10" onClick={logout}>
                   Log out
                 </Button>
               </div>
@@ -273,79 +273,93 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
           </DialogPrimitive.Portal>
         </DialogPrimitive.Root>
 
-        <aside className="sticky top-0 z-20 hidden h-svh w-64 shrink-0 flex-col gap-1 border-r-2 border-ink bg-canvas px-3 py-4 md:flex">
-          <Link to="/" className="mb-4 px-1.5" aria-label="rdesk, desktops">
-            <Logo />
-          </Link>
+        <header className="sticky top-0 z-20 hidden border-b border-line bg-surface/85 backdrop-blur-md md:block">
+          <div className="mx-auto flex h-16 max-w-[1360px] items-center gap-4 px-8">
+            <Link to="/" aria-label="rdesk, desktops">
+              <Logo />
+            </Link>
+            <span className="h-6 w-px bg-line" />
 
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" className="mb-4 h-11 justify-start gap-2 border-2 border-ink px-2">
-                <span className="grid size-6 shrink-0 -skew-x-12 place-items-center bg-tally text-on-tally [&_svg]:size-3.5 [&_svg]:skew-x-12">
-                  {current.personal ? <Monitor /> : <Users />}
-                </span>
-                <span className="min-w-0 flex-1 text-left">
-                  <span className="block truncate text-sm leading-tight font-medium">{wsLabel(current)}</span>
-                  <span className="block text-xs leading-tight text-ink-muted">
-                    {current.personal ? 'Just you' : `${current.members} member${current.members === 1 ? '' : 's'} · ${current.role}`}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="secondary" size="sm" className="max-w-56 gap-2 pr-2 pl-1.5">
+                  <span className="grid size-6 shrink-0 place-items-center rounded-md bg-tally text-on-tally [&_svg]:size-3.5">
+                    {current.personal ? <Monitor /> : <Users />}
                   </span>
-                </span>
-                <ChevronsUpDown className="opacity-60" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-60">
-              <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
-              {workspaces.map((w) => (
-                <DropdownMenuItem key={w.id} onSelect={() => select(w.id)}>
-                  {w.personal ? <Monitor /> : <Users />}
-                  <span className="flex-1 truncate">{wsLabel(w)}</span>
-                  <span className="font-mono text-xs text-muted-foreground">{w.devices}</span>
-                  {w.id === current.id && <Check />}
+                  <span className="min-w-0 truncate">{wsLabel(current)}</span>
+                  <ChevronsUpDown className="opacity-50" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-64">
+                <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
+                {workspaces.map((w) => (
+                  <DropdownMenuItem key={w.id} onSelect={() => select(w.id)}>
+                    {w.personal ? <Monitor /> : <Users />}
+                    <span className="grid min-w-0 flex-1 leading-tight">
+                      <span className="truncate">{wsLabel(w)}</span>
+                      <span className="truncate text-xs text-muted-foreground">
+                        {w.personal ? 'Just you' : `${w.members} member${w.members === 1 ? '' : 's'} · ${w.role}`}
+                      </span>
+                    </span>
+                    <span className="font-mono text-xs text-muted-foreground">{w.devices}</span>
+                    {w.id === current.id && <Check />}
+                  </DropdownMenuItem>
+                ))}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => setNewTeam(true)}>
+                  <Plus /> New team…
                 </DropdownMenuItem>
-              ))}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => setNewTeam(true)}>
-                <Plus /> New team…
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+              </DropdownMenuContent>
+            </DropdownMenu>
 
-          <nav aria-label="Main" className="flex flex-col gap-1">
-            <span className="px-2.5 pb-1 kicker text-ink-muted uppercase">Workspace</span>
-            <NavItem to="/" end icon={<Monitor />}>
-              Desktops
-            </NavItem>
-            <NavItem to={`/activity/${current.id}`} icon={<History />}>
-              Activity
-            </NavItem>
-            {!current.personal && (
-              <NavItem to={`/teams/${current.id}`} icon={<Users />}>
-                Members
+            <nav aria-label="Main" className="ml-2 flex flex-1 items-center gap-0.5">
+              <NavItem to="/" end icon={<Monitor />}>
+                Desktops
               </NavItem>
-            )}
-            <span className="px-2.5 pt-4 pb-1 kicker text-ink-muted uppercase">You</span>
-            <NavItem to="/account" icon={<CircleUser />}>
-              Account
-            </NavItem>
-            <NavItem to="/help" icon={<CircleHelp />}>
-              Help
-            </NavItem>
-          </nav>
+              <NavItem to={`/activity/${current.id}`} icon={<History />}>
+                Activity
+              </NavItem>
+              {!current.personal && (
+                <NavItem to={`/teams/${current.id}`} icon={<Users />}>
+                  Members
+                </NavItem>
+              )}
+            </nav>
 
-          <div className="mt-auto flex items-center gap-2 border-t border-line px-1 pt-3">
-            <span className="grid size-7 shrink-0 place-items-center rounded-full border border-line bg-surface-sunken text-[11px] font-semibold uppercase">
-              {user.email.slice(0, 2)}
-            </span>
-            <span className="min-w-0 flex-1 truncate text-sm text-ink-muted" title={user.email}>
-              {user.email}
-            </span>
-            <Button variant="ghost" size="icon-sm" aria-label="Log out" title="Log out" onClick={logout}>
-              <LogOut />
+            <Button variant="ghost" size="icon" asChild>
+              <Link to="/help" aria-label="Help" title="Help">
+                <CircleHelp />
+              </Link>
             </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Your account"
+                  title={user.email}
+                  className="grid size-9 shrink-0 place-items-center rounded-full bg-ink text-xs font-bold text-tally uppercase"
+                >
+                  {user.email.slice(0, 2)}
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-60">
+                <DropdownMenuLabel className="truncate font-normal text-muted-foreground">{user.email}</DropdownMenuLabel>
+                <DropdownMenuItem onSelect={() => navigate('/account')}>
+                  <CircleUser /> Account
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => navigate('/help')}>
+                  <CircleHelp /> Help
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={logout}>
+                  <LogOut /> Log out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
-        </aside>
+        </header>
 
-        <div className="min-w-0 flex-1">{children}</div>
+        <div className="min-w-0">{children}</div>
       </div>
 
       <NewTeamDialog

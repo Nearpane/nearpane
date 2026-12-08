@@ -31,7 +31,10 @@ export default function SharePage() {
               <p className="text-sm text-muted-foreground">{error}. Ask whoever sent it for a new one.</p>
             </>
           ) : (
-            <p className="text-sm text-muted-foreground">Opening…</p>
+            <p className="flex items-center justify-center gap-2.5 text-sm text-muted-foreground">
+              <span className="live-pulse size-2 rounded-full bg-tally" aria-hidden />
+              Opening…
+            </p>
           )}
         </CardContent>
       </Card>

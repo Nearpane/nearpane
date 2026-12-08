@@ -58,11 +58,11 @@ export function installCommand(os: Os, token: string, setup: AgentSetup | null, 
 function CommandBox({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="flex items-start gap-2 rounded-lg border bg-muted/40 p-3">
-      <code className="flex-1 break-all whitespace-pre-wrap font-mono text-xs">{text}</code>
+    <div className="flex items-start gap-2 rounded-xl bg-[#111113] p-3.5 pl-4 text-[#e8e8ea]">
+      <code className="flex-1 break-all whitespace-pre-wrap font-mono text-[12.5px] leading-relaxed">{text}</code>
       <Button
-        variant="ghost"
-        size="icon-xs"
+        variant="live"
+        size="icon-sm"
         aria-label="Copy"
         onClick={async () => {
           await navigator.clipboard.writeText(text).catch(() => {});
@@ -160,7 +160,7 @@ export default function AddDesktopDialog({
           <p className="text-sm text-online">✓ {joined.name} joined this workspace.</p>
         ) : (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
-            <span className="size-2 animate-pulse rounded-full bg-primary" /> Waiting for the desktop to connect…
+            <span className="live-pulse size-2 rounded-full bg-tally" /> Waiting for the desktop to connect…
           </p>
         )}
         <DialogFooter>

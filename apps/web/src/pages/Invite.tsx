@@ -68,7 +68,7 @@ export default function Invite() {
         </CardContent>
         <CardFooter className="gap-2">
           {info?.forYou && !error && (
-            <Button onClick={accept} disabled={busy}>
+            <Button variant="live" onClick={accept} disabled={busy}>
               Join {info.workspace}
             </Button>
           )}

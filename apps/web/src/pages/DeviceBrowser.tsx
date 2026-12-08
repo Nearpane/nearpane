@@ -19,6 +19,7 @@ export function status(d: Device) {
 }
 
 const WORD_COLOR = { online: 'text-online', 'in-use': 'text-tally-text', offline: 'text-ink-muted' } as const;
+const PILL = { online: 'bg-online/10 text-online', 'in-use': 'bg-tally text-on-tally', offline: 'bg-surface-sunken text-ink-muted' } as const;
 
 function savedView(): View {
   try {
@@ -81,8 +82,8 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
   ];
 
   const chip = (on: boolean) =>
-    `inline-flex h-[34px] shrink-0 items-center gap-1.5 border-2 px-3 text-sm font-bold whitespace-nowrap transition-colors sm:h-8 ${
-      on ? 'border-ink bg-ink text-surface' : 'border-line text-ink-muted hover:border-line-strong hover:text-ink'
+    `inline-flex h-[34px] shrink-0 items-center gap-1.5 rounded-lg px-3 text-sm font-semibold whitespace-nowrap transition-colors sm:h-8 ${
+      on ? 'bg-surface text-ink shadow-[0_1px_2px_rgba(11,11,12,0.1)] ring-1 ring-line' : 'text-ink-muted hover:bg-surface-sunken hover:text-ink'
     }`;
 
   return (
@@ -107,13 +108,13 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
         <span className="flex-1" />
         <div className="relative w-full sm:w-64">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input className="h-10 pl-8 sm:h-8" aria-label="Search desktops" placeholder="Search name, host, address, tag…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Input className="h-10 pl-8 sm:h-9" aria-label="Search desktops" placeholder="Search name, host, address, tag…" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
-        <div className="flex overflow-hidden rounded-sm border border-line-strong max-sm:hidden" role="group" aria-label="View">
-          <Button size="sm" variant="ghost" className={`rounded-none ${view === 'grid' ? 'bg-ink text-surface hover:bg-ink hover:text-surface' : ''}`} aria-pressed={view === 'grid'} onClick={() => setView('grid')}>
+        <div className="flex gap-0.5 rounded-[10px] bg-surface-sunken p-[3px] max-sm:hidden" role="group" aria-label="View">
+          <Button size="sm" variant="ghost" className={`h-[30px] ${view === 'grid' ? 'bg-surface shadow-[0_1px_2px_rgba(11,11,12,0.1)] hover:bg-surface' : 'text-ink-muted'}`} aria-pressed={view === 'grid'} onClick={() => setView('grid')}>
             <LayoutGrid /> Multiview
           </Button>
-          <Button size="sm" variant="ghost" className={`rounded-none ${view === 'list' ? 'bg-ink text-surface hover:bg-ink hover:text-surface' : ''}`} aria-pressed={view === 'list'} onClick={() => setView('list')}>
+          <Button size="sm" variant="ghost" className={`h-[30px] ${view === 'list' ? 'bg-surface shadow-[0_1px_2px_rgba(11,11,12,0.1)] hover:bg-surface' : 'text-ink-muted'}`} aria-pressed={view === 'list'} onClick={() => setView('list')}>
             <List /> List
           </Button>
         </div>
@@ -130,9 +131,9 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
           ))}
         </ul>
       ) : (
-        <ul className="overflow-hidden border-2 border-ink bg-surface">
+        <ul className="panel overflow-hidden p-1.5">
           {shown.map((d) => (
-            <li key={d.id} className="border-t border-line first:border-t-0">
+            <li key={d.id} className="rounded-xl hover:bg-canvas">
               <ListRow d={d} onSettings={onSettings} />
             </li>
           ))}
@@ -180,19 +181,6 @@ function ConnectButton({ d }: { d: Device }) {
   );
 }
 
-/** Four corner brackets: the viewfinder around a screen with nothing to show. */
-function Brackets() {
-  const c = 'absolute size-3.5 border-ink-muted';
-  return (
-    <>
-      <span className={`${c} top-3 left-3 border-t-2 border-l-2`} aria-hidden />
-      <span className={`${c} top-3 right-3 border-t-2 border-r-2`} aria-hidden />
-      <span className={`${c} bottom-3 left-3 border-b-2 border-l-2`} aria-hidden />
-      <span className={`${c} right-3 bottom-3 border-r-2 border-b-2`} aria-hidden />
-    </>
-  );
-}
-
 function Screen({ d }: { d: Device }) {
   const st = status(d);
   if (d.online && d.thumbnailAt) {
@@ -201,13 +189,12 @@ function Screen({ d }: { d: Device }) {
         src={`/api/devices/${d.id}/thumbnail?t=${encodeURIComponent(d.thumbnailAt)}`}
         alt=""
         loading="lazy"
-        className="size-full bg-video object-contain"
+        className="size-full rounded-[10px] bg-video object-contain"
       />
     );
   }
   return (
-    <span className={`relative grid size-full place-items-center text-center ${d.online ? 'bg-video' : 'bg-surface-sunken'}`}>
-      <Brackets />
+    <span className={`relative grid size-full place-items-center rounded-[10px] text-center ${d.online ? 'bg-video' : 'bg-surface-sunken'}`}>
       <span className="grid gap-0.5 px-6 max-sm:px-2">
         <span className="font-mono text-[13px] text-ink-muted">{d.online ? 'No preview' : 'No signal'}</span>
         <span className="text-xs text-ink-muted max-sm:hidden">
@@ -223,29 +210,29 @@ function Tile({ d, onSettings }: { d: Device; onSettings: (d: Device) => void })
   const v = d.viewers[0];
   return (
     <article
-      className={`overflow-hidden bg-surface transition-colors max-sm:grid max-sm:grid-cols-[132px_minmax(0,1fr)] ${
-        d.active ? 'border-[3px] border-tally shadow-hot max-sm:shadow-[5px_5px_0_var(--tally)]' : 'border-2 border-line hover:border-ink'
+      className={`overflow-hidden rounded-2xl border bg-surface transition-[box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_32px_-12px_rgba(11,11,12,0.18)] max-sm:grid max-sm:grid-cols-[132px_minmax(0,1fr)] ${
+        d.active ? 'border-tally ring-2 ring-tally' : 'border-line'
       }`}
     >
-      <Link to={`/desktops/${d.id}`} className="relative block aspect-[16/10] overflow-hidden max-sm:aspect-auto max-sm:min-h-[88px]" aria-label={`${d.name} details`}>
+      <Link to={`/desktops/${d.id}`} className="relative m-2 mb-0 block aspect-[16/10] overflow-hidden rounded-[10px] max-sm:mb-2 max-sm:aspect-auto max-sm:min-h-[88px]" aria-label={`${d.name} details`}>
         <Screen d={d} />
         {d.active && v && (
-          <span className="absolute top-2 left-2 inline-flex h-[22px] max-w-[calc(100%-1rem)] items-center gap-1.5 bg-tally px-2 font-mono text-[11px] font-semibold text-on-tally uppercase">
+          <span className="absolute top-2 left-2 inline-flex h-[22px] max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full bg-tally px-2.5 text-[11.5px] font-semibold text-on-tally">
             <span className="size-1.5 shrink-0 rounded-full bg-on-tally" aria-hidden />
             <span className="truncate">
-              LIVE<span className="max-sm:hidden"> · {v.email ?? who(v)} · {since(v.since)}</span>
+              Live<span className="max-sm:hidden"> · {v.email ?? who(v)} · {since(v.since)}</span>
             </span>
           </span>
         )}
         {d.online && d.thumbnailAt && !d.active && (
-          <span className="absolute top-2 left-2 inline-flex h-[22px] items-center rounded-sm bg-video/75 px-2 font-mono text-[11px] text-[#c9ced8] backdrop-blur">
+          <span className="absolute top-2 left-2 inline-flex h-[22px] items-center rounded-full bg-video/75 px-2.5 font-mono text-[11px] text-[#c9ced8] backdrop-blur">
             {ago(d.thumbnailAt)}
           </span>
         )}
       </Link>
-      <div className="grid gap-2 p-3.5 max-sm:content-between max-sm:gap-1 max-sm:px-2.5 max-sm:py-2">
+      <div className="grid gap-2.5 px-4 pt-3 pb-3.5 max-sm:content-between max-sm:gap-1 max-sm:px-2.5 max-sm:py-2">
         <div className="flex min-w-0 items-center gap-2">
-          <Link to={`/desktops/${d.id}`} className={`min-w-0 truncate text-lg max-sm:text-base font-extrabold italic hover:underline hover:decoration-tally hover:decoration-4 ${d.online ? '' : 'text-ink-muted'}`}>
+          <Link to={`/desktops/${d.id}`} className={`min-w-0 truncate text-base font-bold hover:underline hover:decoration-tally hover:decoration-2 hover:underline-offset-4 ${d.online ? '' : 'text-ink-muted'}`}>
             {d.name}
           </Link>
           {d.tags.slice(0, 2).map((t) => (
@@ -254,13 +241,13 @@ function Tile({ d, onSettings }: { d: Device; onSettings: (d: Device) => void })
             </Badge>
           ))}
           <span className="flex-1" />
-          <span className={`inline-flex shrink-0 items-center gap-1.5 text-[13px] font-medium max-sm:hidden ${WORD_COLOR[st.key]}`}>
-            <span className={`size-2 rounded-full ${st.dot}`} aria-hidden />
+          <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold max-sm:hidden ${PILL[st.key]}`}>
+            <span className={`size-1.5 rounded-full ${st.dot}`} aria-hidden />
             {st.word}
           </span>
         </div>
         <span className={`truncate font-mono text-[11px] sm:hidden ${WORD_COLOR[st.key]}`}>{st.text}</span>
-        <div className="flex min-w-0 items-center gap-2 max-sm:flex-row-reverse max-sm:justify-end">
+        <div className="flex min-w-0 items-center gap-2 border-t border-surface-sunken pt-2.5 max-sm:flex-row-reverse max-sm:justify-end max-sm:border-0 max-sm:pt-0">
           <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink-muted max-sm:hidden">{machine(d) || st.text}</span>
           <Button variant="ghost" size="icon-sm" aria-label={`${canManage(d.role) ? 'Settings' : 'Details'} for ${d.name}`} title={canManage(d.role) ? 'Settings' : 'Details'} onClick={() => onSettings(d)}>
             <Settings2 />
@@ -286,7 +273,7 @@ function ListRow({ d, onSettings }: { d: Device; onSettings: (d: Device) => void
     versionText(d.info),
   ].filter(Boolean);
   return (
-    <div className={`flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 ${d.active ? 'shadow-[inset_6px_0_0_var(--tally)]' : ''}`}>
+    <div className={`flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 ${d.active ? 'shadow-[inset_4px_0_0_var(--tally)]' : ''}`}>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <span className={`size-2.5 shrink-0 rounded-full ${st.dot}`} aria-hidden />

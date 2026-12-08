@@ -25,7 +25,7 @@ const COPY: Record<'login' | 'signup', { title: string; headline: ReactNode; led
     title: 'Log in',
     headline: (
       <>
-        Welcome <span className="mark">back.</span>
+        Welcome back
       </>
     ),
     lede: 'Your desktops are where you left them.',
@@ -39,7 +39,7 @@ const COPY: Record<'login' | 'signup', { title: string; headline: ReactNode; led
     title: 'Sign up',
     headline: (
       <>
-        Get on <span className="mark">track.</span>
+        Create your account
       </>
     ),
     lede: 'Free during the beta. Add your first desktop in a minute.',
@@ -51,7 +51,7 @@ const COPY: Record<'login' | 'signup', { title: string; headline: ReactNode; led
   },
 };
 
-const field = 'h-12 border-2 border-ink/80 text-base';
+const field = 'h-12 text-base';
 
 /**
  * The login and sign-up pages: one centred form. On a phone the main button
@@ -118,15 +118,15 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
   }
 
   const seg = (on: boolean) =>
-    `grid h-11 place-items-center font-black uppercase italic tracking-wide ${on ? 'bg-ink text-canvas' : 'text-ink-muted hover:text-ink'}`;
+    `grid h-9 place-items-center rounded-lg text-sm font-semibold ${on ? 'bg-surface text-ink shadow-[0_1px_2px_rgba(11,11,12,0.1)]' : 'text-ink-muted hover:text-ink'}`;
   const longEnough = password.length >= MIN_PASSWORD;
   // null until there is something to compare.
   const notEmail = password && email ? password.trim().toLowerCase() !== email.trim().toLowerCase() : null;
   const rule = (ok: boolean | null, text: string) => (
     <span className={`flex items-center gap-2 text-[13px] ${ok ? 'text-ink' : 'text-ink-muted'}`}>
       <span
-        className={`grid size-4 shrink-0 place-items-center text-[11px] leading-none font-extrabold ${
-          ok ? 'bg-online text-[#0b0b0c]' : ok === false && password ? 'bg-danger text-on-danger' : 'border-2 border-line-strong'
+        className={`grid size-4 shrink-0 place-items-center rounded-full text-[10px] leading-none font-extrabold ${
+          ok ? 'bg-online text-white' : ok === false && password ? 'bg-danger text-on-danger' : 'border-[1.5px] border-line-strong'
         }`}
         aria-hidden
       >
@@ -137,20 +137,21 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
   );
 
   return (
-    <div className="flex min-h-svh flex-col bg-background px-5 pt-4 pb-5 sm:px-10 sm:py-6">
+    <div className="flex min-h-svh gap-3.5 bg-background lg:p-3.5">
+    <div className="flex min-w-0 flex-1 flex-col px-5 pt-4 pb-5 sm:px-10 sm:py-6">
       <header className="flex items-center gap-4">
         <Link to="/" className="w-fit" aria-label="rdesk home">
           <Logo />
         </Link>
         <span className="flex-1" />
-        <Link to="/welcome" className="kicker text-ink-muted hover:text-ink">
+        <Link to="/welcome" className="text-sm font-semibold text-ink-muted hover:text-ink">
           ← Back to site
         </Link>
       </header>
 
-      <form onSubmit={submit} noValidate className="mx-auto flex w-full max-w-[420px] flex-1 flex-col sm:justify-center sm:py-12">
-        <div className="grid flex-1 content-center gap-6 py-8 sm:flex-none sm:gap-7 sm:py-0">
-          <nav aria-label="Account" className="grid grid-cols-2 border-2 border-ink">
+      <form onSubmit={submit} noValidate className="mx-auto flex w-full max-w-[400px] flex-1 flex-col sm:justify-center sm:py-12">
+        <div className="grid flex-1 content-center gap-6 py-8 sm:flex-none sm:py-0">
+          <nav aria-label="Account" className="order-2 grid grid-cols-2 gap-0.5 rounded-[11px] bg-[#ececE7] p-[3px] dark:bg-muted">
             <Link to={`/login${keep}`} className={seg(mode === 'login')} aria-current={mode === 'login' ? 'page' : undefined}>
               Log in
             </Link>
@@ -160,7 +161,7 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
           </nav>
 
           {invite && (
-            <p role="note" className="bg-tally px-3 py-2.5 text-sm leading-5 text-on-tally">
+            <p role="note" className="order-3 rounded-xl bg-tally px-3.5 py-3 text-sm leading-5 text-on-tally">
               <b>
                 {invite.invitedBy ? `${invite.invitedBy} invited you` : 'You are invited'} to {invite.workspace}
               </b>{' '}
@@ -168,14 +169,14 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
             </p>
           )}
 
-          <div className="grid gap-2.5">
-            <h1 className="display text-[52px] sm:text-7xl">{c.headline}</h1>
-            <p className="text-ink-muted">{c.lede}</p>
+          <div className="order-1 grid gap-1.5">
+            <h1 className="display text-[32px] sm:text-[36px]">{c.headline}</h1>
+            <p className="text-[15px] text-ink-muted">{c.lede}</p>
           </div>
 
-          <div className="grid gap-4 sm:gap-[18px]">
+          <div className="order-4 grid gap-4 sm:gap-[18px]">
             <div className="grid gap-2">
-              <Label htmlFor="email" className="kicker text-ink-muted">
+              <Label htmlFor="email" className="text-[13px] font-semibold">
                 Email
               </Label>
               <Input
@@ -192,7 +193,7 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
             </div>
             <div className="grid gap-2">
               <div className="flex items-baseline justify-between gap-3">
-                <Label htmlFor="password" className="kicker text-ink-muted">
+                <Label htmlFor="password" className="text-[13px] font-semibold">
                   Password
                 </Label>
                 {mode === 'login' && (
@@ -216,7 +217,7 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
                 />
                 <button
                   type="button"
-                  className="absolute top-1.5 right-1.5 h-9 px-2.5 font-mono text-[11px] font-semibold tracking-widest text-ink-muted uppercase hover:text-ink"
+                  className="absolute top-2 right-2 h-8 rounded-md bg-surface-sunken px-2.5 text-xs font-semibold text-ink-muted hover:text-ink"
                   aria-label={show ? 'Hide password' : 'Show password'}
                   aria-pressed={show}
                   onClick={() => setShow((s) => !s)}
@@ -231,7 +232,7 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
                 </p>
               )}
               {help && (
-                <p id="login-help" className="border-l-4 border-tally pl-3 text-sm text-ink-muted">
+                <p id="login-help" className="rounded-lg bg-tally/20 px-3 py-2.5 text-sm text-ink">
                   Passwords can’t be reset by email yet. Ask the person who runs this rdesk service to reset yours.
                 </p>
               )}
@@ -245,12 +246,12 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
         </div>
 
         <div className="grid gap-3.5 sm:mt-7">
-          <Button type="submit" variant="live" className="h-14 w-full text-[17px] sm:h-[52px]" disabled={busy}>
-            {busy ? c.busy : `${c.submit} →`}
+          <Button type="submit" variant="live" className="h-12 w-full text-[15px]" disabled={busy}>
+            {busy ? c.busy : c.submit}
           </Button>
           <p className="text-center text-sm text-ink-muted sm:text-left">
             {c.switchText}{' '}
-            <Link to={other} className="font-extrabold text-ink underline decoration-tally decoration-4 underline-offset-4">
+            <Link to={other} className="font-semibold text-ink underline decoration-tally decoration-2 underline-offset-4">
               {c.switchLink}
             </Link>
             <span className="hidden sm:inline">{mode === 'login' && ' · free during the beta.'}</span>
@@ -265,5 +266,55 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
         <span>Open source · AGPLv3</span>
       </footer>
     </div>
+      <Showcase />
+    </div>
+  );
+}
+
+/** The dark panel beside the form on wide screens: the product in one picture. */
+function Showcase() {
+  return (
+    <aside className="relative hidden flex-[1.1] flex-col justify-center overflow-hidden rounded-3xl bg-[#111113] p-14 text-[#f4f4f4] lg:flex" aria-hidden>
+      <span className="pointer-events-none absolute -top-32 -right-32 size-[420px] rounded-full bg-[radial-gradient(circle,rgba(255,212,0,0.28),rgba(255,212,0,0)_70%)]" />
+      <div className="relative grid max-w-[560px] gap-7">
+        <div className="rounded-2xl border border-[#2a2a2e] bg-[#1b1b1e] p-2 shadow-[0_30px_60px_-20px_rgba(0,0,0,0.6)]">
+          <div className="flex items-center gap-2 px-1.5 pt-1 pb-2.5">
+            <span className="flex gap-1.5">
+              <span className="size-2.5 rounded-full bg-[#3a3a3f]" />
+              <span className="size-2.5 rounded-full bg-[#3a3a3f]" />
+              <span className="size-2.5 rounded-full bg-[#3a3a3f]" />
+            </span>
+            <span className="flex-1" />
+            <span className="rounded-full bg-tally/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-tally">direct · 18 ms</span>
+          </div>
+          <div className="relative aspect-video overflow-hidden rounded-[10px] bg-[linear-gradient(135deg,#1d2b3a,#2c4257)]">
+            <span className="absolute top-[12%] left-[34%] h-[60%] w-[56%] rounded-md bg-[#e8ecf1] shadow-[0_10px_24px_rgba(0,0,0,0.3)]">
+              <span className="block h-3 rounded-t-md bg-[#c6ced8]" />
+            </span>
+            <span className="absolute top-[50%] left-[8%] h-[34%] w-[34%] rounded-md bg-[#0f1720] shadow-[0_10px_24px_rgba(0,0,0,0.3)]" />
+            <svg width="18" height="24" viewBox="0 0 18 24" className="absolute top-[46%] left-[58%]">
+              <path d="M1 1v19l5-5 4 8 3-1.5-4-8h7z" fill="#ffd400" stroke="#0b0b0c" strokeWidth="1.5" strokeLinejoin="round" />
+            </svg>
+            <span className="absolute inset-x-0 bottom-0 h-3 bg-black/35" />
+          </div>
+        </div>
+        <div className="grid gap-2.5">
+          <p className="display text-[32px]">
+            Remote that feels <span className="text-tally">local.</span>
+          </p>
+          <p className="text-[15px] leading-relaxed text-[#a7a7ad]">
+            The pointer is drawn on your side, so it never waits for the network. The agent only dials out, and the key in your link never reaches the server.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2.5">
+          {['Direct WebRTC', 'Up to 60 fps', 'End-to-end encrypted', 'No open ports'].map((t) => (
+            <span key={t} className="inline-flex items-center gap-2 rounded-full border border-[#2a2a2e] bg-[#1b1b1e] px-3 py-1.5 text-[13px] font-semibold">
+              <span className="size-1.5 rounded-full bg-tally" />
+              {t}
+            </span>
+          ))}
+        </div>
+      </div>
+    </aside>
   );
 }
