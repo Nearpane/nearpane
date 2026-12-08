@@ -8,20 +8,24 @@ export default function NotFound() {
   useEffect(() => {
     document.title = 'Not found · rdesk';
   }, []);
-  const c = 'absolute size-6 border-ink-muted';
   return (
     <main className="grid min-h-svh grid-rows-[auto_1fr] bg-background px-5 py-6 sm:px-10">
       <Link to="/" className="w-fit" aria-label="rdesk home">
         <Logo />
       </Link>
       <div className="grid place-items-center">
-        <div className="relative grid w-full max-w-lg justify-items-center gap-4 px-8 py-16 text-center">
-          <span className={`${c} top-0 left-0 border-t-2 border-l-2`} aria-hidden />
-          <span className={`${c} top-0 right-0 border-t-2 border-r-2`} aria-hidden />
-          <span className={`${c} bottom-0 left-0 border-b-2 border-l-2`} aria-hidden />
-          <span className={`${c} right-0 bottom-0 border-r-2 border-b-2`} aria-hidden />
-          <span className="kicker text-ink-muted uppercase">404 · No signal</span>
-          <h1 className="display text-5xl sm:text-6xl">Nothing on this channel</h1>
+        <div className="grid w-full max-w-lg justify-items-center gap-5 px-4 py-12 text-center">
+          <div className="w-full max-w-[400px] rounded-[22px] bg-[#111113] p-2.5 shadow-float" aria-hidden>
+            <div className="flex aspect-[16/10] flex-col overflow-hidden rounded-[14px]">
+              <div className="flex flex-1 opacity-90">
+                {['#ffffff', '#ffd400', '#7fe0e6', '#5bd38a', '#e86bd8', '#e5372b', '#2b4fd8'].map((c) => (
+                  <span key={c} className="flex-1" style={{ background: c }} />
+                ))}
+              </div>
+              <div className="grid h-[22%] place-items-center bg-[#1b1b1e] font-mono text-[13px] tracking-[0.2em] text-tally">NO SIGNAL · 404</div>
+            </div>
+          </div>
+          <h1 className="display text-[32px] sm:text-[36px]">Nothing on this channel</h1>
           <p className="max-w-sm text-ink-muted">
             The page at <code className="font-mono text-sm text-ink">{location.pathname}</code> doesn't exist. Check the address, or go back to your desktops.
           </p>

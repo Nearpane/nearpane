@@ -91,13 +91,13 @@ export default function DesktopPage() {
 
   return (
     <AppShell workspaceId={device.workspace.id}>
-      <main className="mx-auto max-w-5xl px-4 pt-4 sm:px-6 sm:py-6 lg:py-8">
+      <main className="mx-auto max-w-[1100px] px-4 pt-4 sm:px-6 sm:py-6 lg:px-8 lg:py-8">
         <BackLink />
-        <div className="mt-3 mb-5 flex flex-wrap items-start justify-between gap-3">
+        <div className="panel mt-3 mb-5 flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
               <span className={`size-2.5 shrink-0 rounded-full max-sm:hidden ${st.dot}`} aria-hidden />
-              <h1 className="display max-w-full truncate text-[34px] sm:text-5xl">{device.name}</h1>
+              <h1 className="display max-w-full truncate text-[28px] sm:text-[34px]">{device.name}</h1>
               {linkOnly && <Badge variant="outline">Link only</Badge>}
               {device.tags.map((t) => (
                 <Badge key={t} variant="secondary">
@@ -116,11 +116,12 @@ export default function DesktopPage() {
             </p>
           </div>
           <div className="flex gap-2 max-sm:hidden">
-            <Button variant="outline" onClick={() => setEditing(true)}>
+            <Button variant="outline" size="lg" onClick={() => setEditing(true)}>
               <Settings2 /> {manage ? 'Settings' : 'Details'}
             </Button>
             <Button
               variant="live"
+              size="lg"
               disabled={!device.online || linkOnly}
               title={linkOnly ? 'Link only: open it with its connect link' : device.online ? undefined : 'Offline'}
               onClick={() => window.open(`/c/${device.id}`, `rdesk-${device.id}`)}
@@ -163,13 +164,13 @@ export default function DesktopPage() {
         </Tabs>
 
         {/* On a phone the two main actions sit at the bottom, in reach of a thumb. */}
-        <div className="sticky bottom-0 z-10 -mx-4 mt-6 grid grid-cols-[auto_1fr] gap-2.5 border-t-2 border-line bg-canvas px-4 pt-3 pb-[max(16px,env(safe-area-inset-bottom))] sm:hidden">
+        <div className="sticky bottom-0 z-10 -mx-4 mt-6 grid grid-cols-[auto_1fr] gap-2.5 border-t border-line bg-canvas/90 px-4 backdrop-blur-md pt-3 pb-[max(16px,env(safe-area-inset-bottom))] sm:hidden">
           {manage ? (
-            <Button variant="outline" className="h-[52px] border-2 border-ink px-5" onClick={() => setTab('sharing')}>
+            <Button variant="outline" className="h-[52px] px-5" onClick={() => setTab('sharing')}>
               <Link2 /> Share
             </Button>
           ) : (
-            <Button variant="outline" className="h-[52px] border-2 border-ink px-5" onClick={() => setEditing(true)}>
+            <Button variant="outline" className="h-[52px] px-5" onClick={() => setEditing(true)}>
               <Settings2 /> Details
             </Button>
           )}

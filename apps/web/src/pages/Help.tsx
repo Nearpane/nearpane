@@ -16,11 +16,11 @@ function C({ children }: { children: ReactNode }) {
 function Cmd({ children }: { children: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="my-3 flex items-start gap-2 rounded-lg border bg-muted/40 p-3">
+    <div className="my-3 flex items-start gap-2 rounded-xl bg-[#111113] p-3.5 pl-4 text-[#e8e8ea]">
       <code className="flex-1 break-all whitespace-pre-wrap font-mono text-xs">{children}</code>
       <Button
-        variant="ghost"
-        size="icon-xs"
+        variant="live"
+        size="icon-sm"
         aria-label="Copy"
         onClick={async () => {
           await navigator.clipboard.writeText(children).catch(() => {});
@@ -667,7 +667,7 @@ export default function Help() {
 
   return (
     <div className="min-h-svh bg-background">
-      <header className="sticky top-0 z-10 flex items-center gap-3 border-b bg-background/80 px-5 py-3 backdrop-blur">
+      <header className="sticky top-0 z-10 flex h-16 items-center gap-3 border-b border-line bg-surface/85 px-5 backdrop-blur-md sm:px-8">
         <Link to="/" aria-label="rdesk">
           <Logo />
         </Link>
@@ -703,7 +703,7 @@ export default function Help() {
         </nav>
 
         <main className="min-w-0 flex-1">
-          <h1 className="text-2xl font-semibold">Help center</h1>
+          <h1 className="display text-[30px] sm:text-[34px]">Help center</h1>
           <p className="mt-1 text-muted-foreground">Install the agent, connect, and fix what gets in the way.</p>
           <div className="relative mt-5">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -724,7 +724,7 @@ export default function Help() {
             const shown = visible.find((v) => v.id === s.id);
             return (
               <section key={s.id} id={s.id} hidden={!shown} className="mt-10 scroll-mt-20">
-                <h2 className="border-b pb-2 text-lg font-semibold">{s.title}</h2>
+                <h2 className="display border-b border-line pb-2 text-[22px]">{s.title}</h2>
                 {s.articles.map((a) => (
                   <article
                     key={a.id}

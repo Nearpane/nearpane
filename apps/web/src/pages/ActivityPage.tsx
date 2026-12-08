@@ -87,7 +87,7 @@ export default function ActivityPage() {
   return (
     <AppShell workspaceId={id}>
       <main className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:py-8">
-        <h1 className="display text-5xl sm:text-6xl">Activity</h1>
+        <h1 className="display text-[30px] sm:text-[34px]">Activity</h1>
         <p className="mb-4 text-sm text-muted-foreground">{workspace ? (workspace.personal ? 'Your personal workspace' : workspace.name) : ''}</p>
         {error && (
           <p role="alert" className="mb-4 text-sm text-destructive">

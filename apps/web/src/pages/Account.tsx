@@ -79,7 +79,7 @@ export default function Account() {
     <AppShell>
       <main className="mx-auto grid max-w-2xl gap-5 px-4 py-6 sm:px-6 lg:py-8">
         <div>
-          <h1 className="display text-5xl sm:text-6xl">Account</h1>
+          <h1 className="display text-[30px] sm:text-[34px]">Account</h1>
           <p className="text-sm text-muted-foreground">{user.email}</p>
         </div>
 
@@ -209,7 +209,7 @@ export default function Account() {
           </CardContent>
         </Card>
 
-        <Card className="border-destructive/40">
+        <Card className="border-destructive/25 bg-[#fff6f5] dark:bg-destructive/10">
           <CardHeader>
             <CardTitle className="text-base">Delete account</CardTitle>
             <CardDescription>
