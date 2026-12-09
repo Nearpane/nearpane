@@ -3,6 +3,9 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/archivo/wdth.css";
 @import "@fontsource-variable/archivo/wdth-italic.css";
+/* Archivo has no Cyrillic: Roboto Flex (also with a width axis) draws it. Its
+   unicode ranges keep it from loading on pages without Cyrillic text. */
+@import "@fontsource-variable/roboto-flex/standard.css";
 @import "@fontsource/ibm-plex-mono/400.css";
 @import "@fontsource/ibm-plex-mono/600.css";
 
@@ -18,8 +21,8 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-    --font-heading: 'Archivo Variable', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
-    --font-sans: 'Archivo Variable', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+    --font-heading: 'Archivo Variable', 'Roboto Flex Variable', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+    --font-sans: 'Archivo Variable', 'Roboto Flex Variable', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
 
     /* rdesk tokens as Tailwind colors: bg-tally, text-tally-text, bg-online, … */
