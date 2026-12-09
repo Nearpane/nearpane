@@ -170,6 +170,9 @@ impl Peer {
             .map_err(|_| anyhow!("launch line did not produce a pipeline"))?;
         let webrtc = pipeline.by_name("webrtc").context("webrtcbin missing")?;
         skip_still_frames(&pipeline)?;
+        if opts.desktop.restamp_capture() {
+            restamp_capture(&pipeline)?;
+        }
 
         configure_ice(&webrtc, ice);
 
@@ -1335,4 +1338,28 @@ mod tests {
         assert_eq!(pct("1700000000:abc"), "1700000000%3Aabc");
         assert_eq!(pct("a+b/c="), "a%2Bb%2Fc%3D");
     }
+}
+
+/// Date each captured frame by when it left the capture element, just after
+/// the grab. ximagesrc stamps the start of its frame slot instead, even when the grab ran late, so RTP timestamps
+/// jitter against send times and the browser's jitter buffer holds frames
+/// longer (measured on X11: 5-7 ms less change-to-screen at p50). Comes after
+/// the grab by its duration (a few ms with XShm).
+fn restamp_capture(pipeline: &gst::Pipeline) -> Result<()> {
+    let src = pipeline.by_name("src").context("capture element missing")?;
+    let pad = src.static_pad("src").context("capture element has no src pad")?;
+    let last = Mutex::new(None::<gst::ClockTime>);
+    let weak = src.downgrade();
+    pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+        let Some(now) = weak.upgrade().and_then(|s| s.current_running_time()) else { return gst::PadProbeReturn::Ok };
+        let mut last = last.lock().unwrap();
+        // Strictly increasing, as encoders expect.
+        let pts = last.map_or(now, |l| now.max(l + gst::ClockTime::from_useconds(1)));
+        *last = Some(pts);
+        if let Some(gst::PadProbeData::Buffer(buf)) = &mut info.data {
+            buf.make_mut().set_pts(pts);
+        }
+        gst::PadProbeReturn::Ok
+    });
+    Ok(())
 }

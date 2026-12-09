@@ -92,6 +92,11 @@ impl Desktop for X11Desktop {
         format!("ximagesrc name=src display-name=\"{}\" use-damage=false show-pointer=false", self.display)
     }
 
+    fn restamp_capture(&self) -> bool {
+        // ximagesrc dates frames by slot. RDESK_X11_RESTAMP=0 keeps its stamps.
+        std::env::var("RDESK_X11_RESTAMP").map_or(true, |v| v != "0")
+    }
+
     fn audio_source(&self) -> Option<String> {
         // What the user's PulseAudio (or PipeWire) plays: the default output's
         // monitor. A system service has no XDG_RUNTIME_DIR, so name the socket.
