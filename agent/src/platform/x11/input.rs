@@ -9,7 +9,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{self, ConnectionExt as _};
 use x11rb::wrapper::ConnectionExt as _;
+use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xtest::ConnectionExt as _;
+use x11rb::protocol::Event;
 use x11rb::CURRENT_TIME;
 
 use crate::input::InputEvent;
@@ -30,12 +32,23 @@ pub fn spawn(display: &str) -> Result<Sender<InputEvent>> {
 fn run(conn: impl Connection, screen: usize, rx: Receiver<InputEvent>) -> Result<()> {
     let root = conn.setup().roots[screen].root;
     let mut typist = Typist::default();
+    let mut keymap = Keymap::load(&conn);
     let mut keys_down: HashSet<u8> = HashSet::new();
     let mut buttons_down: HashSet<u8> = HashSet::new();
 
     let fake = |kind: u8, detail: u8, x: i16, y: i16| conn.xtest_fake_input(kind, detail, CURRENT_TIME, root, x, y, 0);
 
     while let Ok(ev) = rx.recv() {
+        // A changed keymap (setxkbmap, the desktop's keyboard settings) may
+        // move keys to other keycodes: every client gets MappingNotify.
+        let mut remapped = false;
+        while let Some(xev) = conn.poll_for_event()? {
+            remapped |= matches!(xev, Event::MappingNotify(_) | Event::XkbNewKeyboardNotify(_) | Event::XkbMapNotify(_));
+        }
+        if remapped {
+            keymap = Keymap::load(&conn);
+        }
+        let x_keycode = |code: &str| keymap.keycode(code);
         match ev {
             InputEvent::MouseMove { x, y } => {
                 let clamp = |v: i32| v.clamp(0, i16::MAX as i32) as i16;
@@ -127,7 +140,7 @@ impl Typist {
         let (min, max) = (setup.min_keycode, setup.max_keycode);
         let map = conn.get_keyboard_mapping(min, max - min + 1)?.reply()?;
         let per = usize::from(map.keysyms_per_keycode.max(1));
-        let shift = x_keycode("ShiftLeft").unwrap_or(50);
+        let shift = 50; // <LFSH> in both the evdev and xfree86 keycode sets
         let fake = |kind: u8, detail: u8| conn.xtest_fake_input(kind, detail, CURRENT_TIME, root, 0, 0, 0);
         let mut borrowed = false;
         for c in text.chars() {
@@ -203,7 +216,107 @@ fn x_button(browser: u8) -> Option<u8> {
     }
 }
 
-/// KeyboardEvent.code -> X keycode. X keycodes on evdev-based servers are the
+/// KeyboardEvent.code -> X keycode, read from the server's keymap.
+///
+/// `code` names a physical key, and so does an XKB key name (<LEFT>, <AC01>),
+/// whatever the layout. Which keycode carries that name depends on the
+/// server's keycode set: evdev on servers with real input devices, but a
+/// server without them (e.g. Xorg with the dummy driver and AutoAddDevices
+/// off) can be on the old xfree86 set, where evdev's Left (113) is Alt_R.
+struct Keymap {
+    /// XKB key name -> keycode, aliases included. None: no XKB, assume evdev.
+    names: Option<std::collections::HashMap<[u8; 4], u8>>,
+}
+
+impl Keymap {
+    fn load(conn: &impl Connection) -> Self {
+        let names = match Self::names(conn) {
+            Ok(n) => Some(n),
+            Err(e) => {
+                tracing::warn!("no XKB key names ({e:#}); assuming evdev keycodes");
+                None
+            }
+        };
+        Keymap { names }
+    }
+
+    fn names(conn: &impl Connection) -> Result<std::collections::HashMap<[u8; 4], u8>> {
+        let ver = conn.xkb_use_extension(1, 0)?.reply()?;
+        anyhow::ensure!(ver.supported, "XKB not supported");
+        // An XKB client gets XKB's notifications in place of MappingNotify.
+        let events = xkb::EventType::NEW_KEYBOARD_NOTIFY | xkb::EventType::MAP_NOTIFY;
+        let parts = xkb::MapPart::KEY_TYPES | xkb::MapPart::KEY_SYMS;
+        conn.xkb_select_events(xkb::ID::USE_CORE_KBD.into(), 0u16.into(), events, parts, parts, &xkb::SelectEventsAux::new())?;
+        let which = xkb::NameDetail::KEY_NAMES | xkb::NameDetail::KEY_ALIASES;
+        let reply = conn.xkb_get_names(xkb::ID::USE_CORE_KBD.into(), which)?.reply()?;
+        let mut map = std::collections::HashMap::new();
+        for (i, k) in reply.value_list.key_names.unwrap_or_default().iter().enumerate() {
+            if k.name != [0; 4] {
+                map.entry(k.name).or_insert(reply.first_key.wrapping_add(i as u8));
+            }
+        }
+        for a in reply.value_list.key_aliases.unwrap_or_default() {
+            if let Some(&kc) = map.get(&a.real) {
+                map.entry(a.alias).or_insert(kc);
+            }
+        }
+        anyhow::ensure!(!map.is_empty(), "keymap has no key names");
+        Ok(map)
+    }
+
+    fn keycode(&self, code: &str) -> Option<u8> {
+        let Some(names) = &self.names else { return x_keycode(code) };
+        xkb_names(code).iter().find_map(|n| {
+            let mut key = [0u8; 4];
+            key[..n.len()].copy_from_slice(n.as_bytes());
+            names.get(&key).copied()
+        })
+    }
+}
+
+/// KeyboardEvent.code -> XKB key names (the first one the keymap has wins).
+fn xkb_names(code: &str) -> &'static [&'static str] {
+    match code {
+        "Escape" => &["ESC"],
+        "Digit1" => &["AE01"], "Digit2" => &["AE02"], "Digit3" => &["AE03"], "Digit4" => &["AE04"],
+        "Digit5" => &["AE05"], "Digit6" => &["AE06"], "Digit7" => &["AE07"], "Digit8" => &["AE08"],
+        "Digit9" => &["AE09"], "Digit0" => &["AE10"], "Minus" => &["AE11"], "Equal" => &["AE12"],
+        "IntlYen" => &["AE13"], "Backspace" => &["BKSP"], "Tab" => &["TAB"],
+        "KeyQ" => &["AD01"], "KeyW" => &["AD02"], "KeyE" => &["AD03"], "KeyR" => &["AD04"],
+        "KeyT" => &["AD05"], "KeyY" => &["AD06"], "KeyU" => &["AD07"], "KeyI" => &["AD08"],
+        "KeyO" => &["AD09"], "KeyP" => &["AD10"], "BracketLeft" => &["AD11"], "BracketRight" => &["AD12"],
+        "Enter" => &["RTRN"], "CapsLock" => &["CAPS"],
+        "KeyA" => &["AC01"], "KeyS" => &["AC02"], "KeyD" => &["AC03"], "KeyF" => &["AC04"],
+        "KeyG" => &["AC05"], "KeyH" => &["AC06"], "KeyJ" => &["AC07"], "KeyK" => &["AC08"],
+        "KeyL" => &["AC09"], "Semicolon" => &["AC10"], "Quote" => &["AC11"], "Backslash" => &["BKSL", "AC12"],
+        "Backquote" => &["TLDE"], "IntlBackslash" => &["LSGT"],
+        "KeyZ" => &["AB01"], "KeyX" => &["AB02"], "KeyC" => &["AB03"], "KeyV" => &["AB04"],
+        "KeyB" => &["AB05"], "KeyN" => &["AB06"], "KeyM" => &["AB07"], "Comma" => &["AB08"],
+        "Period" => &["AB09"], "Slash" => &["AB10"], "IntlRo" => &["AB11"],
+        "ShiftLeft" => &["LFSH"], "ShiftRight" => &["RTSH"], "ControlLeft" => &["LCTL"],
+        "ControlRight" => &["RCTL"], "AltLeft" => &["LALT"], "AltRight" => &["RALT"],
+        "MetaLeft" => &["LWIN"], "MetaRight" => &["RWIN"], "ContextMenu" => &["COMP", "MENU"],
+        "Space" => &["SPCE"],
+        "F1" => &["FK01"], "F2" => &["FK02"], "F3" => &["FK03"], "F4" => &["FK04"],
+        "F5" => &["FK05"], "F6" => &["FK06"], "F7" => &["FK07"], "F8" => &["FK08"],
+        "F9" => &["FK09"], "F10" => &["FK10"], "F11" => &["FK11"], "F12" => &["FK12"],
+        "PrintScreen" => &["PRSC"], "ScrollLock" => &["SCLK"], "Pause" => &["PAUS"],
+        "Insert" => &["INS"], "Home" => &["HOME"], "PageUp" => &["PGUP"],
+        "Delete" => &["DELE"], "End" => &["END"], "PageDown" => &["PGDN"],
+        "ArrowUp" => &["UP"], "ArrowLeft" => &["LEFT"], "ArrowDown" => &["DOWN"], "ArrowRight" => &["RGHT"],
+        "NumLock" => &["NMLK"], "NumpadDivide" => &["KPDV"], "NumpadMultiply" => &["KPMU"],
+        "NumpadSubtract" => &["KPSU"], "NumpadAdd" => &["KPAD"], "NumpadEnter" => &["KPEN"],
+        "NumpadDecimal" => &["KPDL"], "NumpadEqual" => &["KPEQ"], "NumpadComma" => &["KPPT", "I129"],
+        "Numpad0" => &["KP0"], "Numpad1" => &["KP1"], "Numpad2" => &["KP2"], "Numpad3" => &["KP3"],
+        "Numpad4" => &["KP4"], "Numpad5" => &["KP5"], "Numpad6" => &["KP6"], "Numpad7" => &["KP7"],
+        "Numpad8" => &["KP8"], "Numpad9" => &["KP9"],
+        "AudioVolumeMute" => &["MUTE"], "AudioVolumeDown" => &["VOL-"], "AudioVolumeUp" => &["VOL+"],
+        "Lang1" => &["HNGL"], "Lang2" => &["HJCV"],
+        _ => &[],
+    }
+}
+
+/// KeyboardEvent.code -> evdev X keycode, for servers without XKB. X keycodes on evdev-based servers are the
 /// Linux evdev scancode + 8, and `code` names physical keys, so this is a fixed
 /// table that works regardless of the remote keyboard layout setting.
 pub fn x_keycode(code: &str) -> Option<u8> {
@@ -256,6 +369,22 @@ mod tests {
     }
 
     #[test]
+    fn every_key_has_an_xkb_name() {
+        for code in ["Escape", "KeyA", "ArrowLeft", "ArrowUp", "AltRight", "NumpadEnter", "ContextMenu", "MetaLeft", "Delete", "Pause"] {
+            assert!(!xkb_names(code).is_empty(), "{code}");
+        }
+        // Every code in the evdev table has a name too.
+        let src = include_str!("input.rs");
+        let table = &src[src.find("pub fn x_keycode").unwrap()..];
+        let table = &table[..table.find("_ => return None").unwrap()];
+        let codes: Vec<&str> = table.split('"').skip(1).step_by(2).collect();
+        assert!(codes.len() > 100);
+        for code in codes {
+            assert!(x_keycode(code).is_some() && !xkb_names(code).is_empty(), "{code}");
+        }
+    }
+
+    #[test]
     fn keysyms_for_text() {
         assert_eq!(keysym_for('a'), 0x61);
         assert_eq!(keysym_for('é'), 0xe9);
@@ -275,4 +404,18 @@ fn types_text_on_a_real_display() {
     let tx = spawn(&display).unwrap();
     tx.send(InputEvent::Text { s: std::env::var("RDESK_TEST_TEXT").unwrap_or_else(|_| "Hello, wörld 你好 😀\n".into()) }).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(1));
+}
+
+/// Prints the keycodes the live keymap of $RDESK_TEST_DISPLAY gives.
+/// `cargo test -- --ignored keymap_on --nocapture`.
+#[cfg(test)]
+#[test]
+#[ignore]
+fn keymap_on_a_real_display() {
+    let display = std::env::var("RDESK_TEST_DISPLAY").expect("set RDESK_TEST_DISPLAY");
+    let (conn, _) = x11rb::connect(Some(&display)).unwrap();
+    let keymap = Keymap::load(&conn);
+    for code in ["ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown", "AltRight", "KeyA", "Home", "NumpadEnter", "ContextMenu"] {
+        println!("{code}: {:?} (evdev {:?})", keymap.keycode(code), x_keycode(code));
+    }
 }

@@ -168,6 +168,13 @@ export function attachInput(video: HTMLVideoElement, channels: Channels, remoteC
       return; // no preventDefault: let the paste event happen
     }
     e.preventDefault();
+    // Chrome on a Mac sends CapsLock's keydown when it turns on and its keyup
+    // when it turns off: each one is a whole press on the remote.
+    if (macKeys && e.code === 'CapsLock') {
+      sendKey('kd', e.code);
+      sendKey('ku', e.code);
+      return;
+    }
     if (e.repeat && down.has(e.code)) {
       // Let the remote do auto-repeat; still forward repeats for keys we
       // never saw go down (focus changes).
@@ -176,19 +183,34 @@ export function attachInput(video: HTMLVideoElement, channels: Channels, remoteC
     down.add(e.code);
     sendKey('kd', e.code);
   };
-  const onKeyUp = (e: KeyboardEvent) => {
-    e.preventDefault();
-    if (e.code === 'KeyV') {
+  const keyUp = (code: string) => {
+    if (code === 'KeyV') {
       if (pasteBusy) {
         // Still uploading a pasted image: release V after it's pressed.
         heldKeyUp = true;
-        down.delete(e.code);
+        down.delete(code);
         return;
       }
       releasePaste(); // released before the paste event came
     }
-    down.delete(e.code);
-    sendKey('ku', e.code);
+    down.delete(code);
+    sendKey('ku', code);
+  };
+  const MODIFIERS = /^(Shift|Control|Alt|Meta)(Left|Right)$/;
+  const onKeyUp = (e: KeyboardEvent) => {
+    e.preventDefault();
+    if (macKeys && e.code === 'CapsLock') {
+      sendKey('kd', e.code);
+      sendKey('ku', e.code);
+      return;
+    }
+    // While Command is held, a Mac sends no keyup for the other keys (Cmd+C,
+    // Cmd+←): release them with it, before it, or they stay down on the
+    // remote and auto-repeat.
+    if (macKeys && (e.code === 'MetaLeft' || e.code === 'MetaRight')) {
+      for (const code of [...down]) if (!MODIFIERS.test(code)) keyUp(code);
+    }
+    keyUp(e.code);
   };
   const releaseAll = () => {
     down.clear();
