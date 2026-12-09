@@ -14,8 +14,8 @@
   --slow: #e5372b;
   --track: #111113;
   --track-ink: #f4f4f4;
-  --font-display: 'Archivo Variable', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', Impact, sans-serif;
-  --font-body: 'Archivo Variable', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-display: 'Archivo Variable', 'Roboto Flex Variable', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', Impact, sans-serif;
+  --font-body: 'Archivo Variable', 'Roboto Flex Variable', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
   --font-cjk: 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', 'Source Han Sans SC', system-ui, sans-serif;
 
@@ -43,6 +43,9 @@
   &:lang(zh) h1, &:lang(zh) h2 { font-family: var(--font-cjk); font-style: italic; text-transform: none; letter-spacing: 0.01em; line-height: 1.08; }
   & h1 { font-size: clamp(3rem, 10.5vw, 9.4rem); }
   & h2 { font-size: clamp(2.1rem, 5.6vw, 4.6rem); }
+  /* Russian words run about a third longer than English ones. */
+  &:lang(ru) h1 { font-size: clamp(2.5rem, 7.8vw, 7.2rem); }
+  &:lang(ru) h2 { font-size: clamp(1.9rem, 5vw, 4.1rem); }
   & h3 { font-size: 1.25rem; font-weight: 800; }
   & p { margin: 0; }
   & .mark { background: var(--yellow); color: var(--on-yellow); padding: 0 0.12em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
@@ -63,6 +66,7 @@
   & .auth a { text-decoration: none; font-weight: 800; font-size: 0.95rem; }
   & .auth .login:hover { box-shadow: inset 0 -0.5em 0 var(--yellow); }
   @media (max-width: 720px) { & nav.links { display: none; } & .auth { margin-left: auto; } }
+  @media (max-width: 1000px) { &:lang(ru) nav.links { display: none; } &:lang(ru) .auth { margin-left: auto; } }
 
   /* Buttons */
   & .btn { display: inline-flex; align-items: center; gap: 10px; padding: 15px 26px; font: italic 800 1rem var(--font-body); text-transform: uppercase; letter-spacing: 0.02em; text-decoration: none; border: 3px solid var(--ink); color: var(--ink); background: transparent; transform: skewX(-10deg); cursor: pointer; transition: transform 0.12s; }
@@ -146,9 +150,6 @@
   & .shot { margin-top: 8px; background: var(--track); color: #d9d9dc; font: 0.78rem/1.75 var(--font-mono); padding: 14px; overflow-x: auto; white-space: nowrap; }
   & .shot .y { color: var(--yellow); }
   & .shot .d { color: #8d8d93; }
-  & .avatars { display: flex; margin-top: 8px; }
-  & .avatars span { width: 40px; height: 40px; border-radius: 50%; border: 3px solid var(--bg); margin-left: -10px; display: grid; place-items: center; font: 800 0.85rem var(--font-body); color: var(--on-yellow); }
-  & .avatars span:first-child { margin-left: 0; }
 
   /* Lap sheet */
   & .laps { border-top: 3px solid var(--ink); }
