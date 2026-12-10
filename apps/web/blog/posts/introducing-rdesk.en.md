@@ -2,6 +2,8 @@
 title: Introducing rdesk: your Linux server, in a browser tab
 description: rdesk gives any Linux server a full desktop you open in a browser tab. No ports to open, no client to install, end-to-end encrypted, and free during the beta.
 date: 2026-12-10
+category: launch
+cover: brand
 ---
 
 Most servers never get a screen. That's fine until the day you need one: a GUI installer, a browser you need to log in to by hand, a training run with a dashboard that only exists as a window, or an AI agent clicking around a desktop that you'd really like to watch.

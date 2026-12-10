@@ -2,13 +2,15 @@
 title: Give your AI agent a screen you can watch
 description: Computer-use agents work best on a real desktop. Here's how to run one on a server, watch it live from any browser, and take over the moment it needs a human.
 date: 2026-12-10
+category: story
+cover: window
 ---
 
 AI agents that use a computer the way people do, by looking at the screen and clicking, are getting good. Good enough that the interesting question isn't *can it do the task*, but *where should it run, and how do I keep an eye on it?*
 
 Your laptop is the wrong answer. You can't use it while the agent does, the agent can see everything you have open, and closing the lid ends the run. A server is a much better home: it's always on, it can be wiped and rebuilt, and it holds only what you put there.
 
-The catch is that a server has no screen. And an agent you can't see is an agent you can't trust.
+> The catch is that a server has no screen. And an agent you can't see is an agent you can't trust.
 
 ## What you actually want
 
