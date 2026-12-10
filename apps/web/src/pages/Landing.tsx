@@ -12,7 +12,7 @@ const INSTALL = 'curl -fsSL https://rdesk.example.com/install.sh | sudo bash';
 // 'pr.a.2' below: keep them in step.
 
 const EN = {
-  'nav.features': 'Features', 'nav.speed': 'Speed', 'nav.pricing': 'Pricing', 'nav.help': 'Help',
+  'nav.features': 'Features', 'nav.speed': 'Speed', 'nav.pricing': 'Pricing', 'nav.help': 'Help', 'nav.blog': 'Blog',
   'auth.login': 'Log in', 'auth.signup': 'Sign up',
   'hero.badge': 'Beta', 'hero.kicker': 'Open source · Free during beta',
   'hero.t1': 'Your Linux server,', 'hero.t2': 'in a browser tab.',
@@ -61,7 +61,7 @@ const EN = {
 type Key = keyof typeof EN;
 
 const ZH: Partial<Record<Key, string>> = {
-  'nav.features': '功能', 'nav.speed': '速度', 'nav.pricing': '价格', 'nav.help': '帮助',
+  'nav.features': '功能', 'nav.speed': '速度', 'nav.pricing': '价格', 'nav.help': '帮助', 'nav.blog': '博客',
   'auth.login': '登录', 'auth.signup': '注册',
   'hero.badge': 'Beta', 'hero.kicker': '开源 · 测试期免费',
   'hero.t1': '你的服务器，', 'hero.t2': '浏览器里打开。',
@@ -119,7 +119,7 @@ function typesetRu<T extends Record<string, string>>(dict: T): T {
 }
 
 const RU: Partial<Record<Key, string>> = typesetRu({
-  'nav.features': 'Возможности', 'nav.speed': 'Скорость', 'nav.pricing': 'Цены', 'nav.help': 'Помощь',
+  'nav.features': 'Возможности', 'nav.speed': 'Скорость', 'nav.pricing': 'Цены', 'nav.help': 'Помощь', 'nav.blog': 'Блог',
   'auth.login': 'Войти', 'auth.signup': 'Регистрация',
   'hero.badge': 'Бета', 'hero.kicker': 'Открытый код · Бесплатно в бете',
   'hero.t1': 'Ваш Linux‑сервер', 'hero.t2': 'во вкладке браузера.',
@@ -466,6 +466,8 @@ export default function Landing() {
       <a href="#speed">{t('nav.speed')}</a>
       <a href="#pricing">{t('nav.pricing')}</a>
       <Link to="/help">{t('nav.help')}</Link>
+      {/* Static pages (blog/plugin.ts), not app routes: a full page load. */}
+      <a href={lang === 'en' ? '/blog/' : `/${lang}/blog/`}>{t('nav.blog')}</a>
     </>
   );
   const langSwitch = (

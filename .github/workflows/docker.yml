@@ -186,6 +186,8 @@ jobs:
           context: .
           file: apps/web/Dockerfile
           push: true
+          # The public address (repository variable), for the blog's sitemap and canonical links.
+          build-args: RDESK_SITE_URL=${{ vars.RDESK_SITE_URL }}
           tags: |
             ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:latest
             ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:${{ github.sha }}
