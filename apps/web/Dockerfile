@@ -17,7 +17,10 @@ COPY packages/protocol/package.json packages/protocol/
 RUN CI=1 pnpm install --frozen-lockfile --filter "@rdesk/web..." --reporter=silent
 COPY apps/web apps/web
 COPY packages packages
-RUN pnpm --filter @rdesk/web build
+# The public address, e.g. https://rdesk.example.com: with it the blog gets
+# canonical links, a sitemap.xml and robots.txt (apps/web/blog/plugin.ts).
+ARG RDESK_SITE_URL=
+RUN RDESK_SITE_URL="$RDESK_SITE_URL" pnpm --filter @rdesk/web build
 
 # nginx as an unprivileged user (uid 101), listening on 8080.
 FROM nginxinc/nginx-unprivileged:1.27-alpine
