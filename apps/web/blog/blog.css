@@ -153,7 +153,8 @@ h1, h2, h3, p { margin: 0; }
 .subscribe p { color: var(--muted); font-size: 15px; line-height: 1.7; max-width: 380px; }
 .subscribe div { display: flex; gap: 10px; flex-wrap: wrap; }
 .index:has(.filter input[value="launch"]:checked) .post:not([data-cat="launch"]),
-.index:has(.filter input[value="story"]:checked) .post:not([data-cat="story"]) { display: none; }
+.index:has(.filter input[value="story"]:checked) .post:not([data-cat="story"]),
+.index:has(.filter input[value="guide"]:checked) .post:not([data-cat="guide"]) { display: none; }
 .final { position: relative; overflow: hidden; margin-top: 110px; margin-bottom: 40px; border-radius: 32px; background: var(--yellow); padding: 72px 70px; display: flex; align-items: center; justify-content: space-between; gap: 40px; }
 .final .ring { position: absolute; right: -80px; top: -120px; width: 420px; height: 420px; border-radius: 50%; border: 60px solid rgb(11 11 12 / 0.06); }
 .final h2 { position: relative; font-size: 56px; line-height: 1.02; max-width: 9.5em; }
@@ -230,6 +231,8 @@ h1, h2, h3, p { margin: 0; }
   .nav, .gh { display: none; }
   .index .hero { flex-direction: column; align-items: flex-start; }
   .tools { flex-direction: row; align-items: center; flex-wrap: wrap; }
+  .tools, .filter { max-width: 100%; }
+  .filter { flex-wrap: wrap; }
   .index h1 { font-size: 56px; }
   .lead { grid-template-columns: minmax(0, 1fr); }
   .cover.lead { min-height: 280px; }

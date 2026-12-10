@@ -20,7 +20,16 @@ COPY packages packages
 # The public address, e.g. https://rdesk.example.com: with it the blog gets
 # canonical links, a sitemap.xml and robots.txt (apps/web/blog/plugin.ts).
 ARG RDESK_SITE_URL=
-RUN RDESK_SITE_URL="$RDESK_SITE_URL" pnpm --filter @rdesk/web build
+# Optional search engine tokens (deploy/SEO.md): verification meta tags, and
+# the IndexNow key file.
+ARG RDESK_GOOGLE_SITE_VERIFICATION=
+ARG RDESK_BING_SITE_VERIFICATION=
+ARG RDESK_INDEXNOW_KEY=
+RUN RDESK_SITE_URL="$RDESK_SITE_URL" \
+    RDESK_GOOGLE_SITE_VERIFICATION="$RDESK_GOOGLE_SITE_VERIFICATION" \
+    RDESK_BING_SITE_VERIFICATION="$RDESK_BING_SITE_VERIFICATION" \
+    RDESK_INDEXNOW_KEY="$RDESK_INDEXNOW_KEY" \
+    pnpm --filter @rdesk/web build
 
 # nginx as an unprivileged user (uid 101), listening on 8080.
 FROM nginxinc/nginx-unprivileged:1.27-alpine
