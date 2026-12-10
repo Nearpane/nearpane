@@ -56,6 +56,7 @@ const EN = {
   'faq.5.q': 'What does my server need?', 'faq.5.a': 'Linux with an X11 desktop and a public IP or IPv6 during the beta. For servers without a screen, the installer sets up a lightweight desktop.',
   'final.title': 'Give your server a screen.',
   footer: 'Open source under AGPLv3',
+  'doc.title': 'rdesk · Your Linux server, in a browser tab', 'a.lang': 'Language', 'a.sections': 'Sections', 'a.footer': 'Footer links',
 };
 type Key = keyof typeof EN;
 
@@ -104,6 +105,7 @@ const ZH: Partial<Record<Key, string>> = {
   'faq.5.q': '我的服务器需要什么条件？', 'faq.5.a': '测试期间需要带 X11 桌面的 Linux，以及公网 IP 或 IPv6。没有显示器的服务器，安装脚本会装好一个轻量桌面。',
   'final.title': '给你的服务器一块屏幕。',
   footer: '以 AGPLv3 开源',
+  'doc.title': 'rdesk · 你的服务器，浏览器里打开', 'a.lang': '语言', 'a.sections': '页面导航', 'a.footer': '页脚链接',
 };
 
 /**
@@ -161,6 +163,7 @@ const RU: Partial<Record<Key, string>> = typesetRu({
   'faq.5.q': 'Что нужно моему серверу?', 'faq.5.a': 'Во время беты — Linux с рабочим столом X11 и публичный IP или IPv6. Для серверов без экрана установщик поставит лёгкий рабочий стол.',
   'final.title': 'Дайте серверу экран.',
   footer: 'Открытый код под AGPLv3',
+  'doc.title': 'rdesk · Ваш Linux-сервер во вкладке браузера', 'a.lang': 'Язык', 'a.sections': 'Разделы', 'a.footer': 'Ссылки внизу страницы',
 });
 
 function Logo() {
@@ -452,9 +455,10 @@ export default function Landing() {
   const { lang, setLang, t } = useLang(EN, { zh: ZH, ru: RU });
   const heroArea = useRef<HTMLDivElement>(null);
 
+  const title = t('doc.title');
   useEffect(() => {
-    document.title = 'rdesk · Your Linux server, in a browser tab';
-  }, []);
+    document.title = title.replace(/\u00a0/g, ' ');
+  }, [title]);
 
   const nav = (
     <>
@@ -465,7 +469,7 @@ export default function Landing() {
     </>
   );
   const langSwitch = (
-    <span className="seg" role="group" aria-label="Language">
+    <span className="seg" role="group" aria-label={t('a.lang')}>
       {LANGS.map((l) => (
         <button key={l} type="button" aria-pressed={lang === l} onClick={() => setLang(l)}>
           {LANG_LABEL[l]}
@@ -479,7 +483,7 @@ export default function Landing() {
       <header>
         <div className="wrap">
           <Logo />
-          <nav className="nav" aria-label="Sections">
+          <nav className="nav" aria-label={t('a.sections')}>
             {nav}
           </nav>
           <div className="actions">
@@ -773,7 +777,7 @@ export default function Landing() {
       <footer className="wrap">
         <Logo />
         <span>{t('footer')}</span>
-        <nav aria-label="Footer">
+        <nav aria-label={t('a.footer')}>
           {nav}
           <a href={REPO}>GitHub</a>
         </nav>
