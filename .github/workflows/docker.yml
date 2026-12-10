@@ -186,8 +186,13 @@ jobs:
           context: .
           file: apps/web/Dockerfile
           push: true
-          # The public address (repository variable), for the blog's sitemap and canonical links.
-          build-args: RDESK_SITE_URL=${{ vars.RDESK_SITE_URL }}
+          # Repository variables: the public address (the blog's sitemap and
+          # canonical links) and the search engine tokens (deploy/SEO.md).
+          build-args: |
+            RDESK_SITE_URL=${{ vars.RDESK_SITE_URL }}
+            RDESK_GOOGLE_SITE_VERIFICATION=${{ vars.RDESK_GOOGLE_SITE_VERIFICATION }}
+            RDESK_BING_SITE_VERIFICATION=${{ vars.RDESK_BING_SITE_VERIFICATION }}
+            RDESK_INDEXNOW_KEY=${{ vars.RDESK_INDEXNOW_KEY }}
           tags: |
             ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:latest
             ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:${{ github.sha }}
@@ -220,3 +225,12 @@ jobs:
           owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
           KUBECONFIG="$RUNNER_TEMP/kubeconfig" IMAGE="ghcr.io/$owner/rdesk" TAG='${{ github.sha }}' \
             .github/scripts/deploy-images.sh
+      # New and changed pages to Bing and other IndexNow engines (deploy/SEO.md).
+      # A failure here doesn't fail the deploy.
+      - name: Tell search engines
+        if: env.KUBE_CONFIG != '' && vars.RDESK_SITE_URL != '' && vars.RDESK_INDEXNOW_KEY != ''
+        continue-on-error: true
+        env:
+          RDESK_SITE_URL: ${{ vars.RDESK_SITE_URL }}
+          RDESK_INDEXNOW_KEY: ${{ vars.RDESK_INDEXNOW_KEY }}
+        run: node deploy/indexnow.mjs

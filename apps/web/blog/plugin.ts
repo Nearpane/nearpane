@@ -14,7 +14,7 @@
 //   title: …
 //   description: …   (the lede, search snippet and link preview; ~150 characters)
 //   date: 2026-12-10
-//   category: launch | story
+//   category: launch | guide | story
 //   cover: brand | window   (drawn in CSS, no picture needed)
 //   ---
 //
@@ -25,6 +25,13 @@
 // Listing pages (/blog/, /zh/blog/, /ru/blog/), RSS feeds and, when
 // RDESK_SITE_URL is set at build time, a sitemap.xml, robots.txt and canonical
 // links are generated too. `pnpm dev` serves the same pages from memory.
+//
+// Search engines, all optional and set at build time (see deploy/SEO.md):
+//   RDESK_GOOGLE_SITE_VERIFICATION  Search Console's meta tag token
+//   RDESK_BING_SITE_VERIFICATION    Bing Webmaster Tools' msvalidate.01 token
+//   RDESK_INDEXNOW_KEY              serves /<key>.txt, so IndexNow pings
+//                                   (deploy/indexnow.mjs) are accepted
+// The verification tags go on every blog page and on the app's index.html.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -49,8 +56,21 @@ const FONTS = [
 
 const REPO = 'https://github.com/Nearpane/nearpane';
 
+const env = (k: string) => (process.env[k] ?? '').trim();
+const TOKEN = /^[A-Za-z0-9_-]{8,128}$/;
+function verification() {
+  const tags: string[] = [];
+  for (const [name, k] of [['google-site-verification', 'RDESK_GOOGLE_SITE_VERIFICATION'], ['msvalidate.01', 'RDESK_BING_SITE_VERIFICATION']]) {
+    const v = env(k);
+    if (!v) continue;
+    if (!TOKEN.test(v)) throw new Error(`${k}: expected the token alone, not the whole <meta> tag`);
+    tags.push(`<meta name="${name}" content="${v}">`);
+  }
+  return tags;
+}
+
 type Lang = 'en' | 'zh' | 'ru';
-type Category = 'launch' | 'story';
+type Category = 'launch' | 'guide' | 'story';
 type Cover = 'brand' | 'window';
 const LANGS: Lang[] = ['en', 'zh', 'ru'];
 const TAG: Record<Lang, string> = { en: 'en', zh: 'zh-Hans', ru: 'ru' };
@@ -76,7 +96,7 @@ const UI = {
     blogTitle: 'rdesk blog', kicker: 'News and stories', h1a: 'What we’re building,', h1b: 'and how people use it.',
     lede: 'New features, beta updates, and the real problems developers and teams solve with rdesk.',
     all: 'All', categories: 'Categories', rss: 'RSS feed',
-    cat: { launch: 'Product news', story: 'Use cases' },
+    cat: { launch: 'Product news', guide: 'Guides', story: 'Use cases' },
     team: 'The rdesk team', read: (m: number) => `${m} min read`,
     subT: 'Hear about new posts', subD: 'Subscribe over RSS, or watch the repository’s releases on GitHub.', watch: '★ Watch on GitHub',
     finalA: 'Give your server', finalB: 'a screen.', start: 'Start in one command →', github: 'View on GitHub',
@@ -92,7 +112,7 @@ const UI = {
     blogTitle: 'rdesk 博客', kicker: '产品动态与使用故事', h1a: 'rdesk 在做什么，', h1b: '大家怎么用它。',
     lede: '新功能、测试版进展，以及开发者和团队拿 rdesk 解决问题的真实场景。',
     all: '全部', categories: '分类', rss: 'RSS 订阅',
-    cat: { launch: '产品发布', story: '使用场景' },
+    cat: { launch: '产品发布', guide: '指南', story: '使用场景' },
     team: 'rdesk 团队', read: (m: number) => `阅读约 ${m} 分钟`,
     subT: '新文章发布时告诉你', subD: '用 RSS 订阅，或者在 GitHub 上关注仓库的 Releases。', watch: '★ 在 GitHub 上关注',
     finalA: '给你的服务器', finalB: '一块屏幕。', start: '一条命令开始 →', github: '在 GitHub 上查看',
@@ -111,7 +131,7 @@ const UI = {
     blogTitle: 'Блог rdesk', kicker: 'Новости и истории', h1a: 'Что мы делаем', h1b: 'и как этим пользуются.',
     lede: 'Новые возможности, ход беты и реальные задачи, которые разработчики и команды решают с rdesk.',
     all: 'Все', categories: 'Рубрики', rss: 'RSS',
-    cat: { launch: 'Новости продукта', story: 'Сценарии' },
+    cat: { launch: 'Новости продукта', guide: 'Руководства', story: 'Сценарии' },
     team: 'Команда rdesk', read: (m: number) => `${m} мин чтения`,
     subT: 'Узнавайте о новых статьях', subD: 'Подпишитесь через RSS или следите за релизами репозитория на GitHub.', watch: '★ Следить на GitHub',
     finalA: 'Дайте серверу', finalB: 'экран.', start: 'Начать одной командой →', github: 'Открыть на GitHub',
@@ -198,8 +218,8 @@ function readPosts(): Post[] {
       html,
     });
   }
-  // Newest first; posts of the same day keep their file order.
-  return posts.sort((a, b) => b.date.localeCompare(a.date));
+  // Newest first; on the same day product news leads, then file order.
+  return posts.sort((a, b) => b.date.localeCompare(a.date) || Number(b.category === 'launch') - Number(a.category === 'launch'));
 }
 
 const logo = () => `<a class="logo" href="/" aria-label="rdesk"><i aria-hidden="true">›</i>rdesk</a>`;
@@ -240,6 +260,7 @@ function page(opts: { lang: Lang; path: string; title: string; description: stri
     `<meta name="description" content="${esc(opts.description)}">`,
     `<meta name="theme-color" content="#f6f6f3">`,
     `<link rel="icon" href="/icon.svg" type="image/svg+xml">`,
+    ...verification(),
     ...preload.map((f) => `<link rel="preload" href="${f.url}" as="font" type="font/woff2" crossorigin>`),
     `<meta property="og:type" content="${opts.type}">`,
     `<meta property="og:title" content="${esc(opts.title)}">`,
@@ -373,9 +394,14 @@ function build(site: string): Map<string, string | Buffer> {
   }
 
   if (site) {
-    const urls = ['/', ...LANGS.map(base), ...posts.map(postPath)];
+    const urls = ['/', '/help', ...LANGS.map(base), ...posts.map(postPath)];
     out.set('sitemap.xml', `<?xml version="1.0" encoding="utf-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `<url><loc>${site}${u}</loc></url>`).join('\n')}\n</urlset>\n`);
     out.set('robots.txt', `User-agent: *\nDisallow: /api/\nDisallow: /c/\nDisallow: /s/\nDisallow: /invite/\nSitemap: ${site}/sitemap.xml\n`);
+  }
+  const indexNow = env('RDESK_INDEXNOW_KEY');
+  if (indexNow) {
+    if (!/^[A-Za-z0-9-]{8,128}$/.test(indexNow)) throw new Error('RDESK_INDEXNOW_KEY: 8 to 128 letters, digits or dashes');
+    out.set(`${indexNow}.txt`, indexNow);
   }
   for (const f of FONTS) out.set(f.url.slice(1), readFileSync(join(modules, f.file)));
   return out;
@@ -389,14 +415,18 @@ export function blog(): Plugin {
       server.watcher.add(here);
       server.middlewares.use((req, res, next) => {
         const path = (req.url ?? '').split('?')[0];
-        if (!/^\/((zh|ru)\/)?blog(\/|$)/.test(path)) return next();
+        if (!/^\/((zh|ru)\/)?blog(\/|$)|^\/[A-Za-z0-9-]+\.txt$|^\/(sitemap\.xml|robots\.txt)$/.test(path)) return next();
         const files = build(site);
         const key = /\.\w+$/.test(path) ? path.slice(1) : `${path.slice(1).replace(/\/$/, '')}/index.html`;
         const body = files.get(key);
         if (!body) return next();
-        res.setHeader('content-type', key.endsWith('.html') ? 'text/html; charset=utf-8' : key.endsWith('.xml') ? 'application/xml; charset=utf-8' : 'font/woff2');
+        res.setHeader('content-type', key.endsWith('.html') ? 'text/html; charset=utf-8' : key.endsWith('.xml') ? 'application/xml; charset=utf-8' : key.endsWith('.txt') ? 'text/plain; charset=utf-8' : 'font/woff2');
         res.end(body);
       });
+    },
+    transformIndexHtml(html) {
+      const tags = verification();
+      return tags.length ? html.replace('</head>', `    ${tags.join('\n    ')}\n  </head>`) : html;
     },
     generateBundle() {
       for (const [fileName, source] of build(site)) this.emitFile({ type: 'asset', fileName, source });
