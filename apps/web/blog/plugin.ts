@@ -1,6 +1,8 @@
 // The blog: Markdown in blog/posts, turned into plain HTML pages at build
 // time, so search engines and link previews read the whole article without
-// running the React app. Nothing here loads JavaScript.
+// running the React app. Laid out after the "博客 · 黄色" and "博客文章 · 黄色"
+// design boards: the landing page's header and footer, Inter for text,
+// Archivo for headings.
 //
 //   blog/posts/<slug>.en.md  ->  /blog/<slug>/
 //   blog/posts/<slug>.zh.md  ->  /zh/blog/<slug>/
@@ -10,13 +12,19 @@
 //
 //   ---
 //   title: …
-//   description: …   (search result snippet and link preview; ~150 characters)
+//   description: …   (the lede, search snippet and link preview; ~150 characters)
 //   date: 2026-12-10
+//   category: launch | story
+//   cover: brand | window   (drawn in CSS, no picture needed)
 //   ---
 //
-// The listing pages (/blog/, /zh/blog/, /ru/blog/), RSS feeds and, when RDESK_SITE_URL is set at
-// build time, a sitemap.xml and canonical links are generated too.
-// `pnpm dev` serves the same pages from memory.
+// In the text, `## headings` make the table of contents, a numbered list is
+// drawn as step cards, a bulleted list with ticks, and a `> quote` as a pull
+// quote. The newest post leads the listing.
+//
+// Listing pages (/blog/, /zh/blog/, /ru/blog/), RSS feeds and, when
+// RDESK_SITE_URL is set at build time, a sitemap.xml, robots.txt and canonical
+// links are generated too. `pnpm dev` serves the same pages from memory.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,13 +34,24 @@ import type { Plugin } from 'vite';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const POSTS = join(here, 'posts');
-const FONT = join(here, '../node_modules/@fontsource-variable/archivo/files/archivo-latin-wght-normal.woff2');
-const FONT_URL = '/blog/archivo.woff2';
-// Archivo has no Cyrillic: Russian pages fall back to Roboto Flex, as the app does.
-const FONT_RU = join(here, '../node_modules/@fontsource-variable/roboto-flex/files/roboto-flex-cyrillic-wght-normal.woff2');
-const FONT_RU_URL = '/blog/roboto-flex-cyrillic.woff2';
+const modules = join(here, '../node_modules');
+
+// Fonts, served next to the pages. Archivo has no Cyrillic: Russian headings
+// fall back to Roboto Flex, as in the app. Inter covers Cyrillic text.
+const LATIN = 'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD';
+const CYRILLIC = 'U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116';
+const FONTS = [
+  { family: 'Archivo Variable', weight: '100 900', range: LATIN, url: '/blog/fonts/archivo-latin.woff2', file: '@fontsource-variable/archivo/files/archivo-latin-wght-normal.woff2', ru: false },
+  { family: 'Inter Variable', weight: '100 900', range: LATIN, url: '/blog/fonts/inter-latin.woff2', file: '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2', ru: false },
+  { family: 'Inter Variable', weight: '100 900', range: CYRILLIC, url: '/blog/fonts/inter-cyrillic.woff2', file: '@fontsource-variable/inter/files/inter-cyrillic-wght-normal.woff2', ru: true },
+  { family: 'Roboto Flex Variable', weight: '100 1000', range: CYRILLIC, url: '/blog/fonts/roboto-flex-cyrillic.woff2', file: '@fontsource-variable/roboto-flex/files/roboto-flex-cyrillic-wght-normal.woff2', ru: true },
+];
+
+const REPO = 'https://github.com/Nearpane/nearpane';
 
 type Lang = 'en' | 'zh' | 'ru';
+type Category = 'launch' | 'story';
+type Cover = 'brand' | 'window';
 const LANGS: Lang[] = ['en', 'zh', 'ru'];
 const TAG: Record<Lang, string> = { en: 'en', zh: 'zh-Hans', ru: 'ru' };
 const LABEL: Record<Lang, string> = { en: 'EN', zh: '中文', ru: 'RU' };
@@ -43,47 +62,63 @@ interface Post {
   title: string;
   description: string;
   date: string;
+  category: Category;
+  cover: Cover;
+  minutes: number;
+  toc: { id: string; text: string }[];
   html: string;
 }
 
 const UI = {
   en: {
-    blog: 'Blog',
-    blogTitle: 'rdesk blog',
-    blogLede: 'What we are building, who it is for, and how people use it.',
-    back: '← All posts',
-    start: 'Try rdesk',
-    pitch: 'A full desktop for your Linux server, in a browser tab. No ports to open, end-to-end encrypted, free during the beta.',
-    home: 'Home',
-    footer: 'Open source under AGPLv3',
-    langs: 'Language',
+    features: 'Features', speed: 'Speed', pricing: 'Pricing', help: 'Help', blog: 'Blog', login: 'Log in', signup: 'Sign up',
+    langs: 'Language', sections: 'Sections', footerLinks: 'Footer links', footer: 'Open source under AGPLv3',
+    blogTitle: 'rdesk blog', kicker: 'News and stories', h1a: 'What we’re building,', h1b: 'and how people use it.',
+    lede: 'New features, beta updates, and the real problems developers and teams solve with rdesk.',
+    all: 'All', categories: 'Categories', rss: 'RSS feed',
+    cat: { launch: 'Product news', story: 'Use cases' },
+    team: 'The rdesk team', read: (m: number) => `${m} min read`,
+    subT: 'Hear about new posts', subD: 'Subscribe over RSS, or watch the repository’s releases on GitHub.', watch: '★ Watch on GitHub',
+    finalA: 'Give your server', finalB: 'a screen.', start: 'Start in one command →', github: 'View on GitHub',
+    crumb: 'Where you are', toc: 'In this post', share: 'Share', copy: 'Copy link', copied: 'Copied', shareX: 'Share on X',
+    ctaT: 'A desktop in your browser, about a minute from now.', ctaD: 'Free during the beta: up to 2 desktops, teams of up to 3.',
+    next: 'Keep reading',
+    log: ['open settings', 'fill in the form', 'waiting for you…'],
     date: (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }),
   },
   zh: {
-    blog: '博客',
-    blogTitle: 'rdesk 博客',
-    blogLede: '我们在做什么、为谁而做，以及大家怎么用它。',
-    back: '← 全部文章',
-    start: '试试 rdesk',
-    pitch: '在浏览器标签页里打开 Linux 服务器的完整桌面。不开端口，端到端加密，测试期间免费。',
-    home: '首页',
-    footer: '以 AGPLv3 开源',
-    langs: '语言',
+    features: '功能', speed: '速度', pricing: '价格', help: '帮助', blog: '博客', login: '登录', signup: '注册',
+    langs: '语言', sections: '页面导航', footerLinks: '页脚链接', footer: '以 AGPLv3 开源',
+    blogTitle: 'rdesk 博客', kicker: '产品动态与使用故事', h1a: 'rdesk 在做什么，', h1b: '大家怎么用它。',
+    lede: '新功能、测试版进展，以及开发者和团队拿 rdesk 解决问题的真实场景。',
+    all: '全部', categories: '分类', rss: 'RSS 订阅',
+    cat: { launch: '产品发布', story: '使用场景' },
+    team: 'rdesk 团队', read: (m: number) => `阅读约 ${m} 分钟`,
+    subT: '新文章发布时告诉你', subD: '用 RSS 订阅，或者在 GitHub 上关注仓库的 Releases。', watch: '★ 在 GitHub 上关注',
+    finalA: '给你的服务器', finalB: '一块屏幕。', start: '一条命令开始 →', github: '在 GitHub 上查看',
+    crumb: '位置', toc: '本文目录', share: '分享', copy: '复制链接', copied: '已复制', shareX: '分享到 X',
+    ctaT: '一分钟后，你就能在浏览器里看到桌面。', ctaD: '测试期间免费：最多 2 台桌面，团队最多 3 人。',
+    next: '继续阅读',
+    log: ['打开设置页', '填写表单', '需要确认，等你接手…'],
     date: (d: string) => {
       const [y, m, day] = d.split('-').map(Number);
       return `${y} 年 ${m} 月 ${day} 日`;
     },
   },
   ru: {
-    blog: 'Блог',
-    blogTitle: 'Блог rdesk',
-    blogLede: 'Что мы делаем, для кого и как люди этим пользуются.',
-    back: '← Все статьи',
-    start: 'Попробовать rdesk',
-    pitch: 'Полноценный рабочий стол вашего Linux-сервера во вкладке браузера. Без открытых портов, со\u00a0сквозным шифрованием, бесплатно во\u00a0время беты.',
-    home: 'Главная',
-    footer: 'Открытый код под AGPLv3',
-    langs: 'Язык',
+    features: 'Возможности', speed: 'Скорость', pricing: 'Цены', help: 'Помощь', blog: 'Блог', login: 'Войти', signup: 'Регистрация',
+    langs: 'Язык', sections: 'Разделы', footerLinks: 'Ссылки внизу страницы', footer: 'Открытый код под AGPLv3',
+    blogTitle: 'Блог rdesk', kicker: 'Новости и истории', h1a: 'Что мы делаем', h1b: 'и как этим пользуются.',
+    lede: 'Новые возможности, ход беты и реальные задачи, которые разработчики и команды решают с rdesk.',
+    all: 'Все', categories: 'Рубрики', rss: 'RSS',
+    cat: { launch: 'Новости продукта', story: 'Сценарии' },
+    team: 'Команда rdesk', read: (m: number) => `${m} мин чтения`,
+    subT: 'Узнавайте о новых статьях', subD: 'Подпишитесь через RSS или следите за релизами репозитория на GitHub.', watch: '★ Следить на GitHub',
+    finalA: 'Дайте серверу', finalB: 'экран.', start: 'Начать одной командой →', github: 'Открыть на GitHub',
+    crumb: 'Где вы', toc: 'В этой статье', share: 'Поделиться', copy: 'Скопировать ссылку', copied: 'Скопировано', shareX: 'Поделиться в X',
+    ctaT: 'Рабочий стол в браузере примерно через минуту.', ctaD: 'Бесплатно во время беты: до 2 рабочих столов, команды до 3 человек.',
+    next: 'Читать дальше',
+    log: ['открыть настройки', 'заполнить форму', 'ждёт вас…'],
     date: (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('ru-RU', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }).replace(/\s*г\.$/, ''),
   },
 } as const;
@@ -94,18 +129,25 @@ const postPath = (p: { slug: string; lang: Lang }) => `${base(p.lang)}${p.slug}/
 // Russian typesetting, as on the landing page: one- and two-letter words and
 // numbers stay with the next word, and a dash never starts a line. Only text
 // outside tags and code is touched.
-const ruWords = (s: string) => s.replace(/(^|[\s(«„])([а-яёА-ЯЁ]{1,2}|\d+) (?=\S)/g, '$1$2\u00a0').replace(/ —/g, '\u00a0—');
+const ruWords = (s: string) => s.replace(/(^|[\s(«„])([а-яёА-ЯЁ]{1,2}|\d+) (?=\S)/g, '$1$2 ').replace(/ —/g, ' —');
+const ru2 = (s: string) => ruWords(ruWords(s));
 function typesetRu(html: string) {
   return html
     .split(/(<pre[\s\S]*?<\/pre>|<code>[\s\S]*?<\/code>|<[^>]+>)/)
-    .map((part, i) => (i % 2 ? part : ruWords(ruWords(part))))
+    .map((part, i) => (i % 2 ? part : ru2(part)))
     .join('');
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+/** Reading time: words for English and Russian, characters for Chinese. */
+function minutes(lang: Lang, html: string) {
+  const plain = html.replace(/<[^>]+>/g, ' ');
+  const n = lang === 'zh' ? plain.replace(/\s/g, '').length / 400 : plain.split(/\s+/).filter(Boolean).length / (lang === 'ru' ? 180 : 220);
+  return Math.max(1, Math.round(n));
+}
+
 function readPosts(): Post[] {
-  const marked = new Marked({ gfm: true });
   const posts: Post[] = [];
   for (const file of readdirSync(POSTS).sort()) {
     const m = /^(.+)\.(en|zh|ru)\.md$/.exec(file);
@@ -113,31 +155,84 @@ function readPosts(): Post[] {
     const src = readFileSync(join(POSTS, file), 'utf8');
     const fm = /^---\n([\s\S]*?)\n---\n/.exec(src);
     if (!fm) throw new Error(`blog/posts/${file}: no front matter`);
-    const meta = Object.fromEntries(
+    const meta: Record<string, string> = Object.fromEntries(
       fm[1].split('\n').map((line) => {
         const i = line.indexOf(':');
         return [line.slice(0, i).trim(), line.slice(i + 1).trim()];
       }),
     );
-    for (const k of ['title', 'description', 'date']) if (!meta[k]) throw new Error(`blog/posts/${file}: no ${k}`);
+    for (const k of ['title', 'description', 'date', 'category', 'cover']) if (!meta[k]) throw new Error(`blog/posts/${file}: no ${k}`);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(meta.date)) throw new Error(`blog/posts/${file}: date must be YYYY-MM-DD`);
+    if (!(meta.category in UI.en.cat)) throw new Error(`blog/posts/${file}: category must be ${Object.keys(UI.en.cat).join(' or ')}`);
+    if (meta.cover !== 'brand' && meta.cover !== 'window') throw new Error(`blog/posts/${file}: cover must be brand or window`);
+
     const lang = m[2] as Lang;
-    const html = marked.parse(src.slice(fm[0].length)) as string;
-    posts.push({ slug: m[1], lang, title: lang === 'ru' ? ruWords(ruWords(meta.title)) : meta.title, description: meta.description, date: meta.date, html: lang === 'ru' ? typesetRu(html) : html });
+    const toc: Post['toc'] = [];
+    const marked = new Marked({ gfm: true });
+    marked.use({
+      renderer: {
+        heading({ tokens, depth }) {
+          const inner = this.parser.parseInline(tokens);
+          if (depth !== 2) return `<h${depth}>${inner}</h${depth}>\n`;
+          const id = `s${toc.length + 1}`;
+          toc.push({ id, text: inner.replace(/<[^>]+>/g, '') });
+          return `<h2 id="${id}">${inner}</h2>\n`;
+        },
+      },
+    });
+    let html = marked.parse(src.slice(fm[0].length)) as string;
+    if (lang === 'ru') {
+      html = typesetRu(html);
+      for (const t of toc) t.text = ru2(t.text);
+    }
+    posts.push({
+      slug: m[1],
+      lang,
+      title: lang === 'ru' ? ru2(meta.title) : meta.title,
+      description: lang === 'ru' ? ru2(meta.description) : meta.description,
+      date: meta.date,
+      category: meta.category as Category,
+      cover: meta.cover,
+      minutes: minutes(lang, html),
+      toc,
+      html,
+    });
   }
+  // Newest first; posts of the same day keep their file order.
   return posts.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+const logo = () => `<a class="logo" href="/" aria-label="rdesk"><i aria-hidden="true">›</i>rdesk</a>`;
+const mark = (cls: string) => `<i class="${cls}" aria-hidden="true">›</i>`;
+const ARROW = `<span class="arrow" aria-hidden="true">→</span>`;
+const RSS_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.4" fill="currentColor"/></svg>`;
+const POINTER = `<svg class="ptr" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l15 7-6.5 2L10 19z" fill="#fff" stroke="#0b0b0c" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+
+/** The cover, drawn in CSS: lead (the listing's top post), card, hero (the article) or thumb. */
+function cover(p: Post, size: 'lead' | 'card' | 'hero' | 'thumb') {
+  const ui = UI[p.lang];
+  const tag = size === 'thumb' ? '' : `<span class="tag">${ui.cat[p.category]}</span>`;
+  if (p.cover === 'brand') {
+    return `<div class="cover brand ${size}" aria-hidden="true"><span class="ring"></span>${tag}<span class="lockup">${mark('m')}${size === 'thumb' ? '' : '<b>rdesk</b>'}</span>${size === 'lead' || size === 'hero' ? '<span class="mono foot">Beta · 2026</span>' : ''}</div>`;
+  }
+  const bars = `<span class="bar" style="width:62%"></span><span class="bar" style="width:84%"></span><span class="bar go"></span>`;
+  const log = size === 'hero' ? `<span class="log mono"><span>agent</span> › ${ui.log[0]}<br><span>agent</span> › ${ui.log[1]}<br><b>agent</b> › ${ui.log[2]}</span>` : '';
+  return `<div class="cover window ${size}" aria-hidden="true">${size === 'hero' ? '<span class="slab"></span>' : ''}${tag}<span class="win"><span class="dots"><i></i><i></i><i></i></span><span class="body"><span class="bars">${bars}</span>${log}</span>${POINTER}</span>${size === 'card' ? '<span class="mono foot">agent@vps · live</span>' : ''}</div>`;
 }
 
 function page(opts: { lang: Lang; path: string; title: string; description: string; alternates: { lang: Lang; path: string }[]; site: string; body: string; type: 'article' | 'website' }) {
   const ui = UI[opts.lang];
-  const langs = opts.alternates.length > 1
-    ? `<span class="seg" role="group" aria-label="${ui.langs}">${LANGS.flatMap((l) => {
-        const a = opts.alternates.find((x) => x.lang === l);
-        if (!a) return [];
-        return l === opts.lang ? [`<b aria-current="true">${LABEL[l]}</b>`] : [`<a href="${a.path}" hreflang="${TAG[l]}" lang="${TAG[l]}">${LABEL[l]}</a>`];
-      }).join('')}</span>`
-    : '';
   const abs = (p: string) => (opts.site ? opts.site + p : p);
+  const fonts = FONTS.filter((f) => opts.lang === 'ru' || !f.ru);
+  const fontFaces = fonts.map((f) => `@font-face{font-family:"${f.family}";font-style:normal;font-display:swap;font-weight:${f.weight};src:url(${f.url}) format("woff2-variations");unicode-range:${f.range}}`).join('');
+  const preload = fonts.filter((f) => f.family === 'Inter Variable' && f.ru === (opts.lang === 'ru'));
+  const langSeg = `<span class="seg" role="group" aria-label="${ui.langs}">${LANGS.map((l) => {
+    const a = opts.alternates.find((x) => x.lang === l);
+    if (l === opts.lang) return `<b aria-current="true">${LABEL[l]}</b>`;
+    return a ? `<a href="${a.path}" hreflang="${TAG[l]}" lang="${TAG[l]}">${LABEL[l]}</a>` : '';
+  }).join('')}</span>`;
+  const links = (current: boolean) =>
+    `<a href="/#features">${ui.features}</a><a href="/#speed">${ui.speed}</a><a href="/#pricing">${ui.pricing}</a><a href="/help">${ui.help}</a><a href="${base(opts.lang)}"${current ? ' class="on"' : ''}${current && opts.path === base(opts.lang) ? ' aria-current="page"' : ''}>${ui.blog}</a>`;
   const head = [
     `<meta charset="utf-8">`,
     `<meta name="viewport" content="width=device-width, initial-scale=1">`,
@@ -145,7 +240,7 @@ function page(opts: { lang: Lang; path: string; title: string; description: stri
     `<meta name="description" content="${esc(opts.description)}">`,
     `<meta name="theme-color" content="#f6f6f3">`,
     `<link rel="icon" href="/icon.svg" type="image/svg+xml">`,
-    `<link rel="preload" href="${opts.lang === 'ru' ? FONT_RU_URL : FONT_URL}" as="font" type="font/woff2" crossorigin>`,
+    ...preload.map((f) => `<link rel="preload" href="${f.url}" as="font" type="font/woff2" crossorigin>`),
     `<meta property="og:type" content="${opts.type}">`,
     `<meta property="og:title" content="${esc(opts.title)}">`,
     `<meta property="og:description" content="${esc(opts.description)}">`,
@@ -155,7 +250,7 @@ function page(opts: { lang: Lang; path: string; title: string; description: stri
     ...(opts.site ? [`<link rel="canonical" href="${abs(opts.path)}">`, `<meta property="og:url" content="${abs(opts.path)}">`] : []),
     ...opts.alternates.map((a) => `<link rel="alternate" hreflang="${TAG[a.lang]}" href="${abs(a.path)}">`),
     `<link rel="alternate" type="application/rss+xml" title="${esc(ui.blogTitle)}" href="${base(opts.lang)}feed.xml">`,
-    `<style>@font-face{font-family:"Archivo Variable";font-style:normal;font-display:swap;font-weight:100 900;src:url(${FONT_URL}) format("woff2-variations");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}@font-face{font-family:"Roboto Flex Variable";font-style:normal;font-display:swap;font-weight:100 1000;src:url(${FONT_RU_URL}) format("woff2-variations");unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}\n${readFileSync(join(here, 'blog.css'), 'utf8')}</style>`,
+    `<style>${fontFaces}\n${readFileSync(join(here, 'blog.css'), 'utf8')}</style>`,
   ];
   return `<!doctype html>
 <html lang="${TAG[opts.lang]}">
@@ -163,60 +258,118 @@ function page(opts: { lang: Lang; path: string; title: string; description: stri
 ${head.join('\n')}
 </head>
 <body>
-<header class="wrap top">
-  <a class="logo" href="/" aria-label="rdesk"><i>›</i>rdesk</a>
-  <nav><a class="lnk" href="${base(opts.lang)}">${ui.blog}</a>${langs}<a class="btn" href="/signup">${ui.start} →</a></nav>
+<header class="top">
+  <div class="wrap">
+    ${logo()}
+    <nav class="nav" aria-label="${ui.sections}">${links(true)}</nav>
+    <div class="actions">
+      <a class="btn sm ghost gh" href="${REPO}">★ GitHub</a>
+      <a class="btn sm" href="/login">${ui.login}</a>
+      <a class="btn sm ink" href="/signup">${ui.signup}</a>
+    </div>
+  </div>
 </header>
 ${opts.body}
-<footer class="wrap">
-  <a class="logo" href="/"><i>›</i>rdesk</a>
+<footer class="wrap foot">
+  ${logo()}
   <span>${ui.footer}</span>
-  <nav><a href="/">${ui.home}</a><a href="${base(opts.lang)}">${ui.blog}</a><a href="https://github.com/Nearpane/nearpane">GitHub</a></nav>
+  <nav aria-label="${ui.footerLinks}">${links(false)}<a href="${REPO}">GitHub</a></nav>
+  ${langSeg}
 </footer>
 </body>
 </html>
 `;
 }
 
+function listing(lang: Lang, posts: Post[]) {
+  const ui = UI[lang];
+  const [lead, ...rest] = posts;
+  const meta = (p: Post) => `<span class="meta">${ui.date(p.date)} · ${ui.read(p.minutes)}</span>`;
+  const leadCard = lead
+    ? `<a class="card post lead" data-cat="${lead.category}" href="${postPath(lead)}">${cover(lead, 'lead')}<div class="text">${meta(lead)}<h2 class="h">${lead.title}</h2><p>${lead.description}</p><div class="by"><span class="team">${mark('av')}${ui.team}</span>${ARROW}</div></div></a>`
+    : '';
+  const cards = rest.map((p) => `<a class="card post" data-cat="${p.category}" href="${postPath(p)}">${cover(p, 'card')}<div class="text">${meta(p)}<h3 class="h">${p.title}</h3><p>${p.description}</p></div></a>`).join('\n');
+  const used = (Object.keys(ui.cat) as Category[]).filter((c) => posts.some((p) => p.category === c));
+  // Category filter without JavaScript: radio buttons, and :has() hides the rest.
+  const filter =
+    used.length > 1
+      ? `<fieldset class="seg filter"><legend class="sr">${ui.categories}</legend><label><input type="radio" name="cat" value="all" checked><span>${ui.all}</span></label>${used.map((c) => `<label><input type="radio" name="cat" value="${c}"><span>${ui.cat[c]}</span></label>`).join('')}</fieldset>`
+      : '';
+  return `<main class="index">
+<section class="wrap hero">
+  <div>
+    <span class="kick"><span class="tag yellow">${ui.blog}</span>${ui.kicker}</span>
+    <h1 class="h">${ui.h1a}<br><span class="hl">${ui.h1b}</span></h1>
+    <p class="lede">${ui.lede}</p>
+  </div>
+  <div class="tools">${filter}<a class="btn sm" href="${base(lang)}feed.xml">${RSS_ICON}${ui.rss}</a></div>
+</section>
+<section class="wrap list">
+${leadCard}
+<div class="grid">
+${cards}
+<div class="subscribe"><span class="h">${ui.subT}</span><p>${ui.subD}</p><div><a class="btn" href="${base(lang)}feed.xml">${RSS_ICON}${ui.rss}</a><a class="btn" href="${REPO}">${ui.watch}</a></div></div>
+</div>
+</section>
+<section class="wrap">
+  <div class="final"><span class="ring" aria-hidden="true"></span><h2 class="h">${ui.finalA}<br>${ui.finalB}</h2><div><a class="btn ink big" href="/#start">${ui.start}</a><a class="btn outline big" href="${REPO}">${ui.github}</a></div></div>
+</section>
+</main>`;
+}
+
+function article(p: Post, next: Post | undefined, site: string) {
+  const ui = UI[p.lang];
+  const url = (site || '') + postPath(p);
+  const toc = p.toc.length ? `<nav class="toc" aria-label="${ui.toc}"><span>${ui.toc}</span>${p.toc.map((t) => `<a href="#${t.id}">${t.text}</a>`).join('')}</nav>` : '<span></span>';
+  const shareX = site ? `<a class="btn sm" href="https://x.com/intent/post?url=${encodeURIComponent(url)}&amp;text=${encodeURIComponent(p.title.replace(/ /g, ' '))}">${ui.shareX}</a>` : '';
+  const copy = `<button type="button" class="btn sm" onclick="navigator.clipboard.writeText(location.href.split('#')[0]).then(()=>{this.textContent=this.dataset.done})" data-done="${ui.copied}">${ui.copy}</button>`;
+  const nextCard = next
+    ? `<section class="wrap more"><span class="label">${ui.next}</span><a class="card post row" href="${postPath(next)}">${cover(next, 'thumb')}<div class="text"><span class="tag">${ui.cat[next.category]}</span><span class="h">${next.title}</span><span class="d">${next.description}</span></div>${ARROW}</a></section>`
+    : '';
+  return `<main class="article">
+<section class="wrap head">
+  <div>
+    <nav class="crumb" aria-label="${ui.crumb}"><a href="${base(p.lang)}">${ui.blog}</a><span aria-hidden="true">/</span><span>${ui.cat[p.category]}</span></nav>
+    <h1 class="h">${p.title}</h1>
+    <p class="lede">${p.description}</p>
+    <div class="by">${mark('av')}<b>${ui.team}</b><span aria-hidden="true">·</span><time datetime="${p.date}">${ui.date(p.date)}</time><span aria-hidden="true">·</span><span>${ui.read(p.minutes)}</span></div>
+  </div>
+</section>
+<section class="wrap">${cover(p, 'hero')}</section>
+<div class="wrap cols">
+  ${toc}
+  <article>
+    <div class="prose">${p.html}</div>
+    <aside class="cta"><div><span class="h">${ui.ctaT}</span><span>${ui.ctaD}</span></div><a class="btn go big" href="/#start">${ui.start}</a></aside>
+  </article>
+  <aside class="share"><span>${ui.share}</span>${copy}${shareX}</aside>
+</div>
+${nextCard}
+</main>`;
+}
+
 function build(site: string): Map<string, string | Buffer> {
   const posts = readPosts();
   const out = new Map<string, string | Buffer>();
-  const ui = (l: Lang) => UI[l];
 
   for (const p of posts) {
     const alternates = posts.filter((q) => q.slug === p.slug).map((q) => ({ lang: q.lang, path: postPath(q) }));
-    const body = `<main class="wrap post">
-  <article>
-    <a class="back" href="${base(p.lang)}">${ui(p.lang).back}</a>
-    <time datetime="${p.date}">${ui(p.lang).date(p.date)}</time>
-    <h1>${esc(p.title)}</h1>
-    <div class="prose">${p.html}</div>
-  </article>
-  <aside class="cta">
-    <p>${ui(p.lang).pitch}</p>
-    <a class="btn" href="/signup">${ui(p.lang).start} →</a>
-  </aside>
-</main>`;
-    out.set(`${postPath(p).slice(1)}index.html`, page({ lang: p.lang, path: postPath(p), title: `${p.title} · rdesk`, description: p.description, alternates, site, body, type: 'article' }));
+    const mine = posts.filter((q) => q.lang === p.lang);
+    const i = mine.indexOf(p);
+    const next = mine[i + 1] ?? (i > 0 ? mine[0] : undefined);
+    out.set(`${postPath(p).slice(1)}index.html`, page({ lang: p.lang, path: postPath(p), title: `${p.title.replace(/ /g, ' ')} · rdesk`, description: p.description.replace(/ /g, ' '), alternates, site, body: article(p, next, site), type: 'article' }));
   }
 
   for (const lang of LANGS) {
+    const ui = UI[lang];
     const mine = posts.filter((p) => p.lang === lang);
-    const list = mine
-      .map((p) => `<li><a href="${postPath(p)}"><time datetime="${p.date}">${ui(lang).date(p.date)}</time><h2>${esc(p.title)}</h2><p>${esc(p.description)}</p><span>→</span></a></li>`)
-      .join('\n');
-    const body = `<main class="wrap index">
-  <h1>${ui(lang).blog}<span>.</span></h1>
-  <p class="lede">${ui(lang).blogLede}</p>
-  <ul>${list}</ul>
-</main>`;
-    out.set(`${base(lang).slice(1)}index.html`, page({ lang, path: base(lang), title: ui(lang).blogTitle, description: ui(lang).blogLede, alternates: LANGS.map((l) => ({ lang: l, path: base(l) })), site, body, type: 'website' }));
+    out.set(`${base(lang).slice(1)}index.html`, page({ lang, path: base(lang), title: ui.blogTitle, description: ui.lede, alternates: LANGS.map((l) => ({ lang: l, path: base(l) })), site, body: listing(lang, mine), type: 'website' }));
 
     const link = (p: string) => (site ? site + p : p);
     const items = mine
       .map((p) => `<item><title>${esc(p.title)}</title><link>${link(postPath(p))}</link><guid>${link(postPath(p))}</guid><pubDate>${new Date(`${p.date}T00:00:00Z`).toUTCString()}</pubDate><description>${esc(p.description)}</description></item>`)
       .join('');
-    out.set(`${base(lang).slice(1)}feed.xml`, `<?xml version="1.0" encoding="utf-8"?>\n<rss version="2.0"><channel><title>${esc(ui(lang).blogTitle)}</title><link>${link(base(lang))}</link><description>${esc(ui(lang).blogLede)}</description><language>${{ en: 'en', zh: 'zh-cn', ru: 'ru' }[lang]}</language>${items}</channel></rss>\n`);
+    out.set(`${base(lang).slice(1)}feed.xml`, `<?xml version="1.0" encoding="utf-8"?>\n<rss version="2.0"><channel><title>${esc(ui.blogTitle)}</title><link>${link(base(lang))}</link><description>${esc(ui.lede)}</description><language>${{ en: 'en', zh: 'zh-cn', ru: 'ru' }[lang]}</language>${items}</channel></rss>\n`);
   }
 
   if (site) {
@@ -224,8 +377,7 @@ function build(site: string): Map<string, string | Buffer> {
     out.set('sitemap.xml', `<?xml version="1.0" encoding="utf-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `<url><loc>${site}${u}</loc></url>`).join('\n')}\n</urlset>\n`);
     out.set('robots.txt', `User-agent: *\nDisallow: /api/\nDisallow: /c/\nDisallow: /s/\nDisallow: /invite/\nSitemap: ${site}/sitemap.xml\n`);
   }
-  out.set(FONT_URL.slice(1), readFileSync(FONT));
-  out.set(FONT_RU_URL.slice(1), readFileSync(FONT_RU));
+  for (const f of FONTS) out.set(f.url.slice(1), readFileSync(join(modules, f.file)));
   return out;
 }
 
