@@ -3,7 +3,7 @@ title: 和团队共享服务器，而不是共享密码
 description: 团队工作区、角色和限时分享链接：不发 SSH 密钥、不开 VPN 账号，就能把一台服务器的桌面交给队友或外包。
 date: 2026-12-10
 category: story
-cover: brand
+cover: team
 ---
 
 迟早会有别人需要用这台机器。队友要看一眼 GPU 机，外包要在测试服务器上待十分钟，另一个城市的同事想看看你的 AI agent 在干什么。

@@ -3,7 +3,7 @@ title: Give your AI agent a screen you can watch
 description: Computer-use agents work best on a real desktop. Here's how to run one on a server, watch it live from any browser, and take over the moment it needs a human.
 date: 2026-12-10
 category: story
-cover: window
+cover: agent
 ---
 
 AI agents that use a computer the way people do, by looking at the screen and clicking, are getting good. Good enough that the interesting question isn't *can it do the task*, but *where should it run, and how do I keep an eye on it?*

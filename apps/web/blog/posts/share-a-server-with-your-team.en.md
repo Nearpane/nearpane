@@ -3,7 +3,7 @@ title: Share a server with your team, not its passwords
 description: Team workspaces, roles and time-limited share links: how to give teammates and contractors a server's desktop without handing out SSH keys or VPN accounts.
 date: 2026-12-10
 category: story
-cover: brand
+cover: team
 ---
 
 Sooner or later someone else needs the machine. A teammate has to check the GPU box, a contractor needs ten minutes on the staging server, a colleague in another city wants to see what your AI agent is doing.

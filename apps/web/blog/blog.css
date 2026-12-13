@@ -78,52 +78,14 @@ h1, h2, h3, p { margin: 0; }
 
 /* Covers, drawn in CSS */
 .cover { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start; padding: 36px 40px; }
-.cover .tag { position: relative; z-index: 1; }
-.cover .foot { all: unset; position: relative; z-index: 1; font: 600 13px var(--mono); }
-.cover.brand { background: var(--yellow); }
-.cover.brand .tag { background: var(--ink); color: var(--yellow); }
-.cover.brand .ring { position: absolute; right: -90px; bottom: -130px; width: 420px; height: 420px; border-radius: 50%; border: 64px solid rgb(11 11 12 / 0.07); }
-.cover .lockup { position: relative; display: flex; align-items: center; gap: 20px; }
-.cover .lockup .m { display: inline-grid; place-items: center; width: 104px; height: 104px; border-radius: 26px; background: var(--ink); color: var(--yellow); font: italic 900 64px var(--display); }
-.cover .lockup b { font: italic 900 88px/1 var(--display); font-variation-settings: "wdth" 118; letter-spacing: -0.03em; }
-.cover.window { background: var(--night); }
-.cover.window .tag { background: var(--yellow); color: var(--ink); }
-.cover.window .foot { color: var(--faint); }
-.cover .win { position: absolute; right: 40px; bottom: -24px; width: 62%; height: 72%; border-radius: 14px 14px 0 0; background: var(--night-2); border: 1px solid var(--night-line); border-bottom: 0; box-shadow: 0 40px 80px -30px rgb(0 0 0 / 0.6); }
-.cover .dots { display: flex; gap: 6px; padding: 12px 14px; }
-.cover .dots i { width: 9px; height: 9px; border-radius: 50%; background: #3a3a40; }
-.cover .body { display: flex; gap: 20px; padding: 8px 18px; }
-.cover .bars { flex: 1; display: flex; flex-direction: column; gap: 9px; }
-.cover .bar { height: 9px; border-radius: 5px; background: #2e2e33; }
-.cover .bar.go { width: 44%; height: 30px; border-radius: 8px; background: var(--yellow); margin-top: 6px; }
-.cover .log { width: 270px; flex: none; border-radius: 12px; background: var(--night); border: 1px solid var(--night-line); padding: 14px 16px; font-size: 12px; line-height: 1.9; color: #a0a0a6; }
-.cover .log span { color: #6a6a70; }
-.cover .log b { color: var(--yellow); font-weight: 500; }
-.cover .ptr { position: absolute; left: 30%; top: 58%; }
-.cover.lead { min-height: 400px; }
-.cover.lead .lockup b { font-size: 72px; }
-.cover.card { height: 220px; padding: 26px 28px; }
-.cover.card .win { right: 28px; width: 300px; height: 180px; }
-.cover.card .lockup { align-self: flex-end; gap: 14px; }
-.cover.card .lockup .m { width: 72px; height: 72px; border-radius: 18px; font-size: 44px; }
-.cover.card .lockup b { font-size: 58px; }
-.cover.hero { height: 440px; border-radius: 28px; margin-top: 40px; padding: 40px 48px; }
-.cover.hero.brand { justify-content: center; align-items: center; }
-.cover.hero.brand .tag { position: absolute; left: 48px; top: 40px; }
-.cover.hero.brand .foot { position: absolute; left: 48px; bottom: 40px; }
-.cover.hero.brand .lockup .m { width: 140px; height: 140px; border-radius: 34px; font-size: 88px; }
-.cover.hero.brand .lockup b { font-size: 132px; }
-.cover.hero .slab { position: absolute; left: 60%; right: -30px; bottom: -30px; height: 300px; border-radius: 32px; background: var(--yellow); transform: rotate(-2deg); }
-.cover.hero .win { left: 80px; top: 88px; right: 220px; bottom: -12px; width: auto; height: auto; border-radius: 18px 18px 0 0; }
-.cover.hero .body { padding: 26px 28px; }
-.cover.hero .ptr { left: 150px; top: 196px; width: 30px; height: 30px; }
-.cover.thumb { width: 220px; height: 136px; flex: none; border-radius: 14px; padding: 0; justify-content: center; align-items: center; }
-.cover.thumb .lockup .m { width: 64px; height: 64px; border-radius: 16px; font-size: 38px; }
-.cover.thumb .win { left: 22px; right: 22px; top: 20px; bottom: -10px; width: auto; height: auto; }
-.cover.thumb .body { padding: 4px 12px; }
-.cover.thumb .bar { height: 7px; }
-.cover.thumb .bar.go { height: 20px; }
-.cover.thumb .ptr { left: 44%; top: 56%; width: 20px; height: 20px; }
+.cover .tag { position: relative; z-index: 1; align-self: flex-start; background: var(--ink); color: #fff; }
+.cover .art { position: absolute; left: 0; top: 12%; width: 100%; height: 86%; }
+.cover.lead { display: flex; min-height: 400px; }
+.cover.card { height: 220px; padding: 22px 24px; }
+.cover.hero { height: 440px; border-radius: 28px; margin-top: 40px; padding: 32px 40px; }
+.cover.hero .art { top: 6%; height: 92%; }
+.cover.thumb { width: 220px; height: 136px; flex: none; border-radius: 14px; padding: 0; }
+.cover.thumb .art { top: 5%; height: 90%; }
 
 /* Listing */
 .index .hero { padding-top: 72px; display: flex; align-items: flex-end; justify-content: space-between; gap: 40px; }
@@ -235,7 +197,7 @@ h1, h2, h3, p { margin: 0; }
   .filter { flex-wrap: wrap; }
   .index h1 { font-size: 56px; }
   .lead { grid-template-columns: minmax(0, 1fr); }
-  .cover.lead { min-height: 280px; }
+  .cover.lead { min-height: 300px; }
   .cols { grid-template-columns: minmax(0, 1fr); padding-top: 40px; }
   .toc, .share { display: none; }
   .article article { max-width: none; }
@@ -257,10 +219,8 @@ h1, h2, h3, p { margin: 0; }
   .list { padding-top: 32px; }
   .grid { grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 16px; }
   .cover { padding: 24px; }
-  .cover.lead { min-height: 220px; }
-  .cover .lockup .m { width: 72px; height: 72px; border-radius: 18px; font-size: 44px; }
-  .cover .lockup b { font-size: 56px; }
-  .cover.card .win { width: 240px; right: 20px; }
+  .cover.lead { min-height: 230px; }
+  .cover.hero { height: 250px; border-radius: 20px; margin-top: 28px; padding: 20px; }
   .lead .text, .post .text { padding: 22px 22px 24px; }
   .lead h2 { font-size: 28px; }
   .post h3, .subscribe .h { font-size: 23px; }
@@ -270,15 +230,6 @@ h1, h2, h3, p { margin: 0; }
   .article .head { padding-top: 32px; }
   .article h1 { font-size: 36px; }
   .article .lede { font-size: 17px; }
-  .cover.hero { height: 240px; border-radius: 20px; margin-top: 28px; padding: 24px; }
-  .cover.hero.brand .tag { left: 24px; top: 24px; }
-  .cover.hero.brand .foot { left: 24px; bottom: 24px; }
-  .cover.hero.brand .lockup .m { width: 72px; height: 72px; border-radius: 18px; font-size: 44px; }
-  .cover.hero.brand .lockup b { font-size: 60px; }
-  .cover.hero .win { left: 24px; right: 24px; top: 70px; }
-  .cover.hero .log { display: none; }
-  .cover.hero .body { padding: 16px 18px; }
-  .cover.hero .ptr { left: 45%; top: 110px; }
   .prose { font-size: 16.5px; }
   .prose ol > li { padding: 16px 18px 16px 60px; font-size: 15.5px; }
   .prose ol > li::before { left: 18px; top: 17px; }

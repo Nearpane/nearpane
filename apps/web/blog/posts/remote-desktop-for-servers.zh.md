@@ -3,7 +3,7 @@ title: VNC、RDP、远程协助软件还是 rdesk：服务器该用哪个
 description: 看 Linux 服务器屏幕的四种办法，老老实实比一比：各自需要什么、擅长什么，rdesk 适合哪里，以及它暂时还做不到什么。
 date: 2026-12-10
 category: guide
-cover: brand
+cover: compare
 ---
 
 想看服务器的屏幕，办法很多。它们本来是为不同的事做的，选错了，结果要么是一个被忘掉的开放端口，要么是每次用都很别扭的工具。
