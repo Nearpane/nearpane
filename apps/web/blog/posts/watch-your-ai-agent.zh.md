@@ -3,7 +3,7 @@ title: 给你的 AI agent 一块看得见的屏幕
 description: 会用电脑的 AI agent 最好跑在真正的桌面上。本文讲怎么把它放到服务器上，在任何浏览器里实时看着它，需要人的时候一秒接手。
 date: 2026-12-10
 category: story
-cover: window
+cover: agent
 ---
 
 像人一样用电脑的 AI agent，也就是看屏幕、点鼠标的那种，越来越好用了。好用到真正的问题已经不是*它能不能做成*，而是*它该跑在哪儿，我又怎么盯着它*。

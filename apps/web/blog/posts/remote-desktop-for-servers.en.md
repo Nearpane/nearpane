@@ -3,7 +3,7 @@ title: VNC, RDP, remote support apps or rdesk: what to use for a server
 description: Four ways to see a Linux server's screen, compared honestly: what each one needs, what it's good at, and where rdesk fits, including what it doesn't do yet.
 date: 2026-12-10
 category: guide
-cover: brand
+cover: compare
 ---
 
 There are plenty of ways to put a server's screen in front of you. They were built for different jobs, and picking the wrong one is how you end up with an open port you forgot about or a tool that's painful every time you use it.

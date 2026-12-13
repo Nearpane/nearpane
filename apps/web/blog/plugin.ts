@@ -15,7 +15,7 @@
 //   description: …   (the lede, search snippet and link preview; ~150 characters)
 //   date: 2026-12-10
 //   category: launch | guide | story
-//   cover: brand | window   (drawn in CSS, no picture needed)
+//   cover: launch | vps | compare | team | agent   (an illustration from art.ts)
 //   ---
 //
 // In the text, `## headings` make the table of contents, a numbered list is
@@ -38,6 +38,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Marked } from 'marked';
 import type { Plugin } from 'vite';
+import { art, SCENES, TINT, type Scene } from './art.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const POSTS = join(here, 'posts');
@@ -71,7 +72,6 @@ function verification() {
 
 type Lang = 'en' | 'zh' | 'ru';
 type Category = 'launch' | 'guide' | 'story';
-type Cover = 'brand' | 'window';
 const LANGS: Lang[] = ['en', 'zh', 'ru'];
 const TAG: Record<Lang, string> = { en: 'en', zh: 'zh-Hans', ru: 'ru' };
 const LABEL: Record<Lang, string> = { en: 'EN', zh: '中文', ru: 'RU' };
@@ -83,7 +83,7 @@ interface Post {
   description: string;
   date: string;
   category: Category;
-  cover: Cover;
+  cover: Scene;
   minutes: number;
   toc: { id: string; text: string }[];
   html: string;
@@ -184,7 +184,7 @@ function readPosts(): Post[] {
     for (const k of ['title', 'description', 'date', 'category', 'cover']) if (!meta[k]) throw new Error(`blog/posts/${file}: no ${k}`);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(meta.date)) throw new Error(`blog/posts/${file}: date must be YYYY-MM-DD`);
     if (!(meta.category in UI.en.cat)) throw new Error(`blog/posts/${file}: category must be ${Object.keys(UI.en.cat).join(' or ')}`);
-    if (meta.cover !== 'brand' && meta.cover !== 'window') throw new Error(`blog/posts/${file}: cover must be brand or window`);
+    if (!(SCENES as readonly string[]).includes(meta.cover)) throw new Error(`blog/posts/${file}: cover must be one of ${SCENES.join(', ')}`);
 
     const lang = m[2] as Lang;
     const toc: Post['toc'] = [];
@@ -212,7 +212,7 @@ function readPosts(): Post[] {
       description: lang === 'ru' ? ru2(meta.description) : meta.description,
       date: meta.date,
       category: meta.category as Category,
-      cover: meta.cover,
+      cover: meta.cover as Scene,
       minutes: minutes(lang, html),
       toc,
       html,
@@ -226,18 +226,10 @@ const logo = () => `<a class="logo" href="/" aria-label="rdesk"><i aria-hidden="
 const mark = (cls: string) => `<i class="${cls}" aria-hidden="true">›</i>`;
 const ARROW = `<span class="arrow" aria-hidden="true">→</span>`;
 const RSS_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.4" fill="currentColor"/></svg>`;
-const POINTER = `<svg class="ptr" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l15 7-6.5 2L10 19z" fill="#fff" stroke="#0b0b0c" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
-
-/** The cover, drawn in CSS: lead (the listing's top post), card, hero (the article) or thumb. */
+/** The cover: the post's illustration on its tint. Sizes: lead (the listing's top post), card, hero (the article) or thumb. */
 function cover(p: Post, size: 'lead' | 'card' | 'hero' | 'thumb') {
-  const ui = UI[p.lang];
-  const tag = size === 'thumb' ? '' : `<span class="tag">${ui.cat[p.category]}</span>`;
-  if (p.cover === 'brand') {
-    return `<div class="cover brand ${size}" aria-hidden="true"><span class="ring"></span>${tag}<span class="lockup">${mark('m')}${size === 'thumb' ? '' : '<b>rdesk</b>'}</span>${size === 'lead' || size === 'hero' ? '<span class="mono foot">Beta · 2026</span>' : ''}</div>`;
-  }
-  const bars = `<span class="bar" style="width:62%"></span><span class="bar" style="width:84%"></span><span class="bar go"></span>`;
-  const log = size === 'hero' ? `<span class="log mono"><span>agent</span> › ${ui.log[0]}<br><span>agent</span> › ${ui.log[1]}<br><b>agent</b> › ${ui.log[2]}</span>` : '';
-  return `<div class="cover window ${size}" aria-hidden="true">${size === 'hero' ? '<span class="slab"></span>' : ''}${tag}<span class="win"><span class="dots"><i></i><i></i><i></i></span><span class="body"><span class="bars">${bars}</span>${log}</span>${POINTER}</span>${size === 'card' ? '<span class="mono foot">agent@vps · live</span>' : ''}</div>`;
+  const tag = size === 'thumb' ? '' : `<span class="tag">${UI[p.lang].cat[p.category]}</span>`;
+  return `<div class="cover ${size}" style="background:${TINT[p.cover]}" aria-hidden="true">${tag}${art(p.cover)}</div>`;
 }
 
 function page(opts: { lang: Lang; path: string; title: string; description: string; alternates: { lang: Lang; path: string }[]; site: string; body: string; type: 'article' | 'website' }) {

@@ -3,7 +3,7 @@ title: A desktop for your headless VPS, without opening a single port
 description: Your VPS has no monitor and no desktop, and you'd rather not open VNC to the internet. Here's how to get a full graphical desktop in a browser tab in about a minute.
 date: 2026-12-10
 category: guide
-cover: window
+cover: vps
 ---
 
 Most VPS plans come with a terminal and nothing else. That's the right default, until the day you need a window: an installer that only has a GUI, a browser you have to log in to by hand, a desktop app you want to try on Linux, or a tool whose dashboard only exists on screen.
