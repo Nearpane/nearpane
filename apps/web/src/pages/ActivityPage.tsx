@@ -5,60 +5,73 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { type Activity, ApiError, api, type Workspace } from '@/lib/api';
 import { dateTime } from '@/lib/format';
+import { type Key, tr, useT } from '@/lib/t';
 
-const HOURS: Record<number, string> = { 1: '1 hour', 8: '8 hours', 24: '1 day', 168: '7 days' };
-const ACTION_NAMES: Record<string, string> = { message: 'sent a message to', lock: 'locked', 'restart-agent': 'restarted the agent on', reboot: 'restarted' };
+const ACTIONS: Record<string, Key> = { message: 'act.message', lock: 'act.lock', 'restart-agent': 'act.restartAgent', reboot: 'act.reboot' };
+
+/** "1 hour", "7 days": a share link's lifetime. */
+export const lifetime = (hours: number) =>
+  hours === 1 || hours === 8 || hours === 24 || hours === 168 ? tr(`life.${hours}`) : tr('life.hours', { n: hours });
+
+const role = (r: string) => (r === 'owner' || r === 'admin' || r === 'member' ? tr(`role.${r}`) : r);
 
 /** One line per event: "alice@… renamed Build box". */
 export function describe(a: Activity) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- shape depends on the kind
   const d = a.data as Record<string, any>;
-  const desk = a.device?.name ?? 'a desktop';
+  const desk = a.device?.name ?? tr('act.desktop');
   switch (a.kind) {
     case 'device.added':
-      return `added ${desk}`;
+      return tr('act.added', { desk });
     case 'device.removed':
-      return `removed ${d.name ?? desk}`;
+      return tr('act.removed', { desk: d.name ?? desk });
     case 'device.moved':
-      return `moved ${desk} from ${d.from} to ${d.to}`;
+      return tr('act.moved', { desk, from: d.from, to: d.to });
     case 'device.renamed':
-      return `renamed ${d.from} to ${d.to ?? 'its hostname'}`;
+      return tr('act.renamed', { from: d.from, to: d.to ?? tr('act.itsHostname') });
     case 'device.settings':
-      return `changed settings of ${desk} (${Object.entries(d.changed ?? {})
-        .map(([k, v]) => `${k}: ${v ?? 'default'}`)
-        .join(', ')})`;
+      return tr('act.settings', {
+        desk,
+        changes: Object.entries(d.changed ?? {})
+          .map(([k, v]) => `${k}: ${v ?? tr('act.default')}`)
+          .join(', '),
+      });
     case 'device.tags':
-      return `tagged ${desk}: ${(d.tags ?? []).join(', ') || 'no tags'}`;
+      return tr('act.tags', { desk, tags: (d.tags ?? []).join(', ') || tr('act.noTags') });
     case 'device.update':
-      return `asked ${desk} to update`;
-    case 'device.action':
-      return `${ACTION_NAMES[d.action] ?? d.action} ${desk}${d.action === 'message' ? `: “${d.text}”` : ''}${d.ok ? '' : ` (failed: ${d.error ?? 'error'})`}`;
+      return tr('act.update', { desk });
+    case 'device.action': {
+      const key = ACTIONS[d.action];
+      const did = key ? tr(key, { desk, text: d.text ?? '' }) : tr('act.otherAction', { action: d.action, desk });
+      return did + (d.ok ? '' : tr('act.failed', { error: d.error ?? tr('act.error') }));
+    }
     case 'session.disconnected':
-      return `disconnected ${d.who} from ${desk}`;
+      return tr('act.disconnected', { who: d.who, desk });
     case 'share.created':
-      return `created share link “${d.label}” for ${desk} (${HOURS[d.hours] ?? `${d.hours} h`})`;
+      return tr('act.shareCreated', { label: d.label, desk, time: lifetime(d.hours) });
     case 'share.revoked':
-      return `revoked share link “${d.label}” for ${desk}`;
+      return tr('act.shareRevoked', { label: d.label, desk });
     case 'member.invited':
-      return `invited ${d.email} as ${d.role}`;
+      return tr('act.invited', { email: d.email, role: role(d.role) });
     case 'member.joined':
-      return `joined as ${d.role}`;
+      return tr('act.joined', { role: role(d.role) });
     case 'member.role':
-      return `made ${d.email} ${d.role} (was ${d.from})`;
+      return tr('act.role', { email: d.email, role: role(d.role), from: role(d.from) });
     case 'member.removed':
-      return `removed ${d.email}`;
+      return tr('act.memberRemoved', { email: d.email });
     case 'member.left':
-      return 'left the team';
+      return tr('act.left');
     case 'invite.revoked':
-      return `revoked the invite for ${d.email}`;
+      return tr('act.inviteRevoked', { email: d.email });
     case 'workspace.renamed':
-      return `renamed the team to ${d.name}`;
+      return tr('act.wsRenamed', { name: d.name });
     default:
       return a.kind;
   }
 }
 
 export default function ActivityPage() {
+  const t = useT();
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const [items, setItems] = useState<Activity[] | null>(null);
@@ -87,8 +100,8 @@ export default function ActivityPage() {
   return (
     <AppShell workspaceId={id}>
       <main className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:py-8">
-        <h1 className="display text-[30px] sm:text-[34px]">Activity</h1>
-        <p className="mb-4 text-sm text-muted-foreground">{workspace ? (workspace.personal ? 'Your personal workspace' : workspace.name) : ''}</p>
+        <h1 className="display text-[30px] sm:text-[34px]">{t('nav.activity')}</h1>
+        <p className="mb-4 text-sm text-muted-foreground">{workspace ? (workspace.personal ? t('act.personal') : workspace.name) : ''}</p>
         {error && (
           <p role="alert" className="mb-4 text-sm text-destructive">
             {error}
@@ -97,15 +110,15 @@ export default function ActivityPage() {
         <Card>
           <CardContent>
             {items === null ? (
-              <p className="text-sm text-muted-foreground">Loading…</p>
+              <p className="text-sm text-muted-foreground">{t('common.loading')}</p>
             ) : items.length === 0 ? (
-              <p className="text-sm text-muted-foreground">Nothing yet.</p>
+              <p className="text-sm text-muted-foreground">{t('common.nothingYet')}</p>
             ) : (
               <ul className="divide-y">
                 {items.map((a) => (
                   <li key={a.id} className="flex flex-wrap items-baseline justify-between gap-x-4 py-2 text-sm">
                     <span className="min-w-0">
-                      <span className="font-medium">{a.actor ?? 'Someone'}</span> {describe(a)}
+                      <span className="font-medium">{a.actor ?? t('common.someone')}</span> {describe(a)}
                     </span>
                     <span className="text-xs text-muted-foreground">{dateTime(a.at)}</span>
                   </li>
@@ -114,7 +127,7 @@ export default function ActivityPage() {
             )}
             {items && more && (
               <Button variant="ghost" size="sm" className="mt-2" onClick={() => load(items[items.length - 1].id)}>
-                Show older
+                {t('common.showOlder')}
               </Button>
             )}
           </CardContent>
