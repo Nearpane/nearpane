@@ -15,6 +15,7 @@ const VIEW_KEY = 'rdesk.view';
 export function status(d: Device) {
   if (!d.online) return { key: 'offline' as const, dot: 'bg-line-strong', word: 'Offline', text: `Offline · seen ${ago(d.lastSeen)}` };
   if (d.active) return { key: 'in-use' as const, dot: 'bg-tally', word: 'In use', text: d.viewers[0] ? `In use by ${who(d.viewers[0])}` : 'In use' };
+  if (d.info.signedOut) return { key: 'online' as const, dot: 'bg-online', word: 'Online', text: 'Online · signed out' };
   return { key: 'online' as const, dot: 'bg-online', word: 'Online', text: d.onlineSince ? `Online for ${since(d.onlineSince)}` : 'Online' };
 }
 
@@ -183,6 +184,17 @@ function ConnectButton({ d }: { d: Device }) {
 
 function Screen({ d }: { d: Device }) {
   const st = status(d);
+  if (d.online && d.info.signedOut && !d.active) {
+    // The last preview is of a desktop that's gone.
+    return (
+      <span className="relative grid size-full place-items-center rounded-[10px] bg-video text-center">
+        <span className="grid gap-0.5 px-6 max-sm:px-2">
+          <span className="font-mono text-[13px] text-ink-muted">Signed out</span>
+          <span className="text-xs text-ink-muted max-sm:hidden">Connecting starts a new session</span>
+        </span>
+      </span>
+    );
+  }
   if (d.online && d.thumbnailAt) {
     return (
       <img
@@ -224,7 +236,7 @@ function Tile({ d, onSettings }: { d: Device; onSettings: (d: Device) => void })
             </span>
           </span>
         )}
-        {d.online && d.thumbnailAt && !d.active && (
+        {d.online && d.thumbnailAt && !d.active && !d.info.signedOut && (
           <span className="absolute top-2 left-2 inline-flex h-[22px] items-center rounded-full bg-video/75 px-2.5 font-mono text-[11px] text-[#c9ced8] backdrop-blur">
             {ago(d.thumbnailAt)}
           </span>

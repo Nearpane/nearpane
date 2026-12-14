@@ -11,6 +11,7 @@ mod auth;
 mod clipboard;
 mod config;
 mod cursor;
+mod desktop_session;
 mod display;
 mod files;
 mod hwenc;
@@ -154,6 +155,13 @@ enum Cmd {
         /// desktop switches by exiting; the service restarts it).
         #[arg(long, hide = true)]
         session_child: bool,
+        /// Linux: start the desktop session with this shell command when a
+        /// browser connects and none runs (a dummy display with no login
+        /// screen). Logging out ends it and disconnects the browser; the next
+        /// connection starts a new one. The command must run as long as the
+        /// session (startxfce4, or `systemctl --user start --wait …`).
+        #[arg(long)]
+        session_cmd: Option<String>,
     },
     /// Show a tray icon for the agent on this machine: whether it's online,
     /// who's connected, and to stop sharing. Installs start it at login.
@@ -286,6 +294,8 @@ pub enum Ctl {
     Fitted { sid: String, restart: bool },
     /// A while after the last session ended: see `Agent::recycle_when_idle`.
     Recycle,
+    /// The desktop session (`--session-cmd`) ended: end viewing with this reason.
+    DesktopEnded { reason: &'static str },
 }
 
 fn main() -> Result<()> {
@@ -422,7 +432,7 @@ fn main() -> Result<()> {
             std::fs::write(out_dir.join(format!("{platform}.json.sig")), &sig)?;
             println!("{platform}: version {} build {} ({}), {} bytes", m.version, m.build, m.commit, m.size);
         }
-        Cmd::Run { display, encoder, fps, bitrate_kbps, fast_fps, fast_bitrate_kbps, no_resize, no_console, session_child } => {
+        Cmd::Run { display, encoder, fps, bitrate_kbps, fast_fps, fast_bitrate_kbps, no_resize, no_console, session_child, session_cmd } => {
             // Linux: a newer build may be waiting in ~/.local/share/rdesk/updates.
             #[cfg(unix)]
             update::forward_to_staged();
@@ -446,6 +456,7 @@ fn main() -> Result<()> {
                 std::env::set_var("DISPLAY", d);
             }
             let cfg = Config::load(&path)?;
+            let display_name = display.clone().unwrap_or_else(|| ":0".into());
             let opts = MediaOpts {
                 desktop: platform::open(display)?,
                 encoder,
@@ -455,13 +466,13 @@ fn main() -> Result<()> {
                 fast_bitrate_kbps: fast_bitrate_kbps.clamp(300, MAX_FAST_KBPS),
                 allow_resize: !no_resize,
             };
-            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run(cfg, path, opts, &cli.profile))?;
+            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run(cfg, path, opts, &cli.profile, session_cmd.map(|c| (c, display_name))))?;
         }
     }
     Ok(())
 }
 
-async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str) -> Result<()> {
+async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str, session_cmd: Option<(String, String)>) -> Result<()> {
     gst::init()?;
     match opts.desktop.screen_size() {
         Ok((w, h)) => tracing::info!("sharing {} at {w}x{h}", opts.desktop.describe()),
@@ -528,7 +539,18 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str)
     // they wait here while the agent is reconnecting.
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
     let shared = Arc::new(Shared::default());
-    spawn_previews(opts.desktop.clone(), shared.clone(), out_tx.clone());
+    let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
+    let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel();
+    let desktop_session = match session_cmd {
+        Some((cmd, display)) => {
+            let ctl = ctl_tx.clone();
+            Some(desktop_session::DesktopSession::new(cmd, &display, move |reason| {
+                let _ = ctl.send(Ctl::DesktopEnded { reason });
+            })?)
+        }
+        None => None,
+    };
+    spawn_previews(opts.desktop.clone(), shared.clone(), out_tx.clone(), desktop_session.clone());
     spawn_updater(cfg.clone(), upd_tx, upd.now.clone(), upd.auto.clone());
     // A staged build that has run this long isn't crash-looping (update.rs).
     tokio::spawn(async {
@@ -553,8 +575,6 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str)
     // connection to the server: a connected session is peer to peer, and
     // carries on while the agent reconnects (a server restart, a dropped link).
     let mut sessions: HashMap<String, Session> = HashMap::new();
-    let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
-    let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel();
     loop {
         if cfg.paused {
             tray.set(|s| {
@@ -597,6 +617,7 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str)
             shared: shared.clone(),
             out: out_tx.clone(),
             tray: tray.clone(),
+            desktop_session: desktop_session.clone(),
         };
         let result = connection(&mut agent, &mut ws_rx, &mut ctl_rx, &mut upd_rx, &mut out_rx, &mut tray_rx).await;
         current_opts = agent.opts.clone();
@@ -634,12 +655,26 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str)
                 // A session carrying on without the server ended (the browser
                 // left, the link broke): clean up now, not at the next connect.
                 Some(c) = ctl_rx.recv() => {
+                    // Logged out: no session carries on (the browser can't be
+                    // told why without the server; it shows "Reconnecting…").
+                    if let Ctl::DesktopEnded { .. } = c {
+                        if !sessions.is_empty() {
+                            sessions.clear();
+                            *active_dc.lock().unwrap() = None;
+                            *active_file_dc.lock().unwrap() = None;
+                            let _ = input.send(input::InputEvent::Reset);
+                            shared.viewer_left();
+                            tray.set(|s| s.viewer = None);
+                            tracing::info!("desktop session ended; sessions ended");
+                        }
+                        continue;
+                    }
                     // An idle recycle only with no session carrying on peer to peer.
                     let restart = matches!(c, Ctl::RestartAfterResize { .. } | Ctl::Fitted { restart: true, .. })
                         || (matches!(c, Ctl::Recycle) && sessions.is_empty());
                     let sid = match c {
                         Ctl::EndSession { sid, .. } | Ctl::CaptureFailed { sid } | Ctl::RestartAfterResize { sid } | Ctl::Fitted { sid, .. } => sid,
-                        Ctl::Recycle => String::new(),
+                        Ctl::Recycle | Ctl::DesktopEnded { .. } => String::new(),
                     };
                     if restart {
                         tracing::info!("[{sid}] screen resized; restarting the agent so capture follows");
@@ -649,7 +684,7 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str)
                         *active_dc.lock().unwrap() = None;
                         *active_file_dc.lock().unwrap() = None;
                         let _ = input.send(input::InputEvent::Reset);
-                        shared.viewing.store(false, Relaxed);
+                        shared.viewer_left();
                         tray.set(|s| s.viewer = None);
                         tracing::info!("[{sid}] session ended");
                     }
@@ -734,22 +769,45 @@ async fn connection(
 struct Shared {
     /// The "thumbnails" setting: send a screen preview every minute.
     previews: AtomicBool,
-    /// A browser is streaming (no previews then: capture is busy).
+    /// A browser is streaming (no previews then where capture is busy:
+    /// `Desktop::previews_while_streaming`).
     viewing: AtomicBool,
-    /// Take a preview now (the setting was just turned on).
+    /// Take a preview now (the setting was just turned on, a viewer left).
     preview_now: tokio::sync::Notify,
 }
 
-/// Every minute while previews are on and nobody is viewing: capture a small
-/// PNG of the screen for the dashboard.
-fn spawn_previews(desktop: Arc<dyn platform::Desktop>, shared: Arc<Shared>, out: mpsc::UnboundedSender<Value>) {
+impl Shared {
+    /// The viewer left: a fresh preview for the dashboard, once the stream's
+    /// capture has let go of the screen.
+    fn viewer_left(self: &Arc<Self>) {
+        self.viewing.store(false, Relaxed);
+        let me = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if !me.viewing.load(Relaxed) {
+                me.preview_now.notify_one();
+            }
+        });
+    }
+}
+
+/// Every minute while previews are on (and nobody is viewing, where capture
+/// can't run twice): capture a small PNG of the screen for the dashboard.
+fn spawn_previews(
+    desktop: Arc<dyn platform::Desktop>,
+    shared: Arc<Shared>,
+    out: mpsc::UnboundedSender<Value>,
+    session: Option<Arc<desktop_session::DesktopSession>>,
+) {
     tokio::spawn(async move {
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(60)) => {}
                 _ = shared.preview_now.notified() => {}
             }
-            if !shared.previews.load(Relaxed) || shared.viewing.load(Relaxed) {
+            // Signed out: an empty screen; the dashboard says so instead.
+            let busy = shared.viewing.load(Relaxed) && !desktop.previews_while_streaming();
+            if !shared.previews.load(Relaxed) || busy || session.as_ref().is_some_and(|s| !s.running()) {
                 continue;
             }
             let desktop = desktop.clone();
@@ -877,6 +935,8 @@ struct Agent<'a> {
     /// For answers sent from background tasks.
     out: mpsc::UnboundedSender<Value>,
     tray: ipc::Publisher,
+    /// Started on demand (`--session-cmd`).
+    desktop_session: Option<Arc<desktop_session::DesktopSession>>,
 }
 
 impl Agent<'_> {
@@ -897,7 +957,7 @@ impl Agent<'_> {
                 let _ = self.links.input.send(input::InputEvent::Reset);
                 tracing::info!("[{sid}] session ended");
                 self.send(json!({ "type": "status", "active": false }));
-                self.shared.viewing.store(false, Relaxed);
+                self.shared.viewer_left();
                 self.tray.set(|s| s.viewer = None);
                 self.restart_if_ready();
                 self.recycle_when_idle(true);
@@ -947,6 +1007,8 @@ impl Agent<'_> {
             "access": self.cfg.access(),
             "actions": actions::available(),
             "system": machine::snapshot(),
+            // No desktop session (--session-cmd): one starts on connecting.
+            "signedOut": self.desktop_session.as_ref().map(|s| !s.running()),
         }}));
     }
 
@@ -1130,6 +1192,10 @@ impl Agent<'_> {
                 }
             }
             Ctl::Recycle => self.recycle_when_idle(false),
+            Ctl::DesktopEnded { reason } => {
+                self.end_viewing(reason);
+                self.report_status();
+            }
             Ctl::Fitted { sid, restart: true } | Ctl::RestartAfterResize { sid } => {
                 // The browser reconnects at once on "resize", and keeps
                 // retrying while the new process signs in. Restart even if
@@ -1299,6 +1365,17 @@ impl Agent<'_> {
                     self.sessions.iter().filter(|(k, v)| **k != sid && matches!(v.state, State::Active(_))).map(|(k, _)| k.clone()).collect();
                 for other in others {
                     self.bye(&other, "another browser connected");
+                }
+                // Nobody signed in at this display: open the desktop now.
+                if let Some(ds) = self.desktop_session.clone() {
+                    match ds.ensure() {
+                        Ok(true) => self.report_status(),
+                        Ok(false) => {}
+                        Err(e) => {
+                            tracing::error!("[{sid}] {e:#}");
+                            return self.bye(&sid, desktop_session::FAILED);
+                        }
+                    }
                 }
                 // The browser's window size: size the screen before the
                 // stream starts, off this thread (a driver reload takes seconds).

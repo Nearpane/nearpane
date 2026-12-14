@@ -1,5 +1,7 @@
-# XFCE session for user %i on the headless display. Enable with:
-#   systemctl enable --now rdesk-desktop@alice
+# XFCE session for user %i on the headless display. Not enabled: the agent
+# starts it when a browser connects (run --session-cmd "systemctl start --wait
+# rdesk-desktop@%i.service", allowed by a polkit rule install.sh writes), and
+# logging out ends it and the viewer's connection; the next one starts it again.
 [Unit]
 Description=rdesk desktop session for %i
 Requires=rdesk-xorg.service
@@ -11,8 +13,6 @@ PAMName=login
 Environment=DISPLAY=:0
 ExecStartPre=/bin/sh -c 'for i in $(seq 50); do xset -display :0 q >/dev/null 2>&1 && exit 0; sleep 0.2; done; exit 1'
 ExecStart=/usr/bin/dbus-run-session /usr/bin/startxfce4
+# A crash, not "Log Out" (which ends startxfce4 with status 0, and the unit).
 Restart=on-failure
 RestartSec=2
-
-[Install]
-WantedBy=multi-user.target

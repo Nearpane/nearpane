@@ -518,6 +518,7 @@ function sections(): Section[] {
                 ['Too many failed attempts', 'Someone used a wrong key 5 times. Wait 5 minutes, then use a correct link.'],
                 ['No access', <>Your account can't open this desktop from the dashboard: it isn't in a workspace of yours, or it's set to <C>link-only</C>. Use its connect link.</>],
                 ['Opened somewhere else', <>Another tab or person connected. Click <strong>Reconnect here</strong> to take it back.</>],
+                ['Signed out', <>Someone logged out of the remote desktop. Click <strong>Start a new session</strong> to open a fresh one (Linux desktops the agent starts itself).</>],
                 ['Invalid link', <>The link was cut short. Copy all of it, including the part after <C>#</C>.</>],
                 ['HTTPS required', 'The page was opened over plain http://. Use the https:// address.'],
                 ['Reconnecting…', 'The connection dropped; it retries on its own. On Windows this also happens briefly when the screen switches to the sign-in or UAC screen.'],

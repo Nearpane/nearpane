@@ -307,7 +307,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
               )}
               {shown.idle && (
                 <Button className="mx-auto mt-2" onClick={() => ctlRef.current?.resume()}>
-                  Reconnect here
+                  {shown.action ?? 'Reconnect here'}
                 </Button>
               )}
             </CardContent>

@@ -12,6 +12,8 @@
 #            RDESK_PROD_SIGNAL_URL (release builds for the hosted service are).
 # --desktop  also installs a headless X server (dummy driver) + XFCE, for
 #            servers without a desktop. Omit it to share an existing X session.
+#            The agent opens the XFCE session when a browser connects; logging
+#            out ends it and the connection, and the next one opens a new one.
 # --ca-file  the service's own CA root certificate, for a service on a private
 #            network (install-server.sh --lan); trusted next to the public CAs.
 # --token    one-time token from the dashboard ("Add desktop"): the desktop
@@ -58,6 +60,8 @@ fi
 id "$USER_NAME" >/dev/null 2>&1 || { echo "no such user: $USER_NAME (create it first: adduser $USER_NAME)" >&2; exit 1; }
 HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
 AUTOSTART="$HOME_DIR/.config/autostart/rdesk-tray.desktop"
+# Lets the agent (running as the user) start and stop its desktop session.
+POLKIT_RULE="/etc/polkit-1/rules.d/50-rdesk-desktop-$USER_NAME.rules"
 
 # A running tray icon (from an earlier install) uses the old binary; stop it.
 stop_tray() { pkill -u "$USER_NAME" -f '^/usr/local/bin/rdesk-agent( --profile [a-z0-9-]+)? tray$' 2>/dev/null || true; }
@@ -66,6 +70,7 @@ if [[ $UNINSTALL -eq 1 ]]; then
   echo "==> Removing the rdesk agent for $USER_NAME"
   systemctl disable --now "rdesk-agent@$USER_NAME.service" "rdesk-desktop@$USER_NAME.service" 2>/dev/null || true
   rm -rf "/etc/systemd/system/rdesk-agent@$USER_NAME.service.d"
+  rm -f "$POLKIT_RULE"
   # The rest is shared; remove it once no other user's agent is installed.
   if ! ls /etc/systemd/system/rdesk-agent@*.service.d >/dev/null 2>&1; then
     systemctl disable --now rdesk-xorg.service 2>/dev/null || true
@@ -98,7 +103,7 @@ apt-get install -y -qq "${PKGS[@]}" >/dev/null
 
 if [[ $DESKTOP -eq 1 ]]; then
   echo "==> Installing headless desktop (Xorg dummy + XFCE)"
-  apt-get install -y -qq xserver-xorg-core xserver-xorg-video-dummy xfce4 xfce4-terminal dbus-x11 >/dev/null
+  apt-get install -y -qq xserver-xorg-core xserver-xorg-video-dummy xfce4 xfce4-terminal dbus-x11 polkitd >/dev/null
   install -m 0644 "$HERE/xorg-dummy.conf" /etc/X11/rdesk-dummy.conf
   install -m 0644 "$HERE/systemd/rdesk-xorg.service" /etc/systemd/system/
   install -m 0644 "$HERE/systemd/rdesk-desktop@.service" /etc/systemd/system/
@@ -117,6 +122,27 @@ done
 DROPIN="/etc/systemd/system/rdesk-agent@$USER_NAME.service.d"
 install -d "$DROPIN"
 printf '[Service]\nReadWritePaths=%s\n' "${WRITABLE[*]}" >"$DROPIN/paths.conf"
+if [[ $DESKTOP -eq 1 ]]; then
+  # The agent opens the desktop session on demand (src/desktop_session.rs).
+  cat >"$DROPIN/desktop.conf" <<UNIT
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/rdesk-agent --profile prod run --session-cmd "systemctl start --wait rdesk-desktop@$USER_NAME.service"
+UNIT
+  cat >"$POLKIT_RULE" <<RULE
+// rdesk (deploy/agent/install.sh): $USER_NAME's agent opens and closes its desktop session.
+polkit.addRule(function (action, subject) {
+  if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "$USER_NAME" &&
+      action.lookup("unit") == "rdesk-desktop@$USER_NAME.service" &&
+      ["start", "stop", "restart"].indexOf(action.lookup("verb")) >= 0) {
+    return polkit.Result.YES;
+  }
+});
+RULE
+  chmod 0644 "$POLKIT_RULE"
+else
+  rm -f "$DROPIN/desktop.conf" "$POLKIT_RULE"
+fi
 # Updates the agent staged itself (src/update.rs): the build installed now
 # replaces them, and the agent fetches newer ones again.
 rm -rf "$HOME_DIR/.local/share/rdesk/updates"
@@ -137,7 +163,10 @@ fi
 
 systemctl daemon-reload
 if [[ $DESKTOP -eq 1 ]]; then
-  systemctl enable --now rdesk-xorg.service "rdesk-desktop@$USER_NAME.service"
+  systemctl enable --now rdesk-xorg.service
+  # Earlier installs started the session at boot; now the agent does, on
+  # demand. A session running now carries on (the agent follows it).
+  systemctl disable "rdesk-desktop@$USER_NAME.service" 2>/dev/null || true
 fi
 systemctl enable "rdesk-agent@$USER_NAME.service" >/dev/null
 systemctl restart "rdesk-agent@$USER_NAME.service" # picks up a new binary or CA

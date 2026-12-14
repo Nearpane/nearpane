@@ -212,7 +212,14 @@ function Overview({ device: d }: { device: Device }) {
   const s = d.info.system ?? {};
   return (
     <div className="grid gap-4 md:grid-cols-2">
-      {d.thumbnailAt && (
+      {d.online && d.info.signedOut && !d.active ? (
+        <Card className="md:col-span-2 grid h-40 place-items-center bg-black text-center">
+          <div className="grid gap-1">
+            <p className="font-medium text-white/80">Signed out</p>
+            <p className="text-sm text-white/60">Nobody is signed in. Connecting starts a new desktop session.</p>
+          </div>
+        </Card>
+      ) : d.thumbnailAt && (
         <Card className="md:col-span-2 py-0 overflow-hidden">
           <img
             src={`/api/devices/${d.id}/thumbnail?t=${encodeURIComponent(d.thumbnailAt)}`}

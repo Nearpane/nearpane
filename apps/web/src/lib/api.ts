@@ -45,6 +45,8 @@ export interface DeviceInfo {
   actions?: string[];
   system?: SystemInfo;
   access?: 'account' | 'link';
+  /** Nobody is signed in; connecting opens a new desktop session (Linux). */
+  signedOut?: boolean;
 }
 
 export type Settings = Partial<{

@@ -38,6 +38,8 @@ export interface Status {
   error?: boolean;
   /** Not retrying on its own; offer a Reconnect button. */
   idle?: boolean;
+  /** The Reconnect button's label, if not "Reconnect here". */
+  action?: string;
 }
 
 export interface RemoteView {
@@ -293,6 +295,27 @@ export class RemoteController {
         text: 'Opened somewhere else',
         detail: 'This desktop is now being viewed in another tab or on another device.',
         idle: true,
+      });
+    }
+    if (s.reason === 'signed out') {
+      // Logged out of the remote desktop: connecting again opens a new
+      // session there, so only when asked.
+      this.view.onToolbar(false);
+      return this.view.onStatus({
+        text: 'Signed out',
+        detail: 'The remote desktop session was logged out. Connecting again starts a new one.',
+        idle: true,
+        action: 'Start a new session',
+      });
+    }
+    if (s.reason === 'the desktop session ended as it started') {
+      this.view.onToolbar(false);
+      return this.view.onStatus({
+        text: "The remote desktop didn't start",
+        detail: 'Its session command ended right away. Check the agent log on that computer.',
+        error: true,
+        idle: true,
+        action: 'Try again',
       });
     }
     const delay = s.reason === 'resize' ? 200 : Math.min(30_000, 1000 * 2 ** Math.min(this.attempt++, 5));

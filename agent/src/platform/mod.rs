@@ -86,6 +86,12 @@ pub trait Desktop: Send + Sync {
         false
     }
 
+    /// Screen previews (machine::preview) can be taken while a session
+    /// streams: a second capture alongside the stream's works here.
+    fn previews_while_streaming(&self) -> bool {
+        false
+    }
+
     /// Display layout changes the agent made itself (e.g. switching to a
     /// virtual monitor): a resize that keeps the size can still need a
     /// capture restart.
