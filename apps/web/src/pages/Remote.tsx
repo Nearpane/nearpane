@@ -1,4 +1,4 @@
-import { BarChart3, ChevronLeft, Ellipsis, Expand, GripVertical, Keyboard, Maximize, MousePointerClick, Power, Upload } from 'lucide-react';
+import { BarChart3, ChevronLeft, Ellipsis, GripVertical, Keyboard, Maximize, Minimize, MousePointerClick, Power, Upload } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router';
 import { parseConnectLocation } from '@rdesk/protocol';
@@ -86,6 +86,13 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
   const [dropping, setDropping] = useState(false);
   // Phones and tablets: a control bar along the bottom instead of the floating toolbar.
   const touch = useMedia('(pointer: coarse)');
+  // Follows the browser: fullscreen also ends with Esc, F11 or the browser's own controls.
+  const [isFullscreen, setIsFullscreen] = useState(() => !!document.fullscreenElement);
+  useEffect(() => {
+    const onChange = () => setIsFullscreen(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
   const keysRef = useRef<HTMLTextAreaElement>(null);
   const [keys, setKeys] = useState(false);
   // Modifiers armed on the keys row; they apply to the next key, then clear.
@@ -259,10 +266,14 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
   }, []);
 
   async function fullscreen() {
-    if (document.fullscreenElement) return document.exitFullscreen();
-    await document.documentElement.requestFullscreen().catch(() => {});
+    const kb = (navigator as Navigator & { keyboard?: { lock?: () => Promise<void>; unlock?: () => void } }).keyboard;
+    if (document.fullscreenElement) {
+      kb?.unlock?.();
+      await document.exitFullscreen().catch((e) => console.warn('leaving fullscreen failed:', e));
+      return;
+    }
+    await document.documentElement.requestFullscreen().catch((e) => console.warn('fullscreen failed:', e));
     // In fullscreen, Chromium lets us capture Esc, Alt-Tab, Meta, etc.
-    const kb = (navigator as Navigator & { keyboard?: { lock?: () => Promise<void> } }).keyboard;
     await kb?.lock?.().catch(() => {});
     videoRef.current?.focus();
   }
@@ -380,9 +391,9 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
               <Power />
               Ctrl+Alt+Del
             </button>
-            <button type="button" onClick={fullscreen}>
-              <Maximize />
-              Full
+            <button type="button" aria-pressed={isFullscreen} onClick={fullscreen}>
+              {isFullscreen ? <Minimize /> : <Maximize />}
+              {isFullscreen ? 'Exit' : 'Full'}
             </button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -394,9 +405,6 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
               <DropdownMenuContent align="end" side="top" className="dark max-h-[70dvh] w-64 overflow-y-auto">
                 <ConnectionItems {...connection} />
                 <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => ctlRef.current?.fit()}>
-                  <Expand /> Fit remote screen to this one
-                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => fileRef.current?.click()}>
                   <Upload /> Upload files
                 </DropdownMenuItem>
@@ -413,14 +421,17 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
         <span ref={gripRef} className="grip" title="Drag to move (double-click to reset)" aria-hidden>
           <GripVertical className="size-4" />
         </span>
-        <Button variant="ghost" size="icon" title="Fullscreen (captures Alt-Tab, Win key)" onClick={fullscreen}>
-          <Maximize />
-        </Button>
-        <Button variant="ghost" size="icon" title="Resize remote screen to this window" onClick={() => ctlRef.current?.fit()}>
-          <Expand />
+        <Button
+          variant="ghost"
+          size="icon"
+          title={isFullscreen ? 'Exit fullscreen (or hold Esc)' : 'Fullscreen (captures Alt-Tab, Win key)'}
+          aria-pressed={isFullscreen}
+          onClick={fullscreen}
+        >
+          {isFullscreen ? <Minimize /> : <Maximize />}
         </Button>
         <Button variant="ghost" size="icon" title="Send Ctrl+Alt+Del (Windows: lock screen, sign-in, Task Manager)" onClick={() => ctlRef.current?.sendSas()}>
-          <Keyboard />
+          <Power />
         </Button>
         <Button variant="ghost" size="icon" title="Upload files to ~/Downloads on the remote (or drop them anywhere)" onClick={() => fileRef.current?.click()}>
           <Upload />

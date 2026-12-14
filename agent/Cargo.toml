@@ -46,7 +46,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Platform backends (see src/platform).
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { version = "0.13", features = ["xtest", "xfixes", "xkb"] }
+x11rb = { version = "0.13", features = ["xtest", "xfixes", "xkb", "randr"] }
 # Only to make Xlib errors inside GStreamer elements non-fatal (see platform/x11).
 x11-dl = "2"
 # The tray icon (src/tray): StatusNotifierItem over D-Bus, no GTK, so servers

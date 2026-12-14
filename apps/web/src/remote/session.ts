@@ -32,6 +32,18 @@ const AUTO_RELAY_SETTLE_S = 5;
 /** A connection not up by then is given up on (and retried). */
 const CONNECT_TIMEOUT_MS = 20_000;
 
+/** Video codecs this browser can receive over WebRTC, e.g. ['VP8', 'H264', 'H265'].
+ * The agent sends H.265 only when it's listed (Chrome lists it only with a
+ * hardware decoder). */
+function receivableCodecs(): string[] {
+  try {
+    const caps = RTCRtpReceiver.getCapabilities?.('video');
+    return [...new Set((caps?.codecs ?? []).map((c) => c.mimeType.replace(/^video\//i, '').toUpperCase()))];
+  } catch {
+    return [];
+  }
+}
+
 export interface Status {
   text: string;
   detail?: string;
@@ -520,9 +532,10 @@ class Session {
           return this.done('agent auth failed');
         }
         // The window's size comes along, so the agent can size the screen
-        // before the stream starts (no picture at the old size, no reconnect).
+        // before the stream starts (no picture at the old size, no reconnect),
+        // and the video codecs this browser decodes.
         const fit = this.wantedSize();
-        this.send({ type: 'auth', mac: await mac(this.key!, 'client', this.sid, msg.nonce), ...(fit ? { fit } : {}) });
+        this.send({ type: 'auth', mac: await mac(this.key!, 'client', this.sid, msg.nonce), codecs: receivableCodecs(), ...(fit ? { fit } : {}) });
         this.ctl.view.onStatus({ text: 'Starting stream…' });
         break;
       }

@@ -1,7 +1,7 @@
 //! Linux desktops on X11: ximagesrc capture, XTEST input, XFixes cursor and
 //! clipboard events, xrandr resizing.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Result};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
@@ -22,12 +22,67 @@ impl X11Desktop {
     pub fn open(display: Option<String>) -> Result<Self> {
         let display = display.filter(|d| !d.is_empty()).unwrap_or_else(|| ":0".into());
         // Check it's reachable now rather than failing in every thread later.
-        x11rb::connect(Some(&display)).with_context(|| format!("connect to X display {display}"))?;
+        let (conn, screen) = match x11rb::connect(Some(&display)) {
+            Ok(c) => c,
+            Err(e) => {
+                let err = anyhow::Error::new(e).context(format!("connect to X display {display}"));
+                return Err(match wayland_session() {
+                    true => err.context(wayland_hint(&format!("X display {display} isn't reachable"))),
+                    false => err,
+                });
+            }
+        };
+        // XWayland answers, but only shows X11 apps' windows: capture would be
+        // black or partial and input would miss native Wayland windows.
+        if is_xwayland(&conn, screen) {
+            bail!(wayland_hint(&format!("X display {display} is XWayland, inside a Wayland session")));
+        }
+        drop(conn);
         // arboard and xrandr find the X server through $DISPLAY.
         std::env::set_var("DISPLAY", &display);
         survive_xlib_errors();
         Ok(Self { display })
     }
+}
+
+/// Whether this process runs inside a Wayland desktop session.
+fn wayland_session() -> bool {
+    std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t.eq_ignore_ascii_case("wayland"))
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
+}
+
+/// The error for a desktop the agent can't share because it's Wayland, with
+/// what to do instead.
+fn wayland_hint(what: &str) -> String {
+    format!(
+        "{what}. Wayland desktops can't be shared yet. Either share a virtual desktop \
+         (`sudo rdesk-agent install --desktop` sets up a headless X server with XFCE), \
+         or log in with an X11 session (e.g. \"GNOME on Xorg\" on the login screen) where your distribution still offers one."
+    )
+}
+
+/// XWayland: newer servers have the XWAYLAND extension; all of them name
+/// their RandR outputs XWAYLAND0, XWAYLAND1, …
+fn is_xwayland(conn: &impl x11rb::connection::Connection, screen: usize) -> bool {
+    use x11rb::protocol::randr::ConnectionExt as _;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    if conn.query_extension(b"XWAYLAND").ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.present) {
+        return true;
+    }
+    let root = conn.setup().roots[screen].root;
+    let Some(res) = conn.randr_get_screen_resources_current(root).ok().and_then(|c| c.reply().ok()) else {
+        return false;
+    };
+    res.outputs.iter().any(|&o| {
+        conn.randr_get_output_info(o, res.config_timestamp)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|info| looks_like_xwayland_output(&info.name))
+    })
+}
+
+fn looks_like_xwayland_output(name: &[u8]) -> bool {
+    name.starts_with(b"XWAYLAND")
 }
 
 /// Xlib's default error handler exits the process. GStreamer's ximagesrc uses
@@ -63,6 +118,21 @@ fn survive_xlib_errors() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn xwayland_outputs_are_recognized() {
+        assert!(super::looks_like_xwayland_output(b"XWAYLAND0"));
+        assert!(super::looks_like_xwayland_output(b"XWAYLAND12"));
+        assert!(!super::looks_like_xwayland_output(b"DUMMY0"));
+        assert!(!super::looks_like_xwayland_output(b"HDMI-1"));
+    }
+
+    #[test]
+    fn wayland_hint_says_what_to_do() {
+        let h = super::wayland_hint("X display :0 is XWayland");
+        assert!(h.starts_with("X display :0 is XWayland."));
+        assert!(h.contains("rdesk-agent install --desktop"));
+    }
+
     /// Needs an X server: `DISPLAY=:0 cargo test -- --ignored xlib_errors`.
     #[test]
     #[ignore]

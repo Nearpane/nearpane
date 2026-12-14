@@ -1,4 +1,4 @@
-//! Hardware H.264 encoders: which one this machine has, and whether it works.
+//! Hardware H.264 and H.265 encoders: which one this machine has, and whether it works.
 //!
 //! A GPU encoder takes the encoding off the CPU, which matters most on big
 //! screens and weak machines. Which elements exist depends on the GPU and
@@ -13,6 +13,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use gst::prelude::*;
+
+use crate::media::VideoCodec;
 
 /// A hardware encoder: its element and the launch fragment for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,19 +96,98 @@ fn is_hardware(f: &gst::ElementFactory) -> bool {
     f.metadata(gst::ELEMENT_METADATA_KLASS).is_some_and(|k| k.split('/').any(|p| p == "Hardware"))
 }
 
+/// H.265 (Main profile) candidates, in the same order and with the same
+/// low-latency settings as their H.264 siblings. Untested on real GPUs yet:
+/// a candidate whose properties don't parse fails its probe and is skipped.
+#[cfg(target_os = "linux")]
+const CANDIDATES_H265: &[Hw] = &[
+    Hw {
+        element: "nvh265enc",
+        fragment: "nvh265enc name=enc preset=low-latency-hq rc-mode=cbr zerolatency=true bitrate={kbps} gop-size={gop}",
+        software_too: false,
+    },
+    Hw {
+        element: "vah265enc",
+        fragment: "vah265enc name=enc rate-control=cbr b-frames=0 ref-frames=1 bitrate={kbps} key-int-max={gop}",
+        software_too: false,
+    },
+    Hw {
+        element: "vah265lpenc",
+        fragment: "vah265lpenc name=enc rate-control=cbr b-frames=0 ref-frames=1 bitrate={kbps} key-int-max={gop}",
+        software_too: false,
+    },
+];
+
+#[cfg(windows)]
+const CANDIDATES_H265: &[Hw] = &[
+    Hw {
+        element: "nvd3d11h265enc",
+        fragment: "nvd3d11h265enc name=enc preset=low-latency-hq rc-mode=cbr zerolatency=true bitrate={kbps} gop-size={gop}",
+        software_too: false,
+    },
+    Hw {
+        element: "nvh265enc",
+        fragment: "nvh265enc name=enc preset=low-latency-hq rc-mode=cbr zerolatency=true bitrate={kbps} gop-size={gop}",
+        software_too: false,
+    },
+    Hw {
+        element: "qsvh265enc",
+        fragment: "qsvh265enc name=enc rate-control=cbr b-frames=0 ref-frames=1 bitrate={kbps} gop-size={gop}",
+        software_too: false,
+    },
+    Hw {
+        element: "amfh265enc",
+        fragment: "amfh265enc name=enc usage=ultra-low-latency rate-control=cbr bitrate={kbps} gop-size={gop}",
+        software_too: false,
+    },
+    Hw {
+        element: "mfh265enc",
+        fragment: "mfh265enc name=enc low-latency=true rc-mode=cbr bitrate={kbps} gop-size={gop}",
+        software_too: true,
+    },
+];
+
+#[cfg(target_os = "macos")]
+const CANDIDATES_H265: &[Hw] = &[Hw {
+    element: "vtenc_h265_hw",
+    fragment: "vtenc_h265_hw name=enc realtime=true allow-frame-reordering=false bitrate={kbps} max-keyframe-interval={gop}",
+    software_too: false,
+}];
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+const CANDIDATES_H265: &[Hw] = &[];
+
+fn candidates(codec: VideoCodec) -> &'static [Hw] {
+    match codec {
+        VideoCodec::H264 => CANDIDATES,
+        VideoCodec::H265 => CANDIDATES_H265,
+    }
+}
+
 /// The caps after a hardware encoder: the simplest profile it can do.
-pub const CAPS: &str = "video/x-h264,profile=(string){constrained-baseline,baseline,main,high}";
+pub fn caps(codec: VideoCodec) -> &'static str {
+    match codec {
+        VideoCodec::H264 => "video/x-h264,profile=(string){constrained-baseline,baseline,main,high}",
+        VideoCodec::H265 => "video/x-h265,profile=(string)main",
+    }
+}
 
 static CHOSEN: OnceLock<Option<Hw>> = OnceLock::new();
+static CHOSEN_H265: OnceLock<Option<Hw>> = OnceLock::new();
 static BROKEN: AtomicBool = AtomicBool::new(false);
 
-/// The hardware encoder to use, if any works (tried once, then remembered).
-pub fn pick() -> Option<Hw> {
+/// The hardware encoder to use for `codec`, if any works (tried once, then
+/// remembered). After any hardware encoder failed, none for either codec.
+pub fn pick(codec: VideoCodec) -> Option<Hw> {
     if BROKEN.load(Ordering::Relaxed) {
         return None;
     }
-    *CHOSEN.get_or_init(|| {
-        let found = CANDIDATES
+    let chosen = match codec {
+        VideoCodec::H264 => &CHOSEN,
+        VideoCodec::H265 => &CHOSEN_H265,
+    };
+    *chosen.get_or_init(|| {
+        let found = candidates(codec)
             .iter()
             .filter(|c| {
                 gst::ElementFactory::find(c.element).is_some_and(|f| {
@@ -117,7 +198,7 @@ pub fn pick() -> Option<Hw> {
                     ok
                 })
             })
-            .find(|c| match probe(c) {
+            .find(|c| match probe(c, codec) {
                 Ok(()) => true,
                 Err(e) => {
                     tracing::info!("hardware encoder {} doesn't work here: {e}", c.element);
@@ -126,8 +207,8 @@ pub fn pick() -> Option<Hw> {
             })
             .copied();
         match found {
-            Some(c) => tracing::info!("hardware encoder: {}", c.element),
-            None => tracing::info!("no working hardware encoder; using software"),
+            Some(c) => tracing::info!("hardware {} encoder: {}", codec.name(), c.element),
+            None => tracing::info!("no working hardware {} encoder", codec.name()),
         }
         found
     })
@@ -141,7 +222,7 @@ pub fn report() -> Vec<String> {
         .map(|c| match gst::ElementFactory::find(c.element) {
             None => format!("{}: not on this machine (no such device, or its driver isn't installed)", c.element),
             Some(f) if c.software_too && !is_hardware(&f) => format!("{}: a software encoder here, not used", c.element),
-            Some(_) => match probe(c) {
+            Some(_) => match probe(c, VideoCodec::H264) {
                 Ok(()) => format!("{}: works", c.element),
                 Err(e) => format!("{}: fails ({e})", c.element),
             },
@@ -169,11 +250,13 @@ const PROBE_FRAMES: u64 = 10;
 /// Encode a few frames; Ok if they come out. The frames are pushed by hand
 /// (appsrc, which webrtcbin needs anyway) rather than from videotestsrc: the
 /// packaged agents don't carry that plugin.
-fn probe(hw: &Hw) -> Result<(), String> {
+fn probe(hw: &Hw, codec: VideoCodec) -> Result<(), String> {
     let desc = format!(
         "appsrc name=frames format=time caps=video/x-raw,format=NV12,width={PROBE_W},height={PROBE_H},framerate=30/1 \
-         ! {} ! {CAPS} ! h264parse ! fakesink",
-        fragment(hw, 2000, "60")
+         ! {} ! {} ! {} ! fakesink",
+        fragment(hw, 2000, "60"),
+        caps(codec),
+        codec.parser()
     );
     let pipeline = gst::parse::launch(&desc).map_err(|e| e.to_string())?;
     let result = (|| {
@@ -229,7 +312,7 @@ mod tests {
 
     #[test]
     fn fragments_fill_in() {
-        for c in CANDIDATES {
+        for c in CANDIDATES.iter().chain(CANDIDATES_H265) {
             let f = fragment(c, 1500, "300");
             assert!(f.starts_with(c.element), "{f}");
             assert!(f.contains("name=enc") && f.contains("1500") && f.contains("300"), "{f}");
@@ -246,17 +329,19 @@ mod tests {
             return; // no encoder to stand in on this machine
         }
         let works = Hw { element: "x264enc", fragment: "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} key-int-max={gop}", software_too: false };
-        assert_eq!(probe(&works), Ok(()));
+        assert_eq!(probe(&works, VideoCodec::H264), Ok(()));
         let broken = Hw { element: "x264enc", fragment: "x264enc name=enc no-such-property=1 bitrate={kbps} key-int-max={gop}", software_too: false };
-        assert!(probe(&broken).is_err());
+        assert!(probe(&broken, VideoCodec::H264).is_err());
     }
 
     #[test]
     fn no_hardware_means_none() {
         // CI machines have no GPU encoder elements; this must not hang or panic.
         gst::init().unwrap();
-        if CANDIDATES.iter().all(|c| gst::ElementFactory::find(c.element).is_none()) {
-            assert_eq!(pick(), None);
+        for codec in [VideoCodec::H264, VideoCodec::H265] {
+            if candidates(codec).iter().all(|c| gst::ElementFactory::find(c.element).is_none()) {
+                assert_eq!(pick(codec), None);
+            }
         }
     }
 }

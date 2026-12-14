@@ -38,7 +38,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 use config::Config;
-use media::{Encoder, IceServer, Links, MediaOpts, Peer};
+use media::{CodecPref, Encoder, IceServer, Links, MediaOpts, Peer, VideoCodec};
 
 #[derive(Parser)]
 #[command(name = "rdesk-agent", version, about = "Stream this machine's desktop to your browser")]
@@ -129,6 +129,10 @@ enum Cmd {
         display: Option<String>,
         #[arg(long, value_enum, default_value_t = Encoder::Auto)]
         encoder: Encoder,
+        /// Video codec. h265 and auto fall back to H.264 for browsers that
+        /// can't decode H.265.
+        #[arg(long, value_enum, default_value_t = CodecPref::H264)]
+        codec: CodecPref,
         /// Frame rate over the internet.
         #[arg(long, default_value_t = 30)]
         fps: u32,
@@ -369,7 +373,9 @@ fn main() -> Result<()> {
             for line in hwenc::report() {
                 println!("  {line}");
             }
-            println!("hardware H.264 encoder: {}", hwenc::pick().map_or("none that works", |h| h.element));
+            println!("hardware H.264 encoder: {}", hwenc::pick(VideoCodec::H264).map_or("none that works", |h| h.element));
+            let x265 = if gst::ElementFactory::find("x265enc").is_some() { "x265enc" } else { "none" };
+            println!("H.265 (--codec h265): software {x265}, hardware {}", hwenc::pick(VideoCodec::H265).map_or("none that works", |h| h.element));
             if !missing.is_empty() || encoders.is_empty() {
                 anyhow::bail!("missing GStreamer elements: {}", missing.join(" "));
             }
@@ -422,7 +428,7 @@ fn main() -> Result<()> {
             std::fs::write(out_dir.join(format!("{platform}.json.sig")), &sig)?;
             println!("{platform}: version {} build {} ({}), {} bytes", m.version, m.build, m.commit, m.size);
         }
-        Cmd::Run { display, encoder, fps, bitrate_kbps, fast_fps, fast_bitrate_kbps, no_resize, no_console, session_child } => {
+        Cmd::Run { display, encoder, codec, fps, bitrate_kbps, fast_fps, fast_bitrate_kbps, no_resize, no_console, session_child } => {
             // Linux: a newer build may be waiting in ~/.local/share/rdesk/updates.
             #[cfg(unix)]
             update::forward_to_staged();
@@ -449,6 +455,7 @@ fn main() -> Result<()> {
             let opts = MediaOpts {
                 desktop: platform::open(display)?,
                 encoder,
+                codec,
                 fps: fps.clamp(5, 60),
                 bitrate_kbps: bitrate_kbps.clamp(300, 50_000),
                 fast_fps: fast_fps.clamp(5, MAX_FAST_FPS),
@@ -859,6 +866,8 @@ struct Session {
     key: Arc<Vec<u8>>,
     /// Who it is, for the tray icon: the account member, or "link".
     who: String,
+    /// Video codecs the browser said it decodes (from its auth message).
+    codecs: Vec<String>,
 }
 
 struct Agent<'a> {
@@ -1094,9 +1103,10 @@ impl Agent<'_> {
         let sid = sid.to_string();
         let key = self.sessions[&sid].key.clone();
         let ice = self.sessions[&sid].ice.clone();
+        let codecs = self.sessions[&sid].codecs.clone();
         // The offer is MACed with this session's handshake key.
         let links = Links { key, ..self.links.clone() };
-        match Peer::start(&sid, &self.opts, &ice, &links) {
+        match Peer::start(&sid, &self.opts, &ice, &links, &codecs) {
             Ok(peer) => {
                 tracing::info!("[{sid}] authenticated; streaming");
                 let sess = self.sessions.get_mut(&sid).unwrap();
@@ -1235,7 +1245,7 @@ impl Agent<'_> {
                     return;
                 }
                 let ice = serde_json::from_value(v.get("iceServers").cloned().unwrap_or_default()).unwrap_or_default();
-                self.sessions.insert(sid, Session { ice, state: State::Joined, key: self.links.key.clone(), who: "link".into() });
+                self.sessions.insert(sid, Session { ice, state: State::Joined, key: self.links.key.clone(), who: "link".into(), codecs: Vec::new() });
             }
             // The browser's link to the server closed. A connected session
             // doesn't need it (the browser says goodbye on the data channel,
@@ -1300,6 +1310,14 @@ impl Agent<'_> {
                 for other in others {
                     self.bye(&other, "another browser connected");
                 }
+                // Video codecs the browser decodes (newer browsers say so; the
+                // rest get H.264). Not covered by the MAC: a relay that lies
+                // here can only break the stream, which it can do anyway.
+                self.sessions.get_mut(&sid).unwrap().codecs = v
+                    .get("codecs")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).take(16).map(|c| c.chars().take(16).collect()).collect())
+                    .unwrap_or_default();
                 // The browser's window size: size the screen before the
                 // stream starts, off this thread (a driver reload takes seconds).
                 let fit = v.get("fit").and_then(|f| Some((f.get("w")?.as_u64()?, f.get("h")?.as_u64()?)));

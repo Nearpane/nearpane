@@ -103,7 +103,7 @@ Tests: `TEST_DATABASE_URL=postgresql:///rdesk_test pnpm --filter @rdesk/server t
 `cargo test` in `agent/`.
 
 Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|software|openh264|x264|va|nvenc`,
-`--fps` (default 30), `--bitrate-kbps` (default 4000), `--fast-fps` / `--fast-bitrate-kbps`
+`--codec h264|h265|auto` (default h264; experimental, see Codecs below), `--fps` (default 30), `--bitrate-kbps` (default 4000), `--fast-fps` / `--fast-bitrate-kbps`
 (on a LAN, default 60 / 20000), `--no-resize`. Dashboard settings override these.
 
 ## Deploy the hosted service
@@ -563,7 +563,21 @@ ACTION_SET_TEXT; Backspace,
 Delete, Enter, ←/→ and Ctrl+A work too. Dashboard actions: message (a
 notification) and lock (Android 9+, with remote control on).
 
-**Limits.** No clipboard sync back to the browser, file transfer, audio,
+**While viewed.** The notification names who is viewing (the account
+member's email, the share link, or "someone with the connect link") and has a
+Disconnect button; the viewer then sees "Disconnected by the person at the
+phone" and doesn't reconnect. A connected session carries on peer to peer when
+the phone loses the server for a while (switching networks, a server restart).
+The viewer's connection menu works as with desktops: picture preference and
+frame rate (resolution always stays), the encoder and codec in the stats
+overlay, and the link's loss and delay.
+Android only draws the screen into the capture when it changes, so while
+someone is viewing, the app re-sends the latest picture at the full frame
+rate for a second after each change and then once a second, and answers a
+keyframe request at once. Rotation resizes the capture in place (Android 14+
+allows one capture surface per consent).
+
+**Limits.** No clipboard sync back to the browser, file transfer, sound,
 cursor overlay or screen resize from the browser (the video is the phone's
 screen, at most 1920 px on the long side; rotation changes the stream size).
 Input is gesture injection, so games and apps that block accessibility input,
@@ -688,6 +702,15 @@ doesn't cut the sound.
   session reconnects with software. The stats overlay names the encoder.
   `--encoder software` keeps to x264. GPU encoders spare the CPU on big
   screens; x264 may still be sharper on still text (not yet compared).
+- **Codecs (experimental)**: H.264 by default. With `--codec h265` the agent
+  sends H.265 to browsers that say they can decode it over WebRTC (Chrome 136+
+  only with a hardware decoder, Safari 18+; never Firefox), using a GPU H.265
+  encoder if one works, else x265; everyone else gets H.264. `--codec auto`
+  takes H.265 only with a GPU encoder. x265 is slow: 1280x720 streamed at ~13
+  fps where x264 manages 45 on the same 4-core machine, so in software it only
+  makes sense for small screens. The browser reports its codecs in the `auth`
+  message (`codecs`); older browsers send none and get H.264. The GPU H.265
+  encoder settings are untested on real hardware.
 - **Text sharpness**: x264 (the software default) converges to pixel-exact still text within
   ~0.4 s. openh264 (fallback) stays slightly soft on still text at any bitrate.
 - **Files**: drop files on the page or use the ⇪ button to upload to

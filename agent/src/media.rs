@@ -1,6 +1,6 @@
 //! One WebRTC peer = one GStreamer pipeline:
 //!
-//!   screen capture (platform backend) -> videoconvert -> H.264 encoder -> rtph264pay -> webrtcbin
+//!   screen capture (platform backend) -> videoconvert -> H.264/H.265 encoder -> RTP payloader -> webrtcbin
 //!
 //! plus two data channels the agent creates:
 //!   "input" (reliable, ordered): keys, clicks, wheel, clipboard, resize
@@ -42,11 +42,88 @@ pub enum Encoder {
     Nvenc,
 }
 
+/// Which video codec to send (`--codec`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum CodecPref {
+    /// Always H.264: every browser decodes it.
+    H264,
+    /// H.265 when the browser can decode it (Chrome 136+ with a hardware
+    /// decoder, Safari 18+), with a GPU encoder if one works, else x265 (heavy
+    /// on the CPU: ~33 ms a 1080p frame on 4 cores). H.264 otherwise.
+    H265,
+    /// H.265 only when both ends do it in hardware; H.264 otherwise.
+    Auto,
+}
+
+/// The codec a session actually sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoCodec {
+    H264,
+    H265,
+}
+
+impl VideoCodec {
+    /// RTP / SDP encoding name; also how browsers name it (`video/H265`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::H264 => "H264",
+            Self::H265 => "H265",
+        }
+    }
+
+    pub fn parser(self) -> &'static str {
+        match self {
+            Self::H264 => "h264parse",
+            Self::H265 => "h265parse",
+        }
+    }
+
+    /// Payloader and the RTP caps after it. For H.265 the caps carry what
+    /// goes into the offer's fmtp: Chrome matches profile-id, tier-flag and
+    /// tx-mode; the level is the highest we may send (5.1: 4K at 60 fps).
+    fn payloader(self) -> &'static str {
+        match self {
+            Self::H264 => {
+                "rtph264pay name=pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
+                 ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000"
+            }
+            Self::H265 => {
+                "rtph265pay name=pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
+                 ! application/x-rtp,media=video,encoding-name=H265,payload=96,clock-rate=90000,\
+                 profile-id=(string)1,tier-flag=(string)0,level-id=(string)153,tx-mode=(string)SRST"
+            }
+        }
+    }
+}
+
+/// The codec for a session: H.265 if wanted, the browser decodes it
+/// (`browser`: the codec names it reported, e.g. ["H264", "H265"]) and this
+/// agent has an encoder for it. Explicit H.264 encoders (`--encoder x264`
+/// etc.) mean H.264.
+pub fn choose_codec(opts: &MediaOpts, browser: &[String]) -> VideoCodec {
+    let wanted = match opts.codec {
+        CodecPref::H264 => false,
+        CodecPref::H265 | CodecPref::Auto => matches!(opts.encoder, Encoder::Auto | Encoder::Software),
+    };
+    if !wanted || !browser.iter().any(|c| c.eq_ignore_ascii_case("H265")) {
+        return VideoCodec::H264;
+    }
+    let hw = opts.encoder == Encoder::Auto && crate::hwenc::pick(VideoCodec::H265).is_some();
+    let sw = opts.codec == CodecPref::H265 && gst::ElementFactory::find("x265enc").is_some();
+    if hw || sw {
+        VideoCodec::H265
+    } else {
+        tracing::info!("the browser decodes H.265, but there's no {} H.265 encoder here: H.264", if opts.codec == CodecPref::Auto { "hardware" } else { "working" });
+        VideoCodec::H264
+    }
+}
+
 #[derive(Clone)]
 pub struct MediaOpts {
     /// The desktop to capture and control.
     pub desktop: Arc<dyn Desktop>,
     pub encoder: Encoder,
+    pub codec: CodecPref,
     pub fps: u32,
     pub bitrate_kbps: u32,
     /// Frame rate and bitrate cap once the link proves to be a fast local
@@ -124,9 +201,11 @@ impl Peer {
         self.webrtc.property::<WebRTCPeerConnectionState>("connection-state") == WebRTCPeerConnectionState::Connected
     }
 
-    pub fn start(sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Self> {
+    /// `browser_codecs`: the video codecs the browser said it decodes.
+    pub fn start(sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links, browser_codecs: &[String]) -> Result<Self> {
         CAPTURED.store(true, std::sync::atomic::Ordering::Relaxed);
-        let EncoderDesc { launch: enc, format: fmt, unit: bitrate_unit, name: encoder_name, hardware } = encoder_desc(opts)?;
+        let codec = choose_codec(opts, browser_codecs);
+        let EncoderDesc { launch: enc, format: fmt, unit: bitrate_unit, name: encoder_name, hardware } = encoder_desc(opts, codec)?;
         // Long GOP (10 s at the fastest rate); browsers request keyframes via PLI when needed.
         let gop = opts.fast_fps.max(opts.fps) * 10;
         // Nothing past the converter may hold a capture buffer, so the queue
@@ -156,15 +235,16 @@ impl Peer {
              ! videoconvert name=convert n-threads=0 ! video/x-raw,format={fmt} \
              ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream \
              ! {enc} \
-             ! h264parse ! rtph264pay name=pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
-             ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 \
+             ! {parse} ! {pay} \
              ! webrtc.{audio_branch}",
+            parse = codec.parser(),
+            pay = codec.payloader(),
             src = opts.desktop.capture_source(),
             fps = opts.fps,
             enc = enc.replace("{gop}", &gop.to_string()),
         );
         tracing::debug!("pipeline: {desc}");
-        tracing::info!("[{sid}] encoding with {encoder_name}");
+        tracing::info!("[{sid}] encoding {} with {encoder_name}", codec.name());
         let pipeline = gst::parse::launch(&desc)?
             .downcast::<gst::Pipeline>()
             .map_err(|_| anyhow!("launch line did not produce a pipeline"))?;
@@ -210,7 +290,8 @@ impl Peer {
             input_dc.connect_on_open(move |dc| {
                 // What this agent understands beyond keys and clicks.
                 dc.send_string(Some(
-                    &json!({ "t": "caps", "text": true, "audio": gate.is_some(), "view": true, "encoder": encoder_name }).to_string(),
+                    &json!({ "t": "caps", "text": true, "audio": gate.is_some(), "view": true, "encoder": encoder_name, "codec": codec.name() })
+                        .to_string(),
                 ));
                 // Negotiated by now: no sound until the browser asks.
                 if let Some(g) = gate.as_ref().and_then(|g| g.upgrade()) {
@@ -1142,15 +1223,27 @@ struct EncoderDesc {
     hardware: bool,
 }
 
-fn encoder_desc(opts: &MediaOpts) -> Result<EncoderDesc> {
+fn encoder_desc(opts: &MediaOpts, codec: VideoCodec) -> Result<EncoderDesc> {
     let has = |name: &str| gst::ElementFactory::find(name).is_some();
     // Start at the controller's initial target; it adapts from there.
     let kbps = rate::Controller::new(MIN_KBPS, opts.bitrate_kbps).target_kbps();
     if opts.encoder == Encoder::Auto {
-        if let Some(hw) = crate::hwenc::pick() {
-            let launch = format!("{} ! {}", crate::hwenc::fragment(&hw, kbps, "{gop}"), crate::hwenc::CAPS);
+        if let Some(hw) = crate::hwenc::pick(codec) {
+            let launch = format!("{} ! {}", crate::hwenc::fragment(&hw, kbps, "{gop}"), crate::hwenc::caps(codec));
             return Ok(EncoderDesc { launch, format: "NV12", unit: 1000, name: hw.element, hardware: true });
         }
+    }
+    if codec == VideoCodec::H265 {
+        // `choose_codec` checked it's there. Like x264: ultrafast, no
+        // B-frames or lookahead (zerolatency), one frame thread, one slice.
+        // Closed GOPs so a keyframe starts a picture the browser can show.
+        // Average bitrate without VBV: x265 applies a new `bitrate` at once
+        // (measured), a VBV cap set at start would not follow it.
+        let launch = format!(
+            "x265enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} key-int-max={{gop}} log-level=error \
+             option-string=open-gop=0:repeat-headers=1:slices=1:info=0 ! video/x-h265,profile=main"
+        );
+        return Ok(EncoderDesc { launch, format: "I420", unit: 1000, name: "x265enc", hardware: false });
     }
     let enc = match opts.encoder {
         Encoder::Auto | Encoder::Software if has("x264enc") => Encoder::X264,
