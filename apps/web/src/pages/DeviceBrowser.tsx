@@ -7,16 +7,18 @@ import { Input } from '@/components/ui/input';
 import { canManage, type Device, versionText } from '@/lib/api';
 import { ago, since, who } from '@/lib/format';
 import { usePhone } from '@/lib/media';
+import { tr, useT } from '@/lib/t';
 
 type Filter = 'all' | 'online' | 'in-use' | 'offline';
 type View = 'list' | 'grid';
 const VIEW_KEY = 'rdesk.view';
 
 export function status(d: Device) {
-  if (!d.online) return { key: 'offline' as const, dot: 'bg-line-strong', word: 'Offline', text: `Offline · seen ${ago(d.lastSeen)}` };
-  if (d.active) return { key: 'in-use' as const, dot: 'bg-tally', word: 'In use', text: d.viewers[0] ? `In use by ${who(d.viewers[0])}` : 'In use' };
-  if (d.info.signedOut) return { key: 'online' as const, dot: 'bg-online', word: 'Online', text: 'Online · signed out' };
-  return { key: 'online' as const, dot: 'bg-online', word: 'Online', text: d.onlineSince ? `Online for ${since(d.onlineSince)}` : 'Online' };
+  if (!d.online) return { key: 'offline' as const, dot: 'bg-line-strong', word: tr('status.offline'), text: tr('status.offlineSeen', { ago: ago(d.lastSeen) }) };
+  if (d.active)
+    return { key: 'in-use' as const, dot: 'bg-tally', word: tr('status.inUse'), text: d.viewers[0] ? tr('status.inUseBy', { who: who(d.viewers[0]) }) : tr('status.inUse') };
+  if (d.info.signedOut) return { key: 'online' as const, dot: 'bg-online', word: tr('status.online'), text: tr('status.onlineSignedOut') };
+  return { key: 'online' as const, dot: 'bg-online', word: tr('status.online'), text: d.onlineSince ? tr('status.onlineFor', { time: since(d.onlineSince) }) : tr('status.online') };
 }
 
 const WORD_COLOR = { online: 'text-online', 'in-use': 'text-tally-text', offline: 'text-ink-muted' } as const;
@@ -42,6 +44,7 @@ function machine(d: Device) {
 
 /** The desktops of a workspace: search, filters, and a multiview wall or a list. */
 export default function DeviceBrowser({ devices, onSettings }: { devices: Device[]; onSettings: (d: Device) => void }) {
+  const t = useT();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [tag, setTag] = useState<string | null>(null);
@@ -76,10 +79,10 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
   });
 
   const FILTERS: { key: Filter; label: string; dot?: string }[] = [
-    { key: 'all', label: 'All' },
-    { key: 'online', label: 'Online', dot: 'bg-online' },
-    { key: 'in-use', label: 'In use', dot: 'bg-tally' },
-    { key: 'offline', label: 'Offline', dot: 'bg-line-strong' },
+    { key: 'all', label: t('browse.all') },
+    { key: 'online', label: t('status.online'), dot: 'bg-online' },
+    { key: 'in-use', label: t('status.inUse'), dot: 'bg-tally' },
+    { key: 'offline', label: t('status.offline'), dot: 'bg-line-strong' },
   ];
 
   const chip = (on: boolean) =>
@@ -99,30 +102,30 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
           </button>
         ))}
         {tags.length > 0 && <span className="mx-1 h-5 w-px bg-line" aria-hidden />}
-        {tags.map((t) => (
-          <button key={t} type="button" className={chip(tag === t)} aria-pressed={tag === t} onClick={() => setTag(tag === t ? null : t)}>
-            #{t}
-            {tag === t && <X className="size-3.5" />}
+        {tags.map((x) => (
+          <button key={x} type="button" className={chip(tag === x)} aria-pressed={tag === x} onClick={() => setTag(tag === x ? null : x)}>
+            #{x}
+            {tag === x && <X className="size-3.5" />}
           </button>
         ))}
         </div>
         <span className="flex-1" />
         <div className="relative w-full sm:w-64">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input className="h-10 pl-8 sm:h-9" aria-label="Search desktops" placeholder="Search name, host, address, tag…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Input className="h-10 pl-8 sm:h-9" aria-label={t('browse.search')} placeholder={t('browse.searchPh')} value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
-        <div className="flex gap-0.5 rounded-[10px] bg-surface-sunken p-[3px] max-sm:hidden" role="group" aria-label="View">
+        <div className="flex gap-0.5 rounded-[10px] bg-surface-sunken p-[3px] max-sm:hidden" role="group" aria-label={t('browse.view')}>
           <Button size="sm" variant="ghost" className={`h-[30px] ${view === 'grid' ? 'bg-surface shadow-[0_1px_2px_rgba(11,11,12,0.1)] hover:bg-surface' : 'text-ink-muted'}`} aria-pressed={view === 'grid'} onClick={() => setView('grid')}>
-            <LayoutGrid /> Multiview
+            <LayoutGrid /> {t('browse.multiview')}
           </Button>
           <Button size="sm" variant="ghost" className={`h-[30px] ${view === 'list' ? 'bg-surface shadow-[0_1px_2px_rgba(11,11,12,0.1)] hover:bg-surface' : 'text-ink-muted'}`} aria-pressed={view === 'list'} onClick={() => setView('list')}>
-            <List /> List
+            <List /> {t('browse.list')}
           </Button>
         </div>
       </div>
 
       {shown.length === 0 ? (
-        <p className="py-10 text-center text-sm text-muted-foreground">No desktops match.</p>
+        <p className="py-10 text-center text-sm text-muted-foreground">{t('browse.noMatch')}</p>
       ) : view === 'grid' || phone ? (
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(270px,1fr))] gap-3.5 sm:gap-4">
           {shown.map((d) => (
@@ -145,22 +148,23 @@ export default function DeviceBrowser({ devices, onSettings }: { devices: Device
 }
 
 function Badges({ d }: { d: Device }) {
+  const t = useT();
   return (
     <>
       {d.info.update?.ready ? (
-        <Badge variant="secondary" title="Downloaded; it switches once nobody is connected">
-          Update ready
+        <Badge variant="secondary" title={t('browse.updateReadyTitle')}>
+          {t('browse.updateReady')}
         </Badge>
       ) : (
         d.update?.available && (
-          <Badge variant="secondary" title={`${versionText(d.update.latest!)} is available (Settings: Update now)`}>
-            Update available
+          <Badge variant="secondary" title={t('browse.updateAvailTitle', { version: versionText(d.update.latest!) ?? '' })}>
+            {t('browse.updateAvail')}
           </Badge>
         )
       )}
       {d.info.access === 'link' && (
-        <Badge variant="outline" title="Set to link only on that machine: only its connect link works">
-          Link only
+        <Badge variant="outline" title={t('browse.linkOnlyTitle')}>
+          {t('common.linkOnly')}
         </Badge>
       )}
     </>
@@ -168,29 +172,31 @@ function Badges({ d }: { d: Device }) {
 }
 
 function ConnectButton({ d }: { d: Device }) {
+  const t = useT();
   const linkOnly = d.info.access === 'link';
   return (
     <Button
       size="sm"
       variant={d.online && !linkOnly ? 'live' : 'outline'}
       disabled={!d.online || linkOnly}
-      title={linkOnly ? 'Link only: open it with its connect link' : !d.online ? 'Offline' : d.active ? 'Takes over from the current viewer' : undefined}
+      title={linkOnly ? t('common.linkOnlyTitle') : !d.online ? t('status.offline') : d.active ? t('browse.takesOver') : undefined}
       onClick={() => window.open(`/c/${d.id}`, `rdesk-${d.id}`)}
     >
-      Connect
+      {t('common.connect')}
     </Button>
   );
 }
 
 function Screen({ d }: { d: Device }) {
+  const t = useT();
   const st = status(d);
   if (d.online && d.info.signedOut && !d.active) {
     // The last preview is of a desktop that's gone.
     return (
       <span className="relative grid size-full place-items-center rounded-[10px] bg-video text-center">
         <span className="grid gap-0.5 px-6 max-sm:px-2">
-          <span className="font-mono text-[13px] text-ink-muted">Signed out</span>
-          <span className="text-xs text-ink-muted max-sm:hidden">Connecting starts a new session</span>
+          <span className="font-mono text-[13px] text-ink-muted">{t('common.signedOut')}</span>
+          <span className="text-xs text-ink-muted max-sm:hidden">{t('browse.newSession')}</span>
         </span>
       </span>
     );
@@ -208,9 +214,9 @@ function Screen({ d }: { d: Device }) {
   return (
     <span className={`relative grid size-full place-items-center rounded-[10px] text-center ${d.online ? 'bg-video' : 'bg-surface-sunken'}`}>
       <span className="grid gap-0.5 px-6 max-sm:px-2">
-        <span className="font-mono text-[13px] text-ink-muted">{d.online ? 'No preview' : 'No signal'}</span>
+        <span className="font-mono text-[13px] text-ink-muted">{d.online ? t('browse.noPreview') : t('browse.noSignal')}</span>
         <span className="text-xs text-ink-muted max-sm:hidden">
-          {d.online ? (canManage(d.role) ? 'Turn on previews in Settings' : 'Previews are off') : st.text}
+          {d.online ? (canManage(d.role) ? t('browse.turnOnPreviews') : t('browse.previewsOff')) : st.text}
         </span>
       </span>
     </span>
@@ -218,6 +224,7 @@ function Screen({ d }: { d: Device }) {
 }
 
 function Tile({ d, onSettings }: { d: Device; onSettings: (d: Device) => void }) {
+  const t = useT();
   const st = status(d);
   const v = d.viewers[0];
   return (
@@ -226,13 +233,13 @@ function Tile({ d, onSettings }: { d: Device; onSettings: (d: Device) => void })
         d.active ? 'border-tally ring-2 ring-tally' : 'border-line'
       }`}
     >
-      <Link to={`/desktops/${d.id}`} className="relative m-2 mb-0 block aspect-[16/10] overflow-hidden rounded-[10px] max-sm:mb-2 max-sm:aspect-auto max-sm:min-h-[88px]" aria-label={`${d.name} details`}>
+      <Link to={`/desktops/${d.id}`} className="relative m-2 mb-0 block aspect-[16/10] overflow-hidden rounded-[10px] max-sm:mb-2 max-sm:aspect-auto max-sm:min-h-[88px]" aria-label={t('browse.detailsOf', { name: d.name })}>
         <Screen d={d} />
         {d.active && v && (
           <span className="absolute top-2 left-2 inline-flex h-[22px] max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full bg-tally px-2.5 text-[11.5px] font-semibold text-on-tally">
             <span className="size-1.5 shrink-0 rounded-full bg-on-tally" aria-hidden />
             <span className="truncate">
-              Live<span className="max-sm:hidden"> · {v.email ?? who(v)} · {since(v.since)}</span>
+              {t('browse.live')}<span className="max-sm:hidden"> · {v.email ?? who(v)} · {since(v.since)}</span>
             </span>
           </span>
         )}
@@ -247,9 +254,9 @@ function Tile({ d, onSettings }: { d: Device; onSettings: (d: Device) => void })
           <Link to={`/desktops/${d.id}`} className={`min-w-0 truncate text-base font-bold hover:underline hover:decoration-tally hover:decoration-2 hover:underline-offset-4 ${d.online ? '' : 'text-ink-muted'}`}>
             {d.name}
           </Link>
-          {d.tags.slice(0, 2).map((t) => (
-            <Badge key={t} variant="outline" className="shrink-0 text-muted-foreground max-sm:hidden">
-              {t}
+          {d.tags.slice(0, 2).map((x) => (
+            <Badge key={x} variant="outline" className="shrink-0 text-muted-foreground max-sm:hidden">
+              {x}
             </Badge>
           ))}
           <span className="flex-1" />
@@ -261,7 +268,7 @@ function Tile({ d, onSettings }: { d: Device; onSettings: (d: Device) => void })
         <span className={`truncate font-mono text-[11px] sm:hidden ${WORD_COLOR[st.key]}`}>{st.text}</span>
         <div className="flex min-w-0 items-center gap-2 border-t border-surface-sunken pt-2.5 max-sm:flex-row-reverse max-sm:justify-end max-sm:border-0 max-sm:pt-0">
           <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink-muted max-sm:hidden">{machine(d) || st.text}</span>
-          <Button variant="ghost" size="icon-sm" aria-label={`${canManage(d.role) ? 'Settings' : 'Details'} for ${d.name}`} title={canManage(d.role) ? 'Settings' : 'Details'} onClick={() => onSettings(d)}>
+          <Button variant="ghost" size="icon-sm" aria-label={t(canManage(d.role) ? 'browse.settingsFor' : 'browse.detailsFor', { name: d.name })} title={t(canManage(d.role) ? 'common.settings' : 'common.details')} onClick={() => onSettings(d)}>
             <Settings2 />
           </Button>
           <ConnectButton d={d} />
@@ -277,6 +284,7 @@ function Tile({ d, onSettings }: { d: Device; onSettings: (d: Device) => void })
 }
 
 function ListRow({ d, onSettings }: { d: Device; onSettings: (d: Device) => void }) {
+  const t = useT();
   const st = status(d);
   const meta = [
     d.info.hostname && d.info.hostname !== d.name ? d.info.hostname : null,
@@ -294,9 +302,9 @@ function ListRow({ d, onSettings }: { d: Device; onSettings: (d: Device) => void
           </Link>
           <span className={`text-[13px] font-medium ${WORD_COLOR[st.key]}`}>{st.text}</span>
           <Badges d={d} />
-          {d.tags.map((t) => (
-            <Badge key={t} variant="outline" className="text-muted-foreground">
-              {t}
+          {d.tags.map((x) => (
+            <Badge key={x} variant="outline" className="text-muted-foreground">
+              {x}
             </Badge>
           ))}
         </div>
@@ -308,7 +316,7 @@ function ListRow({ d, onSettings }: { d: Device; onSettings: (d: Device) => void
       </div>
       <div className="flex items-center gap-2 pl-5 sm:pl-0">
         <Button variant="ghost" size="sm" onClick={() => onSettings(d)}>
-          <Settings2 /> {canManage(d.role) ? 'Settings' : 'Details'}
+          <Settings2 /> {t(canManage(d.role) ? 'common.settings' : 'common.details')}
         </Button>
         <ConnectButton d={d} />
       </div>

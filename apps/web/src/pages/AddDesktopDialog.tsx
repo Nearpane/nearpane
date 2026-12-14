@@ -6,6 +6,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { api, type Device } from '@/lib/api';
+import { useT } from '@/lib/t';
 
 export interface AgentSetup {
   downloads: { platform: string; version: string; commit: string; file: string; size: number; sha256: string; url: string }[];
@@ -56,6 +57,7 @@ export function installCommand(os: Os, token: string, setup: AgentSetup | null, 
 }
 
 function CommandBox({ text }: { text: string }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex items-start gap-2 rounded-xl bg-[#111113] p-3.5 pl-4 text-[#e8e8ea]">
@@ -63,7 +65,7 @@ function CommandBox({ text }: { text: string }) {
       <Button
         variant="live"
         size="icon-sm"
-        aria-label="Copy"
+        aria-label={t('common.copy')}
         onClick={async () => {
           await navigator.clipboard.writeText(text).catch(() => {});
           setCopied(true);
@@ -89,6 +91,7 @@ export default function AddDesktopDialog({
   /** Where the new desktop goes. */
   workspaceId: string;
 }) {
+  const t = useT();
   const [token, setToken] = useState('');
   const [error, setError] = useState('');
   const [setup, setSetup] = useState<AgentSetup | null>(null);
@@ -105,14 +108,14 @@ export default function AddDesktopDialog({
   }, [open, workspaceId]);
 
   const offered = (os: Os) => setup?.downloads.find((d) => d.platform === PLATFORM[os]);
-  const cmd = (os: Os) => (token ? installCommand(os, token, setup, headless) : 'Creating a token…');
+  const cmd = (os: Os) => (token ? installCommand(os, token, setup, headless) : t('add.creatingToken'));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>Add a desktop</DialogTitle>
-          <DialogDescription>Run this on the machine to share. The token works once, for an hour.</DialogDescription>
+          <DialogTitle>{t('add.title')}</DialogTitle>
+          <DialogDescription>{t('add.desc')}</DialogDescription>
         </DialogHeader>
         {error ? (
           <p role="alert" className="text-sm text-destructive">
@@ -127,45 +130,42 @@ export default function AddDesktopDialog({
             <TabsContent value="linux" className="grid gap-2 text-sm text-muted-foreground">
               <p>
                 {offered('linux')
-                  ? `In a terminal on that machine (downloads agent v${offered('linux')!.version} from this server):`
-                  : 'Download rdesk-agent-linux-x86_64 (this server offers no agent yet), then in that folder:'}
+                  ? t('add.linuxOffered', { version: offered('linux')!.version })
+                  : t('add.linuxManual')}
               </p>
               <CommandBox text={cmd('linux')} />
               <div className="flex items-center gap-2">
                 <Switch id="add-headless" checked={headless} onCheckedChange={setHeadless} />
                 <Label htmlFor="add-headless" className="text-xs font-normal">
-                  It’s a server without a desktop: install a headless one (Xorg + XFCE)
+                  {t('add.headless')}
                 </Label>
               </div>
-              <p className="text-xs">Already installed? Run it again; it keeps the device and adds it to this workspace.</p>
+              <p className="text-xs">{t('add.again')}</p>
             </TabsContent>
             <TabsContent value="windows" className="grid gap-2 text-sm text-muted-foreground">
               <p>
                 {offered('windows')
-                  ? `In PowerShell as Administrator (downloads agent v${offered('windows')!.version} from this server):`
-                  : 'Unzip rdesk-agent-windows-x86_64.zip (this server offers no agent yet), then in PowerShell as Administrator, in that folder:'}
+                  ? t('add.winOffered', { version: offered('windows')!.version })
+                  : t('add.winManual')}
               </p>
               <CommandBox text={cmd('windows')} />
-              <p className="text-xs">It installs a service that starts with Windows and also shows the lock screen and sign-in.</p>
+              <p className="text-xs">{t('add.winService')}</p>
             </TabsContent>
           </Tabs>
         )}
         {setup?.ca && (
-          <p className="text-xs text-muted-foreground">
-            This server uses its own certificate authority; the command gives the agent its certificate, and checks the download’s
-            fingerprint instead of HTTPS.
-          </p>
+          <p className="text-xs text-muted-foreground">{t('add.ca')}</p>
         )}
         {joined ? (
-          <p className="text-sm text-online">✓ {joined.name} joined this workspace.</p>
+          <p className="text-sm text-online">{t('add.joined', { name: joined.name })}</p>
         ) : (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
-            <span className="live-pulse size-2 rounded-full bg-tally" /> Waiting for the desktop to connect…
+            <span className="live-pulse size-2 rounded-full bg-tally" /> {t('add.waiting')}
           </p>
         )}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            {joined ? 'Done' : 'Close'}
+            {t(joined ? 'common.done' : 'common.close')}
           </Button>
         </DialogFooter>
       </DialogContent>

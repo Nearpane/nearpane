@@ -3,7 +3,7 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from
 import { Link, useNavigate, useParams } from 'react-router';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
-import AppShell from '@/components/AppShell';
+import AppShell, { wsLabel } from '@/components/AppShell';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -13,6 +13,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiError, api, canManage, type Connection, type Device, type Share, type Workspace, versionText } from '@/lib/api';
 import { ago, browser, bytes, dateTime, duration, since, who } from '@/lib/format';
+import { fmt } from '@/lib/i18n';
+import { tr, useT } from '@/lib/t';
+import { lifetime } from './ActivityPage';
 import SettingsDialog from './SettingsDialog';
 
 const REFRESH_MS = 5000;
@@ -41,12 +44,13 @@ function Meter({ used, total }: { used?: number; total?: number }) {
 }
 
 function statusOf(d: Device) {
-  if (!d.online) return { dot: 'bg-muted-foreground/50', text: 'Offline' };
-  if (d.active) return { dot: 'bg-tally', text: 'In use' };
-  return { dot: 'bg-online', text: 'Online' };
+  if (!d.online) return { dot: 'bg-muted-foreground/50', text: tr('status.offline') };
+  if (d.active) return { dot: 'bg-tally', text: tr('status.inUse') };
+  return { dot: 'bg-online', text: tr('status.online') };
 }
 
 export default function DesktopPage() {
+  const t = useT();
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const [device, setDevice] = useState<Device | null>(null);
@@ -98,35 +102,40 @@ export default function DesktopPage() {
             <div className="flex flex-wrap items-center gap-2.5">
               <span className={`size-2.5 shrink-0 rounded-full max-sm:hidden ${st.dot}`} aria-hidden />
               <h1 className="display max-w-full truncate text-[28px] sm:text-[34px]">{device.name}</h1>
-              {linkOnly && <Badge variant="outline">Link only</Badge>}
-              {device.tags.map((t) => (
-                <Badge key={t} variant="secondary">
-                  {t}
+              {linkOnly && <Badge variant="outline">{t('common.linkOnly')}</Badge>}
+              {device.tags.map((x) => (
+                <Badge key={x} variant="secondary">
+                  {x}
                 </Badge>
               ))}
             </div>
             <p className="mt-1 text-sm text-muted-foreground sm:pl-5">
               {!device.online
-                ? `Offline · last seen ${ago(device.lastSeen)}`
+                ? t('desk.lastSeen', { ago: ago(device.lastSeen) })
                 : device.active && device.viewers[0]
-                  ? `In use by ${who(device.viewers[0])} for ${since(device.viewers[0].since)}`
-                  : `${st.text}${device.onlineSince ? ` for ${since(device.onlineSince)}` : ''}`}
+                  ? t('desk.inUseBy', { who: who(device.viewers[0]), time: since(device.viewers[0].since) })
+                  : device.onlineSince
+                    ? t('desk.statusFor', { status: st.text, time: since(device.onlineSince) })
+                    : st.text}
               {' · '}
-              {device.workspace.name}
+              {(() => {
+                const w = workspaces.find((x) => x.id === device.workspace.id);
+                return w ? wsLabel(w) : device.workspace.name;
+              })()}
             </p>
           </div>
           <div className="flex gap-2 max-sm:hidden">
             <Button variant="outline" size="lg" onClick={() => setEditing(true)}>
-              <Settings2 /> {manage ? 'Settings' : 'Details'}
+              <Settings2 /> {t(manage ? 'common.settings' : 'common.details')}
             </Button>
             <Button
               variant="live"
               size="lg"
               disabled={!device.online || linkOnly}
-              title={linkOnly ? 'Link only: open it with its connect link' : device.online ? undefined : 'Offline'}
+              title={linkOnly ? t('common.linkOnlyTitle') : device.online ? undefined : t('status.offline')}
               onClick={() => window.open(`/c/${device.id}`, `rdesk-${device.id}`)}
             >
-              Connect
+              {t('common.connect')}
             </Button>
           </div>
         </div>
@@ -138,12 +147,12 @@ export default function DesktopPage() {
 
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList className="max-sm:-mx-4 max-sm:w-[calc(100%+2rem)] max-sm:justify-start max-sm:overflow-x-auto max-sm:px-4 max-sm:[scrollbar-width:none]">
-            <TabsTrigger value="overview">Overview</TabsTrigger>
+            <TabsTrigger value="overview">{t('desk.overview')}</TabsTrigger>
             <TabsTrigger value="sessions">
-              Sessions{device.viewers.length ? ` (${device.viewers.length})` : ''}
+              {t('desk.sessions')}{device.viewers.length ? ` (${device.viewers.length})` : ''}
             </TabsTrigger>
-            {manage && <TabsTrigger value="sharing">Sharing</TabsTrigger>}
-            {manage && <TabsTrigger value="actions">Actions</TabsTrigger>}
+            {manage && <TabsTrigger value="sharing">{t('desk.sharing')}</TabsTrigger>}
+            {manage && <TabsTrigger value="actions">{t('desk.actions')}</TabsTrigger>}
           </TabsList>
           <TabsContent value="overview" className="mt-4">
             <Overview device={device} />
@@ -167,11 +176,11 @@ export default function DesktopPage() {
         <div className="sticky bottom-0 z-10 -mx-4 mt-6 grid grid-cols-[auto_1fr] gap-2.5 border-t border-line bg-canvas/90 px-4 backdrop-blur-md pt-3 pb-[max(16px,env(safe-area-inset-bottom))] sm:hidden">
           {manage ? (
             <Button variant="outline" className="h-[52px] px-5" onClick={() => setTab('sharing')}>
-              <Link2 /> Share
+              <Link2 /> {t('desk.share')}
             </Button>
           ) : (
             <Button variant="outline" className="h-[52px] px-5" onClick={() => setEditing(true)}>
-              <Settings2 /> Details
+              <Settings2 /> {t('common.details')}
             </Button>
           )}
           <Button
@@ -180,7 +189,7 @@ export default function DesktopPage() {
             disabled={!device.online || linkOnly}
             onClick={() => window.open(`/c/${device.id}`, `rdesk-${device.id}`)}
           >
-            Connect →
+            {t('desk.connectArrow')}
           </Button>
         </div>
         <div className="h-6 max-sm:hidden" />
@@ -199,84 +208,87 @@ export default function DesktopPage() {
 }
 
 function BackLink() {
+  const t = useT();
   return (
     <Button variant="ghost" size="sm" asChild className="-ml-2">
       <Link to="/">
-        <ArrowLeft /> Desktops
+        <ArrowLeft /> {t('nav.desktops')}
       </Link>
     </Button>
   );
 }
 
 function Overview({ device: d }: { device: Device }) {
+  const t = useT();
   const s = d.info.system ?? {};
   return (
     <div className="grid gap-4 md:grid-cols-2">
       {d.online && d.info.signedOut && !d.active ? (
         <Card className="md:col-span-2 grid h-40 place-items-center bg-black text-center">
           <div className="grid gap-1">
-            <p className="font-medium text-white/80">Signed out</p>
-            <p className="text-sm text-white/60">Nobody is signed in. Connecting starts a new desktop session.</p>
+            <p className="font-medium text-white/80">{t('common.signedOut')}</p>
+            <p className="text-sm text-white/60">{t('desk.signedOutDesc')}</p>
           </div>
         </Card>
       ) : d.thumbnailAt && (
         <Card className="md:col-span-2 py-0 overflow-hidden">
           <img
             src={`/api/devices/${d.id}/thumbnail?t=${encodeURIComponent(d.thumbnailAt)}`}
-            alt={`Screen of ${d.name}`}
+            alt={t('desk.screenOf', { name: d.name })}
             className="max-h-80 w-full bg-black object-contain"
           />
-          <p className="px-4 pb-3 text-xs text-muted-foreground">Screen preview, {ago(d.thumbnailAt)}</p>
+          <p className="px-4 pb-3 text-xs text-muted-foreground">{t('desk.preview', { ago: ago(d.thumbnailAt) })}</p>
         </Card>
       )}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">System</CardTitle>
+          <CardTitle className="text-base">{t('desk.system')}</CardTitle>
         </CardHeader>
         <CardContent className="divide-y">
-          <Row label="Operating system">{[s.osName, s.osVersion].filter(Boolean).join(' ') || d.info.os || '—'}</Row>
-          {s.kernel && <Row label="Kernel">{s.kernel}</Row>}
-          <Row label="Processor">{s.cpu ? `${s.cpu}${s.cores ? ` · ${s.cores} cores` : ''}` : '—'}</Row>
-          <Row label="Memory">
+          <Row label={t('desk.os')}>{[s.osName, s.osVersion].filter(Boolean).join(' ') || d.info.os || '—'}</Row>
+          {s.kernel && <Row label={t('desk.kernel')}>{s.kernel}</Row>}
+          <Row label={t('desk.cpu')}>{s.cpu ? `${s.cpu}${s.cores ? ` · ${t('desk.cores', { n: s.cores })}` : ''}` : '—'}</Row>
+          <Row label={t('desk.memory')}>
             <Meter used={s.memUsed} total={s.memTotal} />
           </Row>
-          <Row label="Disk">
+          <Row label={t('desk.disk')}>
             <Meter used={s.diskTotal !== undefined && s.diskFree !== undefined ? s.diskTotal - s.diskFree : undefined} total={s.diskTotal} />
           </Row>
-          <Row label="Up for">{s.uptime !== undefined ? duration(s.uptime) : '—'}</Row>
-          {s.user && <Row label="Signed in">{s.user}</Row>}
+          <Row label={t('desk.uptime')}>{s.uptime !== undefined ? duration(s.uptime) : '—'}</Row>
+          {s.user && <Row label={t('desk.signedIn')}>{s.user}</Row>}
         </CardContent>
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Agent and network</CardTitle>
+          <CardTitle className="text-base">{t('desk.agentNet')}</CardTitle>
         </CardHeader>
         <CardContent className="divide-y">
-          <Row label="Hostname">{d.info.hostname ?? '—'}</Row>
-          <Row label="Screen">
+          <Row label={t('desk.hostname')}>{d.info.hostname ?? '—'}</Row>
+          <Row label={t('desk.screen')}>
             {[d.info.desktop, d.info.screen ? `${d.info.screen[0]}×${d.info.screen[1]}` : null].filter(Boolean).join(' · ') || '—'}
             {d.info.notice && <div className="mt-1 text-sm text-amber-600 dark:text-amber-400">{d.info.notice}</div>}
           </Row>
-          <Row label="Local addresses">{s.ips?.length ? s.ips.join(', ') : '—'}</Row>
-          <Row label="Public address">{d.agentIp ?? '—'}</Row>
-          <Row label="Agent">
+          <Row label={t('desk.localIps')}>{s.ips?.length ? s.ips.join(', ') : '—'}</Row>
+          <Row label={t('desk.publicIp')}>{d.agentIp ?? '—'}</Row>
+          <Row label={t('desk.agent')}>
             {versionText(d.info) ?? '—'}
-            {d.update.available && <span className="text-muted-foreground"> (update: {versionText(d.update.latest!)})</span>}
+            {d.update.available && <span className="text-muted-foreground">{t('desk.updateTo', { version: versionText(d.update.latest!) ?? '' })}</span>}
           </Row>
-          <Row label="Access">{d.info.access === 'link' ? 'Connect link only' : 'Account members and the connect link'}</Row>
-          <Row label="Device id">
+          <Row label={t('desk.access')}>{t(d.info.access === 'link' ? 'desk.accessLink' : 'desk.accessAccount')}</Row>
+          <Row label={t('desk.deviceId')}>
             <code className="text-xs">{d.id}</code>
           </Row>
         </CardContent>
       </Card>
       {!d.info.system && d.online && (
-        <p className="text-xs text-muted-foreground md:col-span-2">This agent doesn’t report system details yet; update it to see them.</p>
+        <p className="text-xs text-muted-foreground md:col-span-2">{t('desk.noSystem')}</p>
       )}
     </div>
   );
 }
 
 function Sessions({ device: d, manage, onChange }: { device: Device; manage: boolean; onChange: () => void }) {
+  const t = useT();
   const [history, setHistory] = useState<Connection[] | null>(null);
   const [more, setMore] = useState(true);
   const live = d.viewers.map((v) => v.sid).join();
@@ -300,7 +312,7 @@ function Sessions({ device: d, manage, onChange }: { device: Device; manage: boo
   async function disconnect(sid: string) {
     try {
       await api('DELETE', `/api/devices/${d.id}/sessions/${sid}`, {});
-      toast.success('Disconnected');
+      toast.success(tr('desk.disconnected'));
       onChange();
     } catch (e) {
       toast.error((e as Error).message);
@@ -311,11 +323,11 @@ function Sessions({ device: d, manage, onChange }: { device: Device; manage: boo
     <div className="grid gap-4">
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Connected now</CardTitle>
+          <CardTitle className="text-base">{t('desk.connectedNow')}</CardTitle>
         </CardHeader>
         <CardContent>
           {d.viewers.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Nobody.</p>
+            <p className="text-sm text-muted-foreground">{t('desk.nobody')}</p>
           ) : (
             <ul className="divide-y">
               {d.viewers.map((v) => (
@@ -323,12 +335,12 @@ function Sessions({ device: d, manage, onChange }: { device: Device; manage: boo
                   <div className="min-w-0 text-sm">
                     <div className="font-medium">{who(v)}</div>
                     <div className="text-xs text-muted-foreground">
-                      {browser(v.userAgent)} · {v.ip} · for {since(v.since)}
+                      {t('desk.viewerMeta', { browser: browser(v.userAgent), ip: v.ip, time: since(v.since) })}
                     </div>
                   </div>
                   {manage && (
                     <Button size="sm" variant="outline" onClick={() => disconnect(v.sid)}>
-                      <X /> Disconnect
+                      <X /> {t('desk.disconnect')}
                     </Button>
                   )}
                 </li>
@@ -339,13 +351,13 @@ function Sessions({ device: d, manage, onChange }: { device: Device; manage: boo
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">History</CardTitle>
+          <CardTitle className="text-base">{t('desk.history')}</CardTitle>
         </CardHeader>
         <CardContent>
           {history === null ? (
-            <p className="text-sm text-muted-foreground">Loading…</p>
+            <p className="text-sm text-muted-foreground">{t('common.loading')}</p>
           ) : history.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No sessions yet.</p>
+            <p className="text-sm text-muted-foreground">{t('desk.noSessions')}</p>
           ) : (
             <ul className="divide-y">
               {history.map((c) => (
@@ -354,12 +366,12 @@ function Sessions({ device: d, manage, onChange }: { device: Device; manage: boo
                     <div className="font-medium">{who(c)}</div>
                     <div className="text-xs text-muted-foreground">
                       {browser(c.userAgent)} · {c.ip}
-                      {c.path === 'relay' ? ` · via relay, ${bytes(c.bytes)}` : c.path === 'direct' ? ' · direct' : ''}
+                      {c.path === 'relay' ? t('desk.viaRelay', { bytes: bytes(c.bytes) }) : c.path === 'direct' ? t('desk.direct') : ''}
                       {c.endReason && c.endReason !== 'closed' ? ` · ${c.endReason}` : ''}
                     </div>
                   </div>
                   <div className="text-xs text-muted-foreground">
-                    {dateTime(c.startedAt)} · {c.endedAt ? since(c.startedAt, c.endedAt) : 'now'}
+                    {dateTime(c.startedAt)} · {c.endedAt ? since(c.startedAt, c.endedAt) : t('desk.now')}
                   </div>
                 </li>
               ))}
@@ -367,7 +379,7 @@ function Sessions({ device: d, manage, onChange }: { device: Device; manage: boo
           )}
           {history && more && (
             <Button variant="ghost" size="sm" className="mt-2" onClick={() => load(history[history.length - 1]?.startedAt)}>
-              Show older
+              {t('common.showOlder')}
             </Button>
           )}
         </CardContent>
@@ -376,14 +388,10 @@ function Sessions({ device: d, manage, onChange }: { device: Device; manage: boo
   );
 }
 
-const LIFETIMES = [
-  { hours: 1, label: '1 hour' },
-  { hours: 8, label: '8 hours' },
-  { hours: 24, label: '1 day' },
-  { hours: 168, label: '7 days' },
-];
+const LIFETIMES = [1, 8, 24, 168];
 
 function Sharing({ device: d }: { device: Device }) {
+  const t = useT();
   const [shares, setShares] = useState<Share[] | null>(null);
   const [label, setLabel] = useState('');
   const [hours, setHours] = useState('8');
@@ -413,7 +421,7 @@ function Sharing({ device: d }: { device: Device }) {
   async function revoke(id: string) {
     try {
       await api('DELETE', `/api/devices/${d.id}/shares/${id}`, {});
-      toast.success('Link revoked');
+      toast.success(tr('desk.linkRevoked'));
       void load();
     } catch (err) {
       toast.error((err as Error).message);
@@ -422,9 +430,7 @@ function Sharing({ device: d }: { device: Device }) {
 
   if (d.info.access === 'link') {
     return (
-      <p className="text-sm text-muted-foreground">
-        This desktop accepts only its own connect link (set on that machine with <code>rdesk-agent access link-only</code>), so share links can’t work.
-      </p>
+      <p className="text-sm text-muted-foreground">{fmt(t('desk.linkOnlyShare'), { cmd: <code>rdesk-agent access link-only</code> })}</p>
     );
   }
 
@@ -432,39 +438,37 @@ function Sharing({ device: d }: { device: Device }) {
     <div className="grid gap-4">
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">New share link</CardTitle>
+          <CardTitle className="text-base">{t('desk.newShare')}</CardTitle>
         </CardHeader>
         <CardContent>
-          <p className="mb-3 text-sm text-muted-foreground">
-            Anyone with the link can see and control this desktop until it expires, without an account. Revoke it to end their session.
-          </p>
+          <p className="mb-3 text-sm text-muted-foreground">{t('desk.shareDesc')}</p>
           <form onSubmit={create} className="flex flex-wrap items-end gap-2">
             <div className="grid min-w-48 flex-1 gap-1.5">
-              <Label htmlFor="share-label">For</Label>
-              <Input id="share-label" placeholder="e.g. Support call with Sam" maxLength={60} value={label} onChange={(e) => setLabel(e.target.value)} />
+              <Label htmlFor="share-label">{t('desk.shareFor')}</Label>
+              <Input id="share-label" placeholder={t('desk.sharePh')} maxLength={60} value={label} onChange={(e) => setLabel(e.target.value)} />
             </div>
             <div className="grid gap-1.5">
-              <Label>Expires after</Label>
+              <Label>{t('desk.expiresAfter')}</Label>
               <Select value={hours} onValueChange={setHours}>
                 <SelectTrigger className="w-32">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {LIFETIMES.map((l) => (
-                    <SelectItem key={l.hours} value={String(l.hours)}>
-                      {l.label}
+                  {LIFETIMES.map((h) => (
+                    <SelectItem key={h} value={String(h)}>
+                      {lifetime(h)}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
             <Button type="submit" disabled={!label.trim()}>
-              <Link2 /> Create link
+              <Link2 /> {t('common.createLink')}
             </Button>
           </form>
           {created && (
             <div className="mt-3 rounded-lg border bg-muted/40 p-3">
-              <p className="mb-2 text-xs text-muted-foreground">Link for “{created.label}” (shown once; copy it now):</p>
+              <p className="mb-2 text-xs text-muted-foreground">{t('desk.shownOnce', { label: created.label })}</p>
               <div className="flex items-center gap-2">
                 <code className="min-w-0 flex-1 break-all text-xs">{created.url}</code>
                 <Button
@@ -474,7 +478,7 @@ function Sharing({ device: d }: { device: Device }) {
                     void navigator.clipboard.writeText(created.url).then(() => setCopied(true));
                   }}
                 >
-                  {copied ? <Check /> : <Copy />} {copied ? 'Copied' : 'Copy'}
+                  {copied ? <Check /> : <Copy />} {t(copied ? 'common.copied' : 'common.copy')}
                 </Button>
               </div>
             </div>
@@ -483,16 +487,16 @@ function Sharing({ device: d }: { device: Device }) {
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Links</CardTitle>
+          <CardTitle className="text-base">{t('desk.links')}</CardTitle>
         </CardHeader>
         <CardContent>
           {!shares?.length ? (
-            <p className="text-sm text-muted-foreground">None.</p>
+            <p className="text-sm text-muted-foreground">{t('desk.none')}</p>
           ) : (
             <ul className="divide-y">
               {shares.map((s) => {
                 const expired = new Date(s.expiresAt) <= new Date();
-                const state = s.revokedAt ? 'Revoked' : expired ? 'Expired' : `Expires ${dateTime(s.expiresAt)}`;
+                const state = s.revokedAt ? t('desk.revoked') : expired ? t('desk.expired') : t('desk.expires', { date: dateTime(s.expiresAt) });
                 return (
                   <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                     <div className="min-w-0 text-sm">
@@ -500,17 +504,17 @@ function Sharing({ device: d }: { device: Device }) {
                         {s.label}
                         {s.viewing > 0 && (
                           <Badge variant="secondary" className="ml-2">
-                            In use
+                            {t('status.inUse')}
                           </Badge>
                         )}
                       </div>
                       <div className="text-xs text-muted-foreground">
-                        {state} · {s.sessions} session{s.sessions === 1 ? '' : 's'} · by {s.createdBy ?? 'someone'}
+                        {t('desk.shareMeta', { state, sessions: t('dash.sessions', { n: s.sessions }), who: s.createdBy ?? t('desk.someone') })}
                       </div>
                     </div>
                     {!s.revokedAt && !expired && (
                       <Button size="sm" variant="outline" onClick={() => revoke(s.id)}>
-                        Revoke
+                        {t('common.revoke')}
                       </Button>
                     )}
                   </li>
@@ -525,13 +529,14 @@ function Sharing({ device: d }: { device: Device }) {
 }
 
 const ACTIONS = [
-  { action: 'message', icon: MessageSquare, label: 'Send a message', detail: 'Shows a message to whoever is at the desktop.' },
-  { action: 'lock', icon: Lock, label: 'Lock the screen', detail: 'Locks the signed-in session; viewers then see the lock screen.' },
-  { action: 'restart-agent', icon: RotateCw, label: 'Restart the agent', detail: 'Ends sessions; the agent is back within seconds.' },
-  { action: 'reboot', icon: Power, label: 'Restart the computer', detail: 'Restarts the whole machine. Unsaved work there is lost.' },
+  { action: 'message', icon: MessageSquare, label: 'desk.a.message', detail: 'desk.a.messageDetail' },
+  { action: 'lock', icon: Lock, label: 'desk.a.lock', detail: 'desk.a.lockDetail' },
+  { action: 'restart-agent', icon: RotateCw, label: 'desk.a.restartAgent', detail: 'desk.a.restartAgentDetail' },
+  { action: 'reboot', icon: Power, label: 'desk.a.reboot', detail: 'desk.a.rebootDetail' },
 ] as const;
 
 function Actions({ device: d }: { device: Device }) {
+  const t = useT();
   const [busy, setBusy] = useState('');
   const [confirm, setConfirm] = useState<(typeof ACTIONS)[number] | null>(null);
   const [text, setText] = useState('');
@@ -541,7 +546,7 @@ function Actions({ device: d }: { device: Device }) {
     setBusy(action);
     try {
       await api('POST', `/api/devices/${d.id}/actions`, { action, ...body });
-      toast.success('Done');
+      toast.success(tr('common.doneToast'));
       setConfirm(null);
       setText('');
     } catch (e) {
@@ -561,13 +566,13 @@ function Actions({ device: d }: { device: Device }) {
               <CardContent className="flex items-start gap-3">
                 <a.icon className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
                 <div className="min-w-0 flex-1">
-                  <div className="font-medium">{a.label}</div>
+                  <div className="font-medium">{t(a.label)}</div>
                   <p className="text-xs text-muted-foreground">
-                    {supported ? a.detail : d.online ? 'Not available on this desktop (its agent or platform doesn’t support it).' : 'The desktop is offline.'}
+                    {supported ? t(a.detail) : t(d.online ? 'desk.notAvailable' : 'desk.isOffline')}
                   </p>
                 </div>
                 <Button size="sm" variant="outline" disabled={!d.online || !supported || !!busy} onClick={() => setConfirm(a)}>
-                  {a.action === 'message' ? 'Write…' : 'Run…'}
+                  {t(a.action === 'message' ? 'desk.write' : 'desk.run')}
                 </Button>
               </CardContent>
             </Card>
@@ -585,9 +590,9 @@ function Actions({ device: d }: { device: Device }) {
           >
             <DialogHeader>
               <DialogTitle>
-                {confirm?.label} · {d.name}
+                {confirm && t(confirm.label)} · {d.name}
               </DialogTitle>
-              <DialogDescription>{confirm?.detail}</DialogDescription>
+              <DialogDescription>{confirm && t(confirm.detail)}</DialogDescription>
             </DialogHeader>
             {confirm?.action === 'message' && (
               <textarea
@@ -595,21 +600,21 @@ function Actions({ device: d }: { device: Device }) {
                 maxLength={500}
                 rows={4}
                 className="w-full rounded-md border bg-transparent px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                placeholder="e.g. I’m installing updates on this machine, back in 10 minutes."
+                placeholder={t('desk.messagePh')}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
               />
             )}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setConfirm(null)}>
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button
                 type="submit"
                 variant={confirm?.action === 'reboot' ? 'destructive' : 'default'}
                 disabled={!!busy || (confirm?.action === 'message' && !text.trim())}
               >
-                {confirm?.action === 'message' ? 'Send' : confirm?.label}
+                {confirm?.action === 'message' ? t('desk.send') : confirm && t(confirm.label)}
               </Button>
             </DialogFooter>
           </form>

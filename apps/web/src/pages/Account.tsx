@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import AppShell from '@/components/AppShell';
+import { LangSwitch } from '@/components/LangSwitch';
 import PlanCard from '@/components/PlanCard';
 import RelayCard from '@/components/RelayCard';
 import { Button } from '@/components/ui/button';
@@ -12,6 +13,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ApiError, api, type User, type Workspace } from '@/lib/api';
 import { ago, browser } from '@/lib/format';
+import { fmt, setLang, useCurrentLang } from '@/lib/i18n';
+import { tr, useT } from '@/lib/t';
 
 interface LoginSession {
   id: string;
@@ -31,7 +34,11 @@ function Field({ id, label, children }: { id: string; label: string; children: R
   );
 }
 
+const MIN_PASSWORD = 10;
+
 export default function Account() {
+  const t = useT();
+  const lang = useCurrentLang();
   const navigate = useNavigate();
   const [user, setUser] = useState<User | null>(null);
   const [personal, setPersonal] = useState<Workspace | null>(null);
@@ -79,18 +86,28 @@ export default function Account() {
     <AppShell>
       <main className="mx-auto grid max-w-2xl gap-5 px-4 py-6 sm:px-6 lg:py-8">
         <div>
-          <h1 className="display text-[30px] sm:text-[34px]">Account</h1>
+          <h1 className="display text-[30px] sm:text-[34px]">{t('nav.account')}</h1>
           <p className="text-sm text-muted-foreground">{user.email}</p>
         </div>
 
         {personal && <PlanCard workspaceId={personal.id} manage personal />}
 
+        <Card>
+          <CardHeader className="flex flex-wrap items-center justify-between gap-3">
+            <div className="grid gap-1">
+              <CardTitle className="text-base">{t('common.language')}</CardTitle>
+              <CardDescription>{t('acct.languageDesc')}</CardDescription>
+            </div>
+            <LangSwitch lang={lang} onChange={setLang} />
+          </CardHeader>
+        </Card>
+
         <RelayCard />
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Signed-in browsers</CardTitle>
-            <CardDescription>Sign out any you don’t recognise, then change your password.</CardDescription>
+            <CardTitle className="text-base">{t('acct.sessions')}</CardTitle>
+            <CardDescription>{t('acct.sessionsDesc')}</CardDescription>
           </CardHeader>
           <CardContent>
             <ul className="divide-y">
@@ -101,17 +118,17 @@ export default function Account() {
                       {browser(s.userAgent)}
                       {s.current && (
                         <Badge variant="secondary" className="ml-2">
-                          This browser
+                          {t('acct.thisBrowser')}
                         </Badge>
                       )}
                     </div>
                     <div className="text-xs text-muted-foreground">
-                      {s.ip || 'unknown address'} · signed in {ago(s.createdAt)} · last active {ago(s.lastUsedAt)}
+                      {t('acct.sessionMeta', { ip: s.ip || t('acct.unknownAddr'), created: ago(s.createdAt), used: ago(s.lastUsedAt) })}
                     </div>
                   </div>
                   {!s.current && (
-                    <Button size="sm" variant="outline" onClick={act(async () => (await api('DELETE', `/api/me/sessions/${s.id}`, {}), 'Signed out'))}>
-                      <LogOut /> Sign out
+                    <Button size="sm" variant="outline" onClick={act(async () => (await api('DELETE', `/api/me/sessions/${s.id}`, {}), tr('acct.signedOut')))}>
+                      <LogOut /> {t('acct.signOut')}
                     </Button>
                   )}
                 </li>
@@ -124,10 +141,10 @@ export default function Account() {
                 className="mt-2"
                 onClick={act(async () => {
                   const { signedOut } = await api<{ signedOut: number }>('POST', '/api/me/sessions/sign-out-others', {});
-                  return `Signed out ${signedOut} other browser${signedOut === 1 ? '' : 's'}`;
+                  return tr('acct.signedOutOthers', { n: signedOut });
                 })}
               >
-                Sign out all others
+                {t('acct.signOutOthers')}
               </Button>
             )}
           </CardContent>
@@ -135,8 +152,8 @@ export default function Account() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Password</CardTitle>
-            <CardDescription>Changing it signs out your other browsers.</CardDescription>
+            <CardTitle className="text-base">{t('common.password')}</CardTitle>
+            <CardDescription>{t('acct.passwordDesc')}</CardDescription>
           </CardHeader>
           <CardContent>
             <form
@@ -145,17 +162,17 @@ export default function Account() {
                 await api('POST', '/api/me/password', { current, password: next });
                 setCurrent('');
                 setNext('');
-                return 'Password changed';
+                return tr('acct.pwChanged');
               })}
             >
-              <Field id="pw-current" label="Current password">
+              <Field id="pw-current" label={t('acct.pwCurrent')}>
                 <Input id="pw-current" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
               </Field>
-              <Field id="pw-new" label="New password (at least 10 characters)">
-                <Input id="pw-new" type="password" autoComplete="new-password" minLength={10} value={next} onChange={(e) => setNext(e.target.value)} />
+              <Field id="pw-new" label={t('acct.pwNew', { min: MIN_PASSWORD })}>
+                <Input id="pw-new" type="password" autoComplete="new-password" minLength={MIN_PASSWORD} value={next} onChange={(e) => setNext(e.target.value)} />
               </Field>
-              <Button type="submit" className="justify-self-start" disabled={!current || next.length < 10}>
-                Change password
+              <Button type="submit" className="justify-self-start" disabled={!current || next.length < MIN_PASSWORD}>
+                {t('acct.pwChange')}
               </Button>
             </form>
           </CardContent>
@@ -164,26 +181,26 @@ export default function Account() {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              Email
-              {mail && (user.emailVerified ? <Badge variant="secondary">Confirmed</Badge> : <Badge variant="outline">Not confirmed</Badge>)}
+              {t('acct.email')}
+              {mail && (user.emailVerified ? <Badge variant="secondary">{t('acct.confirmed')}</Badge> : <Badge variant="outline">{t('acct.notConfirmed')}</Badge>)}
             </CardTitle>
-            <CardDescription>You log in with it, and team invites are matched to it.</CardDescription>
+            <CardDescription>{t('acct.emailDesc')}</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4">
             {mail && !user.emailVerified && (
               <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/40 p-3 text-sm">
                 <span className="min-w-0 flex-1">
-                  We sent a confirmation link to <b>{user.email}</b>. Open it to confirm the address; teams can only add you once it is confirmed.
+                  {fmt(t('acct.sentLink'), { email: <b>{user.email}</b> })}
                 </span>
                 <Button
                   size="sm"
                   variant="outline"
                   onClick={act(async () => {
                     const r = await api<{ alreadyVerified: boolean }>('POST', '/api/me/verify-email', {});
-                    return r.alreadyVerified ? 'Already confirmed' : 'Link sent; check your inbox';
+                    return tr(r.alreadyVerified ? 'acct.alreadyConfirmed' : 'acct.linkSent');
                   })}
                 >
-                  Send it again
+                  {t('acct.sendAgain')}
                 </Button>
               </div>
             )}
@@ -193,17 +210,17 @@ export default function Account() {
                 await api('POST', '/api/me/email', { email, password: emailPassword });
                 setEmail('');
                 setEmailPassword('');
-                return mail ? 'Email changed; we sent a confirmation link to the new address' : 'Email changed';
+                return tr(mail ? 'acct.emailChangedMail' : 'acct.emailChanged');
               })}
             >
-              <Field id="em-new" label="New email">
+              <Field id="em-new" label={t('acct.newEmail')}>
                 <Input id="em-new" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
               </Field>
-              <Field id="em-pw" label="Password">
+              <Field id="em-pw" label={t('common.password')}>
                 <Input id="em-pw" type="password" autoComplete="current-password" value={emailPassword} onChange={(e) => setEmailPassword(e.target.value)} />
               </Field>
               <Button type="submit" className="justify-self-start" disabled={!email || !emailPassword}>
-                Change email
+                {t('acct.changeEmail')}
               </Button>
             </form>
           </CardContent>
@@ -211,16 +228,13 @@ export default function Account() {
 
         <Card className="border-destructive/25 bg-[#fff6f5] dark:bg-destructive/10">
           <CardHeader>
-            <CardTitle className="text-base">Delete account</CardTitle>
-            <CardDescription>
-              Removes your account and your personal workspace. Its desktops leave the account (their connect links keep working). Teams you own
-              with other members must get another owner first.
-            </CardDescription>
+            <CardTitle className="text-base">{t('acct.delete')}</CardTitle>
+            <CardDescription>{t('acct.deleteDesc')}</CardDescription>
           </CardHeader>
           <CardContent>
             {!confirmDelete ? (
               <Button variant="outline" className="text-destructive" onClick={() => setConfirmDelete(true)}>
-                Delete my account…
+                {t('acct.deleteMine')}
               </Button>
             ) : (
               <form
@@ -235,14 +249,14 @@ export default function Account() {
                   }
                 }}
               >
-                <Field id="del-pw" label="Password">
+                <Field id="del-pw" label={t('common.password')}>
                   <Input id="del-pw" type="password" autoComplete="current-password" value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)} />
                 </Field>
                 <Button type="submit" variant="destructive" disabled={!deletePassword}>
-                  Delete forever
+                  {t('acct.deleteForever')}
                 </Button>
                 <Button type="button" variant="ghost" onClick={() => setConfirmDelete(false)}>
-                  Cancel
+                  {t('common.cancel')}
                 </Button>
               </form>
             )}

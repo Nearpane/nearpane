@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api } from '@/lib/api';
+import { tr, useT } from '@/lib/t';
 
 interface Relays {
   choice: string | null;
@@ -16,6 +17,7 @@ interface Relays {
 const NEAREST = 'nearest';
 
 export default function RelayCard() {
+  const t = useT();
   const [r, setR] = useState<Relays | null>(null);
 
   useEffect(() => {
@@ -29,27 +31,25 @@ export default function RelayCard() {
   const choose = async (v: string) => {
     try {
       setR(await api<Relays>('POST', '/api/me/relay', { choice: v === NEAREST ? null : v }));
-      toast.success('Saved. It applies from your next connection.');
+      toast.success(tr('relay.saved'));
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Could not save');
+      toast.error(e instanceof Error ? e.message : tr('relay.saveFailed'));
     }
   };
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Relay</CardTitle>
-        <CardDescription>
-          Used when a desktop can’t be reached directly, or when you choose the relay route. Nearest is measured by your browser each time you connect.
-        </CardDescription>
+        <CardTitle className="text-base">{t('relay.title')}</CardTitle>
+        <CardDescription>{t('relay.desc')}</CardDescription>
       </CardHeader>
       <CardContent>
         <Select value={r.choice ?? NEAREST} onValueChange={(v) => void choose(v)}>
-          <SelectTrigger className="w-full sm:w-72" aria-label="Relay">
+          <SelectTrigger className="w-full sm:w-72" aria-label={t('relay.title')}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={NEAREST}>Nearest (automatic)</SelectItem>
+            <SelectItem value={NEAREST}>{t('relay.nearest')}</SelectItem>
             {r.relays.map((x) => (
               <SelectItem key={x.id} value={x.id}>
                 {x.name}
