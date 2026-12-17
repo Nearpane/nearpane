@@ -62,11 +62,24 @@ export function attachInput(video: HTMLVideoElement, channels: Channels, remoteC
     if (pendingMove) sendMove(pendingMove);
     pendingMove = null;
   };
+  // Chrome on macOS in fullscreen: a press near the top of the screen (where
+  // the menu bar would slide in) is followed 2-3 ms later by one move with y
+  // off by several hundred pixels (19 -> 804), then the real position again.
+  // Sent, it turns the click into a drag down the screen and back, and the
+  // remote never sees a click. Moves that soon after a press that land far
+  // from it are that glitch, not the hand: drop them.
+  const GLITCH_MS = 20;
+  const GLITCH_PX = 120;
+  let press: { x: number; y: number; at: number } | null = null;
+  const glitch = (c: { clientX: number; clientY: number }) =>
+    !!press && performance.now() - press.at < GLITCH_MS && Math.hypot(c.clientX - press.x, c.clientY - press.y) > GLITCH_PX;
+
   const queueMove = (e: PointerEvent) => {
     if (e.buttons) {
       const rect = video.getBoundingClientRect();
       const points = e.getCoalescedEvents?.() ?? [];
       for (const c of points.length ? points : [e]) {
+        if (glitch(c)) continue;
         const p = toRemote(c.clientX, c.clientY, rect);
         if (p) sendMove(p);
       }
@@ -92,6 +105,7 @@ export function attachInput(video: HTMLVideoElement, channels: Channels, remoteC
     e.preventDefault();
     video.setPointerCapture(e.pointerId);
     flushMove();
+    press = { x: e.clientX, y: e.clientY, at: performance.now() };
     const p = toRemote(e.clientX, e.clientY);
     if (p) send('input', { t: 'mm', ...p }); // reliable: click must land where shown
     send('input', { t: 'md', b: e.button });
@@ -99,6 +113,14 @@ export function attachInput(video: HTMLVideoElement, channels: Channels, remoteC
   const onPointerUp = (e: PointerEvent) => {
     if (e.pointerType === 'touch') return;
     e.preventDefault();
+    press = null;
+    // Release where the pointer is, reliably: the last move went on the
+    // unreliable channel and may have been lost, or been a glitch (above).
+    const p = toRemote(e.clientX, e.clientY);
+    if (p && (!lastMove || lastMove.x !== p.x || lastMove.y !== p.y)) {
+      send('input', { t: 'mm', ...p });
+      lastMove = p;
+    }
     send('input', { t: 'mu', b: e.button });
   };
 
