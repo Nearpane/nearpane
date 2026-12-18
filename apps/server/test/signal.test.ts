@@ -16,7 +16,7 @@ import { createApp } from '../src/app.js';
 import { type Config, loadConfig } from '../src/config.js';
 import { MailService } from '../src/mail/mail.service.js';
 import { PrismaService } from '../src/prisma.service.js';
-import { parseRelays, relayUrls } from '../src/relays.js';
+import { parseRelays, relayUrls } from '../src/relays/relays.js';
 import { PassService } from '../src/signaling/passes.js';
 import { DeviceRegistry } from '../src/signaling/registry.js';
 import { iceServersFor } from '../src/signaling/signaling.service.js';
@@ -49,6 +49,8 @@ const cfg: Config = {
   })(),
   turnSecret: 'shh',
   turnTtl: 600,
+  relayToken: 'relaytok',
+  relayTtl: 90,
   updatesDir: UPDATES,
   caFile: join(UPDATES, '.ca.crt'),
 };
@@ -894,6 +896,81 @@ test('relays: an account picks one, and its sessions get only that relay', async
 
   assert.equal((await api('POST', '/api/me/relay', { choice: null }, cookie)).body.choice, null);
   assert.equal((await api('GET', '/api/me/relay')).status, 401);
+  agent.ws.close();
+});
+
+test('relays: self-announcing relays join with heartbeats and drop out when they stop', async () => {
+  const hb = (body: object, token: string | null = 'relaytok') =>
+    fetch(`${http}/api/relays/heartbeat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token === null ? {} : { authorization: `Bearer ${token}` }) },
+      body: JSON.stringify(body),
+    });
+  const ids = (r: { relays: { id: string }[] }) => r.relays.map((x) => x.id);
+  const urls = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.flatMap((s) => s.urls).filter((u) => u.startsWith('turn'));
+  const tokyo = { id: 'ap-tokyo-1', name: 'Tokyo', region: 'ap-tokyo', urls: ['turn:tyo.example.org:3478?transport=udp', 'turn:tyo.example.org:3478?transport=tcp'] };
+
+  assert.equal((await hb(tokyo, 'wrong')).status, 401);
+  assert.equal((await hb(tokyo, null)).status, 401);
+  assert.equal((await hb({ ...tokyo, urls: ['https://tyo.example.org'] })).status, 400);
+  assert.equal((await hb({ ...tokyo, id: 'Not An Id' })).status, 400);
+  assert.equal((await hb({ ...tokyo, name: '' })).status, 400);
+  const ok = await hb(tokyo);
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { ok: true, ttl: 90 });
+  // A configured relay's id can't be taken over by a heartbeat.
+  assert.equal((await hb({ id: 'frankfurt', name: 'Not Frankfurt', urls: ['turn:elsewhere.example.org:3478'] })).status, 200);
+
+  const { cookie, agent } = await teamDesktop('announce@example.com', 'announcedev01');
+  let r = (await api('GET', '/api/me/relay', null, cookie)).body;
+  assert.deepEqual(r.relays, [
+    { id: 'singapore', name: 'Singapore' },
+    { id: 'frankfurt', name: 'Frankfurt' },
+    { id: 'ap-tokyo-1', name: 'Tokyo' },
+  ]);
+
+  // Picked in the account, its sessions get only its addresses.
+  assert.equal((await api('POST', '/api/me/relay', { choice: 'ap-tokyo-1' }, cookie)).body.choice, 'ap-tokyo-1');
+  const c = connect('/ws/client?id=announcedev01', { cookie });
+  assert.deepEqual(urls(await c.next('config')), tokyo.urls);
+  assert.deepEqual(urls(await agent.next('client-joined')), tokyo.urls, 'the agent gets the same');
+  c.ws.close();
+  await agent.next('client-left');
+
+  // Its heartbeats stop: past RELAY_TTL it's no longer offered, and the
+  // choice counts as none. (Another relay's heartbeat refreshes the list.)
+  await db.relay.update({ where: { id: 'ap-tokyo-1' }, data: { lastSeen: new Date(Date.now() - 91_000) } });
+  await hb({ id: 'ap-osaka-1', name: 'Osaka', urls: ['turn:osa.example.org:3478'] });
+  r = (await api('GET', '/api/me/relay', null, cookie)).body;
+  assert.deepEqual(ids(r), ['singapore', 'frankfurt', 'ap-osaka-1']);
+  assert.equal(r.choice, null);
+  const all = connect('/ws/client?id=announcedev01', { cookie });
+  assert.equal(urls(await all.next('config')).length, 4, 'every live relay');
+  all.ws.close();
+  await agent.next('client-joined');
+  await agent.next('client-left');
+
+  // Back again: the stored choice applies again.
+  await hb(tokyo);
+  assert.equal((await api('GET', '/api/me/relay', null, cookie)).body.choice, 'ap-tokyo-1');
+
+  // Shutting down: gone at once.
+  assert.equal((await hb({ id: 'ap-osaka-1', leaving: true })).status, 200);
+  assert.deepEqual(ids((await api('GET', '/api/me/relay', null, cookie)).body), ['singapore', 'frankfurt', 'ap-tokyo-1']);
+
+  // Without RELAY_TOKEN the endpoint is off and only configured relays count.
+  cfg.relayToken = '';
+  try {
+    assert.equal((await hb(tokyo)).status, 404);
+    assert.deepEqual(ids((await api('GET', '/api/me/relay', null, cookie)).body), ['singapore', 'frankfurt']);
+  } finally {
+    cfg.relayToken = 'relaytok';
+  }
+
+  // Leaving (not a direct delete) also clears the cached list for later tests.
+  for (const id of ['ap-tokyo-1', 'frankfurt']) await hb({ id, leaving: true });
+  assert.equal(await db.relay.count(), 0);
+  await api('POST', '/api/me/relay', { choice: null }, cookie);
   agent.ws.close();
 });
 
