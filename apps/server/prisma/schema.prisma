@@ -224,6 +224,23 @@ model RelayUsage {
   @@map("relay_usage")
 }
 
+/// TURN relays that announce themselves (POST /api/relays/heartbeat, see
+/// relays/): offered while their heartbeats keep coming (RELAY_TTL), next to
+/// the ones in TURN_RELAYS / TURN_URLS.
+model Relay {
+  /// Stable id, also what a person's relay choice stores (users.relay).
+  id        String   @id
+  /// What people pick it by ("Frankfurt").
+  name      String
+  /// Where it runs (eu-frankfurt), for choosing relays by place later.
+  region    String   @default("")
+  urls      String[]
+  lastSeen  DateTime @map("last_seen") @db.Timestamptz
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@map("relays")
+}
+
 /// A link sent by email: verify the address, or reset the password. Single
 /// use; only valid for the address it was sent to.
 model EmailToken {

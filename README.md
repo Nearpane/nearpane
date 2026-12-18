@@ -158,6 +158,20 @@ uses the nearest; the names of one relay (say `rdesk.example.com` for UDP and
 Remote machines get the same relays as the browser. `TURN_URLS`, the older
 setting without names, still works: each host in it is a relay named after it.
 
+Relays can also announce themselves, so adding or removing one needs no change
+to the service: set `RELAY_TOKEN`, and have each relay send a heartbeat every
+~30 seconds,
+
+```bash
+curl -fsS -H "Authorization: Bearer $RELAY_TOKEN" -H 'content-type: application/json' \
+  --data '{"id":"ap-tokyo-1","name":"Tokyo","region":"ap-tokyo","urls":["turn:203.0.113.7:3478?transport=udp","turn:203.0.113.7:3478?transport=tcp"]}' \
+  https://rdesk.example.com/api/relays/heartbeat
+```
+
+and `{"id":"ap-tokyo-1","leaving":true}` when it shuts down. A relay is offered
+until `RELAY_TTL` seconds (90) after its last heartbeat; one with the id of a
+relay in `TURN_RELAYS` is ignored.
+
 **Server on a private network** (DNS pointing at a LAN address): Let's Encrypt
 can't reach it, so install with `--lan`. Caddy then issues the certificates from
 its own CA (12-hour certificates, renewed automatically; coturn's copy is
