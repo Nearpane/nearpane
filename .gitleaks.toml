@@ -1,0 +1,16 @@
+# gitleaks (.github/workflows/secrets.yml): the default rules, minus files whose
+# random-looking strings are public on purpose.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Public test vectors and the release-signing public key"
+paths = [
+  '''^packages/protocol/(test-vector\.txt|pass-vector\.json)$''',
+  '''^signal/test/vector\.txt$''',
+  '''^agent/release-keys\.txt$''',
+]
+
+[[allowlists]]
+description = "The WebSocket handshake's sample key from RFC 6455 (base64 of 'the sample nonce'), used by deploy checks"
+regexes = ['''dGhlIHNhbXBsZSBub25jZQ==''']
