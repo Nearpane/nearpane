@@ -273,7 +273,14 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
 
       <form onSubmit={submit} noValidate className="mx-auto flex w-full max-w-[400px] flex-1 flex-col sm:justify-center sm:py-12">
         <div className="grid flex-1 content-center gap-6 py-8 sm:flex-none sm:py-0">
-          <nav aria-label="Account" className="order-2 grid grid-cols-2 gap-0.5 rounded-[11px] bg-[#ececE7] p-[3px] dark:bg-muted">
+          <div className="grid gap-1.5">
+            <h1 className="display text-[32px] sm:text-[36px]">
+              {m('h1')} {m('h2')}
+            </h1>
+            <p className="text-[15px] text-ink-muted">{m('lede')}</p>
+          </div>
+
+          <nav aria-label="Account" className="grid grid-cols-2 gap-0.5 rounded-[11px] bg-[#ececE7] p-[3px] dark:bg-muted">
             <Link to={`/login${keep}`} className={seg(mode === 'login')} aria-current={mode === 'login' ? 'page' : undefined}>
               {t('login.title')}
             </Link>
@@ -283,18 +290,11 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
           </nav>
 
           {invite && (
-            <p role="note" className="order-3 rounded-xl bg-tally px-3.5 py-3 text-sm leading-5 text-on-tally">
+            <p role="note" className="rounded-xl bg-tally px-3.5 py-3 text-sm leading-5 text-on-tally">
               <b>{fmt(t(invite.invitedBy ? 'inviteBy' : 'inviteYou'), { who: invite.invitedBy, ws: invite.workspace })}</b>{' '}
               {fmt(t(mode === 'signup' ? 'inviteSignup' : 'inviteLogin'), { role: invite.role, email: <b>{invite.email}</b> })}
             </p>
           )}
-
-          <div className="order-1 grid gap-1.5">
-            <h1 className="display text-[32px] sm:text-[36px]">
-              {m('h1')} {m('h2')}
-            </h1>
-            <p className="text-[15px] text-ink-muted">{m('lede')}</p>
-          </div>
 
           <div className="grid gap-4 sm:gap-[18px]">
             <div className="grid gap-2">
