@@ -3,6 +3,7 @@
 
 import { BadRequestException, ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service.js';
+import { stunUrl } from '../relays/relays.js';
 import { RelaysService } from '../relays/relays.service.js';
 import { AgentHub } from '../signaling/agent-hub.js';
 import { checkNewPassword, EMAIL_RE, sha256, type SessionUser } from './auth.service.js';
@@ -21,7 +22,7 @@ export class AccountService {
   /** The relays this service has, and the one this person chose (null: the nearest). */
   async relay(userId: string) {
     const u = await this.db.user.findUniqueOrThrow({ where: { id: userId }, select: { relay: true } });
-    const relays = (await this.relays.list()).map(({ id, name }) => ({ id, name }));
+    const relays = (await this.relays.list()).map(({ id, name, region, urls }) => ({ id, name, region: region || null, stun: stunUrl(urls) }));
     // A relay since removed (or not heard from lately) counts as no choice.
     return { choice: relays.some((r) => r.id === u.relay) ? u.relay : null, relays };
   }

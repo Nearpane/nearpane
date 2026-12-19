@@ -268,10 +268,14 @@ export const EN = {
   'plan.people': 'People (with pending invites)',
   'relay.saved': 'Saved. It applies from your next connection.',
   'relay.saveFailed': 'Could not save',
-  'relay.title': 'Relay',
+  'relay.title': 'Relays',
   'relay.desc':
     'Used when a desktop can’t be reached directly, or when you choose the relay route. Nearest is measured by your browser each time you connect.',
   'relay.nearest': 'Nearest (automatic)',
+  'relay.auto': 'Your browser measures the relays and uses the fastest',
+  'relay.measuring': 'Measuring…',
+  'relay.latency': '{ms} ms',
+  'relay.noLatency': 'Latency unknown',
 
   // Team
   'team.back': 'Back to desktops',

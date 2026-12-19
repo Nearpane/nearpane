@@ -16,7 +16,7 @@ import { createApp } from '../src/app.js';
 import { type Config, loadConfig } from '../src/config.js';
 import { MailService } from '../src/mail/mail.service.js';
 import { PrismaService } from '../src/prisma.service.js';
-import { parseRelays, relayUrls } from '../src/relays/relays.js';
+import { parseRelays, relayUrls, stunUrl } from '../src/relays/relays.js';
 import { PassService } from '../src/signaling/passes.js';
 import { DeviceRegistry } from '../src/signaling/registry.js';
 import { iceServersFor } from '../src/signaling/signaling.service.js';
@@ -873,12 +873,22 @@ test('relays: named list, TURN_URLS grouped by host, and the choice', () => {
   assert.deepEqual(parseRelays('A=turn:x;B=turn:y;a=turn:z').map((x) => x.id), ['a', 'b', 'a-2']);
 });
 
+test('relays: where to time the round trip to one', () => {
+  assert.equal(stunUrl(['turns:a.example:443', 'turn:a.example:3478?transport=tcp', 'turn:a.example:3478?transport=udp']), 'stun:a.example:3478');
+  assert.equal(stunUrl(['turn:[::1]:3478']), 'stun:[::1]:3478');
+  assert.equal(stunUrl(['turns:a.example:443', 'turn:a.example:3478?transport=tcp']), null, 'no plain UDP');
+});
+
+// The configured relays (cfg.turnRelays) as the account page gets them.
+const SINGAPORE = { id: 'singapore', name: 'Singapore', region: null, stun: 'stun:sg.example.org:3478' };
+const FRANKFURT = { id: 'frankfurt', name: 'Frankfurt', region: null, stun: 'stun:fra.example.org:3478' };
+
 test('relays: an account picks one, and its sessions get only that relay', async () => {
   const { cookie, agent } = await teamDesktop('picker@example.com', 'pickdevice001');
   const urls = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.flatMap((s) => s.urls).filter((u) => u.startsWith('turn'));
 
   let r = (await api('GET', '/api/me/relay', null, cookie)).body;
-  assert.deepEqual(r, { choice: null, relays: [{ id: 'singapore', name: 'Singapore' }, { id: 'frankfurt', name: 'Frankfurt' }] });
+  assert.deepEqual(r, { choice: null, relays: [SINGAPORE, FRANKFURT] });
   const all = connect('/ws/client?id=pickdevice001', { cookie });
   assert.equal(urls(await all.next('config')).length, 3, 'nearest: the browser gets every relay');
   all.ws.close();
@@ -924,9 +934,9 @@ test('relays: self-announcing relays join with heartbeats and drop out when they
   const { cookie, agent } = await teamDesktop('announce@example.com', 'announcedev01');
   let r = (await api('GET', '/api/me/relay', null, cookie)).body;
   assert.deepEqual(r.relays, [
-    { id: 'singapore', name: 'Singapore' },
-    { id: 'frankfurt', name: 'Frankfurt' },
-    { id: 'ap-tokyo-1', name: 'Tokyo' },
+    SINGAPORE,
+    FRANKFURT,
+    { id: 'ap-tokyo-1', name: 'Tokyo', region: 'ap-tokyo', stun: 'stun:tyo.example.org:3478' },
   ]);
 
   // Picked in the account, its sessions get only its addresses.

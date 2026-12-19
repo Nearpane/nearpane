@@ -11,6 +11,8 @@ export interface Relay {
   /** Stable id stored in the account setting (from the name). */
   id: string;
   name: string;
+  /** Where it runs (eu-frankfurt), if it announced that. */
+  region?: string;
   urls: string[];
 }
 
@@ -59,6 +61,16 @@ export function parseRelays(turnRelays = '', turnUrls = ''): Relay[] {
 export function relayUrls(relays: Relay[], choice: string | null | undefined): string[] {
   const chosen = choice ? relays.find((r) => r.id === choice) : undefined;
   return (chosen ? [chosen] : relays).flatMap((r) => r.urls);
+}
+
+/**
+ * Where a browser can time the round trip to a relay: TURN servers answer STUN
+ * requests on the same port without credentials. null when the relay has no
+ * plain UDP address.
+ */
+export function stunUrl(urls: string[]): string | null {
+  const udp = urls.find((u) => u.startsWith('turn:') && !/transport=tcp/i.test(u));
+  return udp ? `stun:${udp.slice('turn:'.length).split('?')[0]}` : null;
 }
 
 /** What a relay announces about itself (POST /api/relays/heartbeat). */
