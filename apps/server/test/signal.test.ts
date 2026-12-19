@@ -17,6 +17,7 @@ import { type Config, loadConfig } from '../src/config.js';
 import { MailService } from '../src/mail/mail.service.js';
 import { PrismaService } from '../src/prisma.service.js';
 import { parseRelays, relayUrls } from '../src/relays/relays.js';
+import { monthStart } from '../src/plans/plans.js';
 import { PassService } from '../src/signaling/passes.js';
 import { DeviceRegistry } from '../src/signaling/registry.js';
 import { iceServersFor } from '../src/signaling/signaling.service.js';
@@ -51,6 +52,7 @@ const cfg: Config = {
   turnTtl: 600,
   relayToken: 'relaytok',
   relayTtl: 90,
+  planLimits: true,
   updatesDir: UPDATES,
   caFile: join(UPDATES, '.ca.crt'),
 };
@@ -1030,6 +1032,51 @@ test('relay: under RELAY_POLICY=plan only plans with relay get TURN, and relay t
     loose.ws.close();
     agent.ws.close();
   } finally {
+    cfg.relayPolicy = 'all';
+  }
+});
+
+test('plans: off by default, nothing is limited', async () => {
+  assert.equal(loadConfig({}).planLimits, false);
+  assert.equal(loadConfig({ PLAN_LIMITS: 'on' }).planLimits, true);
+  cfg.planLimits = false;
+  cfg.relayPolicy = 'plan';
+  try {
+    const { cookie, team, agent } = await teamDesktop('selfhost@example.com', 'selfhostdev01');
+    const turn = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.some((s) => s.urls.some((u) => u.startsWith('turn')));
+
+    // Past the free plan's 2 desktops, 3 people and 3 share links.
+    for (const id of ['selfhostdev02', 'selfhostdev03']) {
+      const t = await api('POST', '/api/enroll-tokens', { workspaceId: team.id }, cookie);
+      assert.equal(t.status, 200);
+      const a = await onlineAgent(id, 'account');
+      a.send({ type: 'enroll', token: t.body.token });
+      await a.next('enrolled');
+      a.ws.close();
+    }
+    for (const e of ['sh1@example.com', 'sh2@example.com', 'sh3@example.com']) {
+      assert.equal((await api('POST', `/api/workspaces/${team.id}/invites`, { email: e, role: 'member' }, cookie)).status, 200);
+    }
+    for (let i = 0; i < 4; i++) {
+      assert.equal((await api('POST', '/api/devices/selfhostdev01/shares', { label: `s${i}`, hours: 1 }, cookie)).status, 200);
+    }
+    const { usage } = (await api('GET', `/api/workspaces/${team.id}/usage`, null, cookie)).body;
+    assert.equal(usage.planLimits, false);
+    assert.deepEqual(usage.limits, { devices: null, members: null, sharesPerDevice: null, relay: true, relayBytesPerMonth: null });
+    assert.deepEqual(usage.usage, { devices: 3, members: 4, relayBytes: 0 });
+
+    // RELAY_POLICY=plan: no allowance to use up, but the workspace's switch still counts.
+    await db.relayUsage.create({ data: { workspaceId: team.id, month: monthStart(), bytes: 500n * 1024n ** 3n } });
+    const c = connect('/ws/client?id=selfhostdev01', { cookie });
+    assert.equal(turn(await c.next('config')), true);
+    c.ws.close();
+    await api('PUT', `/api/workspaces/${team.id}/relay`, { on: false }, cookie);
+    const c2 = connect('/ws/client?id=selfhostdev01', { cookie });
+    assert.equal(turn(await c2.next('config')), false);
+    c2.ws.close();
+    agent.ws.close();
+  } finally {
+    cfg.planLimits = true;
     cfg.relayPolicy = 'all';
   }
 });
