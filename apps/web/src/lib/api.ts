@@ -141,7 +141,10 @@ export type PlanId = 'free' | 'pro' | 'team';
 export interface Usage {
   plan: PlanId;
   planName: string;
-  limits: { devices: number; members: number; sharesPerDevice: number; relay: boolean; relayBytesPerMonth: number };
+  /** Whether this server holds workspaces to their plan (PLAN_LIMITS). */
+  planLimits: boolean;
+  /** null: no limit. */
+  limits: { devices: number | null; members: number | null; sharesPerDevice: number | null; relay: boolean; relayBytesPerMonth: number | null };
   relayOn: boolean;
   /** all: every session may use the relay; plan: the plan decides; off: direct only. */
   relayPolicy: 'all' | 'plan' | 'off';

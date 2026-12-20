@@ -262,6 +262,8 @@ export const EN = {
   'plan.relayDesc': 'When a direct connection fails, route the session through our relay. Slower, but it connects.',
   'plan.relayTraffic': 'Relay traffic this month',
   'plan.title': 'Plan',
+  'plan.usage': 'Usage',
+  'plan.unlimited': 'This server sets no limits.',
   'plan.shares': 'Up to {n} live share links per desktop.',
   'plan.free': ' Free while we grow.',
   'plan.desktops': 'Desktops',
