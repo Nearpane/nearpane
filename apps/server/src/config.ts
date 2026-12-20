@@ -30,6 +30,12 @@ export interface Config {
    * that have it on), off (nobody: direct connections only).
    */
   relayPolicy: 'all' | 'plan' | 'off';
+  /**
+   * PLAN_LIMITS=on: workspaces are held to their plan's limits
+   * (plans/plans.ts), for a service that sells plans. Off by default: a
+   * self-hosted server has no limits.
+   */
+  planLimits: boolean;
   /** Which proxies' X-Forwarded-* headers to trust (Express "trust proxy"):
    * TRUST_PROXY=1 means Caddy on this machine; "uniquelocal" a proxy on a
    * private network (Docker). false: none. */
@@ -84,6 +90,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     relayToken: env.RELAY_TOKEN ?? '',
     relayTtl: Number(env.RELAY_TTL ?? 90),
     relayPolicy: env.RELAY_POLICY === 'plan' || env.RELAY_POLICY === 'off' ? env.RELAY_POLICY : 'all',
+    planLimits: env.PLAN_LIMITS === 'on',
     trustProxy: !env.TRUST_PROXY || env.TRUST_PROXY === '0' ? false : env.TRUST_PROXY === '1' ? 'loopback' : env.TRUST_PROXY,
     databaseUrl: env.DATABASE_URL ?? '',
     signup: env.SIGNUP === 'closed' ? 'closed' : 'open',

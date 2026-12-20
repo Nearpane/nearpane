@@ -247,6 +247,8 @@ export const ZH: Messages = {
   'plan.relayDesc': '直连失败时，经由我们的中继转发会话。速度慢一些，但能连上。',
   'plan.relayTraffic': '本月中继流量',
   'plan.title': '套餐',
+  'plan.usage': '用量',
+  'plan.unlimited': '这台服务器不限量。',
   'plan.shares': '每台桌面最多 {n} 个有效分享链接。',
   'plan.free': '发展期间免费。',
   'plan.desktops': '桌面',

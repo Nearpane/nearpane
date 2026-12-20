@@ -379,7 +379,9 @@ token after `#`, like connect links. Without `SMTP_URL`, emails are only
 written to the log, password reset by email is off, and nothing waits for a
 confirmed address.
 
-**Plans and the relay.** Each workspace has a plan (`apps/server/src/plans/plans.ts`):
+**Plans and the relay.** Your own server has no limits. A service that sells
+plans sets `PLAN_LIMITS=on`, which holds each workspace to its plan
+(`apps/server/src/plans/plans.ts`):
 
 | | Desktops | People per team | Share links per desktop | Relay |
 |---|---|---|---|---|
@@ -402,9 +404,9 @@ node dist/cli.js set-plan <workspace-id> team
 ```
 
 `RELAY_POLICY` decides who gets TURN credentials: `all` (every session; the
-default, as before), `plan` (only workspaces whose plan includes relay, that
-have it switched on, and haven't used up the month's allowance; desktops in no
-workspace never do), or `off` (direct connections only). Browsers report how
+default), `plan` (only workspaces that have relay switched on and, with
+`PLAN_LIMITS=on`, whose plan includes it and that haven't used up the month's
+allowance; desktops in no workspace never do), or `off` (direct connections only). Browsers report how
 media flows (direct or relay) and how many bytes went over it every 10
 seconds; relay bytes count against the workspace's month (UTC), and each
 session's path shows in the desktop's history. The count trusts the browser,
@@ -775,3 +777,12 @@ doesn't cut the sound.
 - The production deploy (nginx 443 sharing, TURN over TLS) is written but not yet
   run on a real server; TURN over TCP is tested locally.
 - Crate versions are pinned to known APIs (gstreamer 0.23, hmac 0.12, …); bump later.
+
+## License
+
+rdesk is free software under the GNU Affero General Public License, version 3
+or (at your option) any later version: see [LICENSE](LICENSE). If you run a
+modified version as a service for others, you must offer them its source.
+
+The virtual display driver bundled with the Windows agent has its own license,
+in [`packaging/windows/vdd/LICENSE.txt`](packaging/windows/vdd/LICENSE.txt).

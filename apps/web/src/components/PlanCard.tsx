@@ -9,10 +9,18 @@ import { api, type Usage } from '@/lib/api';
 import { bytes } from '@/lib/format';
 import { useT } from '@/lib/t';
 
-function Meter({ label, used, limit, text }: { label: string; used: number; limit: number; text?: string }) {
+function Meter({ label, used, limit, text }: { label: string; used: number; limit: number | null; text?: string }) {
+  const t = useT();
+  if (limit === null) {
+    return (
+      <div className="flex justify-between text-sm">
+        <span>{label}</span>
+        <span className="text-muted-foreground">{text ?? used}</span>
+      </div>
+    );
+  }
   const pct = limit > 0 ? Math.min(100, (used / limit) * 100) : 100;
   const full = used >= limit;
-  const t = useT();
   return (
     <div className="grid gap-1">
       <div className="flex justify-between text-sm">
@@ -74,7 +82,7 @@ export default function PlanCard({ workspaceId, manage, personal }: { workspaceI
           label={t('plan.relayTraffic')}
           used={usage.relayBytes}
           limit={limits.relayBytesPerMonth}
-          text={t('plan.of', { used: bytes(usage.relayBytes), limit: bytes(limits.relayBytesPerMonth) })}
+          text={limits.relayBytesPerMonth === null ? bytes(usage.relayBytes) : t('plan.of', { used: bytes(usage.relayBytes), limit: bytes(limits.relayBytesPerMonth) })}
         />
       </div>
     );
@@ -84,11 +92,17 @@ export default function PlanCard({ workspaceId, manage, personal }: { workspaceI
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
-          {t('plan.title')} <Badge variant="outline">{u.planName}</Badge>
+          {u.planLimits ? (
+            <>
+              {t('plan.title')} <Badge variant="outline">{u.planName}</Badge>
+            </>
+          ) : (
+            t('plan.usage')
+          )}
         </CardTitle>
         <CardDescription>
-          {t('plan.shares', { n: limits.sharesPerDevice })}
-          {u.plan === 'free' && t('plan.free')}
+          {limits.sharesPerDevice === null ? t('plan.unlimited') : t('plan.shares', { n: limits.sharesPerDevice })}
+          {u.planLimits && u.plan === 'free' && t('plan.free')}
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
