@@ -12,6 +12,10 @@ on:
     paths: ['agent/**', '.github/workflows/macos.yml']
   workflow_dispatch:
 
+# Read-only unless a job asks for more (publishing, releases).
+permissions:
+  contents: read
+
 jobs:
   agent:
     runs-on: macos-latest

@@ -108,6 +108,13 @@ Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|software|
 
 ## Deploy the hosted service
 
+By default the web app is the plain open-source build: `/` opens the login
+page, and there is no landing page, blog, pricing or legal text. A service
+that sells plans builds it with `RDESK_OPERATOR_NAME`, `RDESK_OPERATOR_EMAIL`
+and `RDESK_OPERATOR_COUNTRY` set (build arguments of `apps/web/Dockerfile`),
+which adds the landing page with prices, the blog and the terms, privacy and
+refund pages, and runs the server with `PLAN_LIMITS=on`.
+
 On a dedicated server (not a developer machine), with DNS records for the
 domain **and** `turn.<domain>` pointing at it:
 
@@ -783,6 +790,10 @@ doesn't cut the sound.
 rdesk is free software under the GNU Affero General Public License, version 3
 or (at your option) any later version: see [LICENSE](LICENSE). If you run a
 modified version as a service for others, you must offer them its source.
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Contributors
+sign the [CLA](CLA.md) once. Report security problems privately, as
+[SECURITY.md](SECURITY.md) describes.
 
 The virtual display driver bundled with the Windows agent has its own license,
 in [`packaging/windows/vdd/LICENSE.txt`](packaging/windows/vdd/LICENSE.txt).

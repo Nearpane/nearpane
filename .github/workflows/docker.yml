@@ -17,6 +17,10 @@ on:
     paths: ['apps/**', 'packages/**', 'pnpm-lock.yaml', '.dockerignore', 'deploy/docker/**', 'deploy/k8s/**', '.github/workflows/docker.yml', '.github/scripts/check-deploy.sh', '.github/scripts/deploy-images.sh']
   workflow_dispatch:
 
+# Read-only unless a job asks for more (publishing, releases).
+permissions:
+  contents: read
+
 jobs:
   compose:
     runs-on: ubuntu-latest
@@ -187,9 +191,14 @@ jobs:
           file: apps/web/Dockerfile
           push: true
           # Repository variables: the public address (the blog's sitemap and
-          # canonical links) and the search engine tokens (deploy/SEO.md).
+          # canonical links), the search engine tokens (deploy/SEO.md) and the
+          # operator named in the legal pages (apps/web/blog/plugin.ts).
           build-args: |
             RDESK_SITE_URL=${{ vars.RDESK_SITE_URL }}
+            RDESK_OPERATOR_NAME=${{ vars.RDESK_OPERATOR_NAME }}
+            RDESK_OPERATOR_EMAIL=${{ vars.RDESK_OPERATOR_EMAIL }}
+            RDESK_OPERATOR_COUNTRY=${{ vars.RDESK_OPERATOR_COUNTRY }}
+            RDESK_OPERATOR_ADDRESS=${{ vars.RDESK_OPERATOR_ADDRESS }}
             RDESK_GOOGLE_SITE_VERIFICATION=${{ vars.RDESK_GOOGLE_SITE_VERIFICATION }}
             RDESK_BING_SITE_VERIFICATION=${{ vars.RDESK_BING_SITE_VERIFICATION }}
             RDESK_INDEXNOW_KEY=${{ vars.RDESK_INDEXNOW_KEY }}
@@ -203,6 +212,9 @@ jobs:
     needs: publish
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # KUBE_CONFIG belongs in this environment, limited to the main branch
+    # (Settings → Environments), so no other branch's workflow can read it.
+    environment: production
     # One deploy at a time, and none cut off halfway.
     concurrency: { group: deploy-k8s, cancel-in-progress: false }
     permissions:
