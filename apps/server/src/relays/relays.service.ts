@@ -33,7 +33,7 @@ export class RelaysService {
       const rows = await this.db.relay.findMany({
         where: { lastSeen: { gt: since } },
         orderBy: { id: 'asc' },
-        select: { id: true, name: true, urls: true },
+        select: { id: true, name: true, region: true, urls: true },
       });
       const configured = new Set(this.cfg.turnRelays.map((r) => r.id));
       const relays = [...this.cfg.turnRelays, ...rows.filter((r) => !configured.has(r.id))];
