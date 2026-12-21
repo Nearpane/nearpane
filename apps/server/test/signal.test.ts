@@ -16,7 +16,7 @@ import { createApp } from '../src/app.js';
 import { type Config, loadConfig } from '../src/config.js';
 import { MailService } from '../src/mail/mail.service.js';
 import { PrismaService } from '../src/prisma.service.js';
-import { parseRelays, relayUrls, stunUrl } from '../src/relays/relays.js';
+import { parseRelays, relayNames, relayUrls, stunUrl } from '../src/relays/relays.js';
 import { monthStart } from '../src/plans/plans.js';
 import { PassService } from '../src/signaling/passes.js';
 import { DeviceRegistry } from '../src/signaling/registry.js';
@@ -872,6 +872,8 @@ test('relays: named list, TURN_URLS grouped by host, and the choice', () => {
   assert.deepEqual(relayUrls(r, 'old-example'), ['turn:old.example:3478?transport=udp', 'turn:old.example:3478?transport=tcp']);
   assert.equal(relayUrls(r, null).length, 6, 'no choice: every relay');
   assert.equal(relayUrls(r, 'gone').length, 6, 'a removed relay: every relay');
+  assert.deepEqual(relayNames(r, 'old-example'), { 'old.example': 'old.example' });
+  assert.deepEqual(relayNames(r, null)['hk.example'], 'Hong Kong');
   assert.deepEqual(parseRelays('A=turn:x;B=turn:y;a=turn:z').map((x) => x.id), ['a', 'b', 'a-2']);
 });
 
@@ -901,7 +903,9 @@ test('relays: an account picks one, and its sessions get only that relay', async
   r = (await api('POST', '/api/me/relay', { choice: 'frankfurt' }, cookie)).body;
   assert.equal(r.choice, 'frankfurt');
   const one = connect('/ws/client?id=pickdevice001', { cookie });
-  assert.deepEqual(urls(await one.next('config')), ['turn:fra.example.org:3478']);
+  const oneCfg = await one.next('config');
+  assert.deepEqual(urls(oneCfg), ['turn:fra.example.org:3478']);
+  assert.deepEqual(oneCfg.relayNames, { 'fra.example.org': 'Frankfurt' }, 'names, by host, of the relays offered');
   assert.deepEqual(urls(await agent.next('client-joined')), ['turn:fra.example.org:3478'], 'the agent gets the same');
   one.ws.close();
   await agent.next('client-left');

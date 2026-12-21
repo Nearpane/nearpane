@@ -10,7 +10,7 @@ import { loadPrefs, savePrefs, type Prefs } from './prefs';
 import { LatencyMeter, type LatencySummary } from './latency';
 import { judge, type Quality } from './quality';
 import { PathReporter } from './usage';
-import { nearestRelay, type RelayChoice } from './relay';
+import { nearestRelay, type RelayChoice, relayHost } from './relay';
 
 export interface Features {
   /** A TURN relay is set up. */
@@ -421,6 +421,8 @@ class Session {
   private sid = '';
   private cnonce = '';
   private iceServers: RTCIceServer[] = [];
+  /** Relay names by the host in their addresses (config.relayNames). */
+  private relayNames: Record<string, string> = {};
   /** The nearest relay, measured while the handshake runs. */
   private relay: Promise<RelayChoice> | null = null;
   private relayInfo: RelayChoice | null = null;
@@ -533,6 +535,7 @@ class Session {
       case 'config': {
         this.sid = msg.sid;
         this.iceServers = msg.iceServers;
+        this.relayNames = msg.relayNames && typeof msg.relayNames === 'object' ? msg.relayNames : {};
         this.relay = nearestRelay(this.iceServers).catch(() => ({ servers: this.iceServers, host: null, rttMs: null }));
         this.features();
         this.cnonce = randomNonce();
@@ -834,7 +837,12 @@ class Session {
         // How media travels: direct UDP, or via the TURN relay (and how we
         // reach the relay: udp, tcp or tls).
         const local = report.get(r.localCandidateId);
-        const relay = this.relayInfo?.host ? ` ${this.relayInfo.host}, ${this.relayInfo.rttMs} ms` : '';
+        // The relay by its name, never its address: the one this candidate
+        // came from (its TURN url), else the nearest as measured.
+        const host = local?.url ? relayHost(local.url) : this.relayInfo?.host;
+        const name = host ? this.relayNames[host] : undefined;
+        const measured = this.relayInfo?.host && this.relayInfo.host === host && this.relayInfo.rttMs != null ? `, ${this.relayInfo.rttMs} ms` : '';
+        const relay = name ? ` ${name}${measured}` : '';
         const auto = this.ctl.prefs.route === 'auto' && this.ctl.autoRelay === 'trying' ? ', trying' : this.ctl.autoRelay === 'on' ? ', auto' : '';
         if (local) path = local.candidateType === 'relay' ? `  via relay (${local.relayProtocol ?? '?'}${relay}${auto})` : `  direct (${local.protocol})`;
       }

@@ -73,6 +73,17 @@ export function stunUrl(urls: string[]): string | null {
   return udp ? `stun:${udp.slice('turn:'.length).split('?')[0]}` : null;
 }
 
+/**
+ * The names of the relays a session is offered, by the host in their
+ * addresses: the viewer shows a relay by its name, never by its address.
+ */
+export function relayNames(relays: Relay[], choice: string | null | undefined): Record<string, string> {
+  const chosen = choice ? relays.find((r) => r.id === choice) : undefined;
+  const names: Record<string, string> = {};
+  for (const r of chosen ? [chosen] : relays) for (const u of r.urls) names[relayHost(u)] = r.name;
+  return names;
+}
+
 /** What a relay announces about itself (POST /api/relays/heartbeat). */
 export interface Heartbeat {
   id: string;
