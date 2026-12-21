@@ -7,7 +7,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { CONFIG, type Config } from '../config.js';
 import { PrismaService } from '../prisma.service.js';
-import { type Heartbeat, type Relay, relayUrls } from './relays.js';
+import { type Heartbeat, type Relay, relayNames, relayUrls } from './relays.js';
 
 /** How long one read of the relay table serves sessions (per process). */
 const CACHE_MS = 5_000;
@@ -46,9 +46,10 @@ export class RelaysService {
     }
   }
 
-  /** The addresses a session gets: the chosen relay's, or every relay's. */
-  async urls(choice: string | null | undefined): Promise<string[]> {
-    return relayUrls(await this.list(), choice);
+  /** What a session gets: the chosen relay's addresses, or every relay's, and their names by host. */
+  async offer(choice: string | null | undefined): Promise<{ urls: string[]; names: Record<string, string> }> {
+    const relays = await this.list();
+    return { urls: relayUrls(relays, choice), names: relayNames(relays, choice) };
   }
 
   async heartbeat(h: Heartbeat) {

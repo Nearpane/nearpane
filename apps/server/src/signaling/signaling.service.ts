@@ -311,7 +311,7 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
     // browser measures them and uses the nearest).
     const relay = await this.plans.relayAllowed(id);
     const choice = user ? (await this.db.user.findUnique({ where: { id: user.id }, select: { relay: true } }))?.relay : null;
-    const turnUrls = relay.ok ? await this.relays.urls(choice) : [];
+    const { urls: turnUrls, names: relayNames } = relay.ok ? await this.relays.offer(choice) : { urls: [], names: {} };
     const iceServers = iceServersFor(sid, { ...this.cfg, turnUrls });
     const shareToken = new URL(req.url ?? '/', 'http://localhost').searchParams.get('share');
     const share = shareToken ? await this.shares.resolve(shareToken) : null;
@@ -356,7 +356,7 @@ export class SignalingService implements OnApplicationBootstrap, OnModuleDestroy
     };
     agent.viewers.set(sid, viewer);
     agent.clients.set(sid, ws);
-    send(ws, { type: 'config', sid, iceServers, ...(pass ?? {}) });
+    send(ws, { type: 'config', sid, iceServers, relayNames, ...(pass ?? {}) });
     send(agent.ws, { type: 'client-joined', sid, iceServers });
 
     ws.on('message', (data) => {
