@@ -11,7 +11,7 @@ import { ConnectionItems, ConnectionMenu, QualityDot } from '@/remote/Connection
 import { plainFiles } from '@/remote/files';
 import { loadPrefs, type Prefs } from '@/remote/prefs';
 import type { Quality } from '@/remote/quality';
-import { stunRtt } from '@/remote/relay';
+import { regionRtt } from '@/remote/relay';
 import { RemoteController, type Features, type Status } from '@/remote/session';
 import { attachSoftKeyboard, tap } from '@/remote/softkeys';
 import { makeDraggable } from '@/remote/toolbar';
@@ -127,7 +127,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
         setRelays(r);
         if (r.relays.length < 2) return;
         for (const { id, stun } of r.relays) {
-          if (stun) void stunRtt(stun).then((ms) => !gone && setRelayRtt((m) => ({ ...m, [id]: ms })));
+          if (stun.length) void regionRtt(stun).then((ms) => !gone && setRelayRtt((m) => ({ ...m, [id]: ms })));
         }
       },
       () => {},

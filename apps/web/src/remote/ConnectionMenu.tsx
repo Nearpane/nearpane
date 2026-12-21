@@ -1,5 +1,5 @@
 // The connection choices in the viewer's menus: how good the link is, the
-// route and the relay server, the remote screen size and remote sound.
+// route and the relay region, the remote screen size and remote sound.
 
 import type { ReactNode } from 'react';
 import {
@@ -67,7 +67,7 @@ export function ConnectionItems({ quality, prefs, features, onRoute, onScale, on
       </DropdownMenuRadioGroup>
       {features.relay && relays && relays.relays.length > 1 && (
         <>
-          <DropdownMenuLabel>Relay server</DropdownMenuLabel>
+          <DropdownMenuLabel>Relay region</DropdownMenuLabel>
           <DropdownMenuRadioGroup value={relays.choice ?? NEAREST} onValueChange={(v) => onRelay(v === NEAREST ? null : v)}>
             <DropdownMenuRadioItem value={NEAREST}>Nearest (automatic)</DropdownMenuRadioItem>
             {relays.relays.map((r) => (

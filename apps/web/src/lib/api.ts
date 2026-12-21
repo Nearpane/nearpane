@@ -132,10 +132,14 @@ export interface Release {
   commit: string;
 }
 
-/** GET/POST /api/me/relay: the relays on offer now, and the one this account chose (null: the nearest). */
+/**
+ * GET/POST /api/me/relay: the regions with relays now, and the one this
+ * account chose (null: the nearest). `stun`: where to time each of the
+ * region's relays from the browser; `nodes`: how many relays it has.
+ */
 export interface RelayChoices {
   choice: string | null;
-  relays: { id: string; name: string; region: string | null; stun: string | null }[];
+  relays: { id: string; name: string; region: string | null; stun: string[]; nodes: number }[];
 }
 
 export type Role = 'owner' | 'admin' | 'member';

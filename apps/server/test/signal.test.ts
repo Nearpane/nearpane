@@ -884,8 +884,8 @@ test('relays: where to time the round trip to one', () => {
 });
 
 // The configured relays (cfg.turnRelays) as the account page gets them.
-const SINGAPORE = { id: 'singapore', name: 'Singapore', region: null, stun: 'stun:sg.example.org:3478' };
-const FRANKFURT = { id: 'frankfurt', name: 'Frankfurt', region: null, stun: 'stun:fra.example.org:3478' };
+const SINGAPORE = { id: 'singapore', name: 'Singapore', region: null, stun: ['stun:sg.example.org:3478'], nodes: 1 };
+const FRANKFURT = { id: 'frankfurt', name: 'Frankfurt', region: null, stun: ['stun:fra.example.org:3478'], nodes: 1 };
 
 test('relays: an account picks one, and its sessions get only that relay', async () => {
   const { cookie, agent } = await teamDesktop('picker@example.com', 'pickdevice001');
@@ -939,26 +939,57 @@ test('relays: self-announcing relays join with heartbeats and drop out when they
 
   const { cookie, agent } = await teamDesktop('announce@example.com', 'announcedev01');
   let r = (await api('GET', '/api/me/relay', null, cookie)).body;
-  assert.deepEqual(r.relays, [
-    SINGAPORE,
-    FRANKFURT,
-    { id: 'ap-tokyo-1', name: 'Tokyo', region: 'ap-tokyo', stun: 'stun:tyo.example.org:3478' },
-  ]);
+  assert.deepEqual(r.relays, [SINGAPORE, FRANKFURT, { id: 'ap-tokyo', name: 'Tokyo', region: 'ap-tokyo', stun: ['stun:tyo.example.org:3478'], nodes: 1 }]);
 
-  // Picked in the account, its sessions get only its addresses.
-  assert.equal((await api('POST', '/api/me/relay', { choice: 'ap-tokyo-1' }, cookie)).body.choice, 'ap-tokyo-1');
+  // People pick the region; its sessions get only its relays' addresses.
+  assert.equal((await api('POST', '/api/me/relay', { choice: 'ap-tokyo-1' }, cookie)).status, 400, 'a relay, not a region');
+  assert.equal((await api('POST', '/api/me/relay', { choice: 'ap-tokyo' }, cookie)).body.choice, 'ap-tokyo');
   const c = connect('/ws/client?id=announcedev01', { cookie });
-  assert.deepEqual(urls(await c.next('config')), tokyo.urls);
+  const cm = await c.next('config');
+  assert.deepEqual(urls(cm), tokyo.urls);
+  assert.deepEqual(cm.relayNames, { 'tyo.example.org': 'Tokyo' });
   assert.deepEqual(urls(await agent.next('client-joined')), tokyo.urls, 'the agent gets the same');
   c.ws.close();
   await agent.next('client-left');
 
-  // Its heartbeats stop: past RELAY_TTL it's no longer offered, and the
-  // choice counts as none. (Another relay's heartbeat refreshes the list.)
+  // A second relay in the region: still one choice, and sessions get both.
+  const tokyo2 = { id: 'ap-tokyo-2', name: 'Tokyo', region: 'ap-tokyo', urls: ['turn:tyo2.example.org:3478?transport=udp'] };
+  await hb(tokyo2);
+  r = (await api('GET', '/api/me/relay', null, cookie)).body;
+  assert.deepEqual(r.relays[2], { id: 'ap-tokyo', name: 'Tokyo', region: 'ap-tokyo', stun: ['stun:tyo.example.org:3478', 'stun:tyo2.example.org:3478'], nodes: 2 });
+  assert.equal(r.relays.length, 3);
+  const both = connect('/ws/client?id=announcedev01', { cookie });
+  const bm = await both.next('config');
+  assert.deepEqual(urls(bm), [...tokyo.urls, ...tokyo2.urls]);
+  assert.deepEqual(bm.relayNames, { 'tyo.example.org': 'Tokyo', 'tyo2.example.org': 'Tokyo' }, 'shown by the region, whichever relay is used');
+  both.ws.close();
+  await agent.next('client-joined');
+  await agent.next('client-left');
+
+  // A choice stored as a relay (before regions) counts as its region.
+  const me = await db.user.findFirstOrThrow({ where: { email: 'announce@example.com' } });
+  await db.user.update({ where: { id: me.id }, data: { relay: 'ap-tokyo-2' } });
+  assert.equal((await api('GET', '/api/me/relay', null, cookie)).body.choice, 'ap-tokyo');
+  await db.user.update({ where: { id: me.id }, data: { relay: 'ap-tokyo' } });
+
+  // One relay of the region stops: the choice holds, with the other one.
   await db.relay.update({ where: { id: 'ap-tokyo-1' }, data: { lastSeen: new Date(Date.now() - 91_000) } });
+  await hb(tokyo2);
+  r = (await api('GET', '/api/me/relay', null, cookie)).body;
+  assert.equal(r.choice, 'ap-tokyo');
+  assert.equal(r.relays[2].nodes, 1);
+  const one = connect('/ws/client?id=announcedev01', { cookie });
+  assert.deepEqual(urls(await one.next('config')), tokyo2.urls);
+  one.ws.close();
+  await agent.next('client-joined');
+  await agent.next('client-left');
+
+  // Every relay of the region stops: no longer offered, and the choice
+  // counts as none. (Another relay's heartbeat refreshes the list.)
+  await db.relay.update({ where: { id: 'ap-tokyo-2' }, data: { lastSeen: new Date(Date.now() - 91_000) } });
   await hb({ id: 'ap-osaka-1', name: 'Osaka', urls: ['turn:osa.example.org:3478'] });
   r = (await api('GET', '/api/me/relay', null, cookie)).body;
-  assert.deepEqual(ids(r), ['singapore', 'frankfurt', 'ap-osaka-1']);
+  assert.deepEqual(ids(r), ['singapore', 'frankfurt', 'ap-osaka-1'], 'a relay without a region is a region of its own');
   assert.equal(r.choice, null);
   const all = connect('/ws/client?id=announcedev01', { cookie });
   assert.equal(urls(await all.next('config')).length, 4, 'every live relay');
@@ -968,11 +999,11 @@ test('relays: self-announcing relays join with heartbeats and drop out when they
 
   // Back again: the stored choice applies again.
   await hb(tokyo);
-  assert.equal((await api('GET', '/api/me/relay', null, cookie)).body.choice, 'ap-tokyo-1');
+  assert.equal((await api('GET', '/api/me/relay', null, cookie)).body.choice, 'ap-tokyo');
 
   // Shutting down: gone at once.
   assert.equal((await hb({ id: 'ap-osaka-1', leaving: true })).status, 200);
-  assert.deepEqual(ids((await api('GET', '/api/me/relay', null, cookie)).body), ['singapore', 'frankfurt', 'ap-tokyo-1']);
+  assert.deepEqual(ids((await api('GET', '/api/me/relay', null, cookie)).body), ['singapore', 'frankfurt', 'ap-tokyo']);
 
   // Without RELAY_TOKEN the endpoint is off and only configured relays count.
   cfg.relayToken = '';
@@ -984,7 +1015,7 @@ test('relays: self-announcing relays join with heartbeats and drop out when they
   }
 
   // Leaving (not a direct delete) also clears the cached list for later tests.
-  for (const id of ['ap-tokyo-1', 'frankfurt']) await hb({ id, leaving: true });
+  for (const id of ['ap-tokyo-1', 'ap-tokyo-2', 'frankfurt']) await hb({ id, leaving: true });
   assert.equal(await db.relay.count(), 0);
   await api('POST', '/api/me/relay', { choice: null }, cookie);
   agent.ws.close();
