@@ -169,6 +169,12 @@ h1, h2, h3, p { margin: 0; }
 .prose table { width: 100%; border-collapse: collapse; font-size: 15px; display: block; overflow-x: auto; }
 .prose th, .prose td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 .prose hr { border: 0; height: 1px; background: var(--line); margin: 40px 0; }
+/* Legal pages (legal/*.md): plain bullets, not ticks (some lists are things you must not do). */
+.legal h1 { font-size: 44px; }
+.legal .prose { font-size: 16px; }
+.legal .prose ul { gap: 10px; }
+.legal .prose ul > li { padding-left: 24px; }
+.legal .prose ul > li::before { content: ''; top: 0.72em; left: 8px; width: 6px; height: 6px; background: var(--ink); }
 .cta { margin-top: 48px; border-radius: 24px; background: var(--ink); color: #f3f3f1; padding: 32px 34px; display: flex; align-items: center; gap: 28px; }
 .cta > div { flex: 1; display: flex; flex-direction: column; gap: 8px; }
 .cta .h { font-size: 26px; line-height: 1.2; }

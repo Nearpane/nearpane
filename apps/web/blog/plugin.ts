@@ -32,6 +32,15 @@
 //   RDESK_INDEXNOW_KEY              serves /<key>.txt, so IndexNow pings
 //                                   (deploy/indexnow.mjs) are accepted
 // The verification tags go on every blog page and on the app's index.html.
+//
+// Legal pages for a hosted service (legal/*.md -> /legal/<name>/: terms,
+// privacy, refunds), in English, built only when the operator is named at
+// build time; a self-hosted build has none, and no links to them:
+//   RDESK_OPERATOR_NAME     who runs the service (a person's or company's legal name)
+//   RDESK_OPERATOR_EMAIL    contact address for support, privacy and refunds
+//   RDESK_OPERATOR_COUNTRY  whose law governs the terms, e.g. "Germany"
+//   RDESK_OPERATOR_ADDRESS  optional postal address
+// The texts fill in {{name}}, {{email}}, {{country}}, {{address}} and {{site}}.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -42,6 +51,7 @@ import { art, SCENES, TINT, type Scene } from './art.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const POSTS = join(here, 'posts');
+const LEGAL = join(here, '../legal');
 const modules = join(here, '../node_modules');
 
 // Fonts, served next to the pages. Archivo has no Cyrillic: Russian headings
@@ -70,6 +80,20 @@ function verification() {
   return tags;
 }
 
+/** The service's operator, from the environment; null (no legal pages) unless name, email and country are all set. */
+function operator() {
+  const o = { name: env('RDESK_OPERATOR_NAME'), email: env('RDESK_OPERATOR_EMAIL'), country: env('RDESK_OPERATOR_COUNTRY'), address: env('RDESK_OPERATOR_ADDRESS') };
+  const set = [o.name, o.email, o.country].filter(Boolean).length;
+  if (set === 0) return null;
+  if (set < 3) throw new Error('RDESK_OPERATOR_NAME, RDESK_OPERATOR_EMAIL and RDESK_OPERATOR_COUNTRY go together: set all three, or none');
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(o.email)) throw new Error('RDESK_OPERATOR_EMAIL: expected an email address');
+  return o;
+}
+type Operator = NonNullable<ReturnType<typeof operator>>;
+
+const LEGAL_PAGES = ['terms', 'privacy', 'refunds'] as const;
+const legalPath = (name: string) => `/legal/${name}/`;
+
 type Lang = 'en' | 'zh' | 'ru';
 type Category = 'launch' | 'guide' | 'story';
 const LANGS: Lang[] = ['en', 'zh', 'ru'];
@@ -93,6 +117,7 @@ const UI = {
   en: {
     features: 'Features', speed: 'Speed', pricing: 'Pricing', help: 'Help', blog: 'Blog', login: 'Log in', signup: 'Sign up',
     langs: 'Language', sections: 'Sections', footerLinks: 'Footer links', footer: 'Open source under AGPLv3',
+    terms: 'Terms', privacy: 'Privacy', refunds: 'Refunds', updated: 'Last updated',
     blogTitle: 'rdesk blog', kicker: 'News and stories', h1a: 'What we’re building,', h1b: 'and how people use it.',
     lede: 'New features, beta updates, and the real problems developers and teams solve with rdesk.',
     all: 'All', categories: 'Categories', rss: 'RSS feed',
@@ -109,6 +134,7 @@ const UI = {
   zh: {
     features: '功能', speed: '速度', pricing: '价格', help: '帮助', blog: '博客', login: '登录', signup: '注册',
     langs: '语言', sections: '页面导航', footerLinks: '页脚链接', footer: '以 AGPLv3 开源',
+    terms: '服务条款', privacy: '隐私政策', refunds: '退款政策', updated: '最后更新',
     blogTitle: 'rdesk 博客', kicker: '产品动态与使用故事', h1a: 'rdesk 在做什么，', h1b: '大家怎么用它。',
     lede: '新功能、测试版进展，以及开发者和团队拿 rdesk 解决问题的真实场景。',
     all: '全部', categories: '分类', rss: 'RSS 订阅',
@@ -128,6 +154,7 @@ const UI = {
   ru: {
     features: 'Возможности', speed: 'Скорость', pricing: 'Цены', help: 'Помощь', blog: 'Блог', login: 'Войти', signup: 'Регистрация',
     langs: 'Язык', sections: 'Разделы', footerLinks: 'Ссылки внизу страницы', footer: 'Открытый код под AGPLv3',
+    terms: 'Условия', privacy: 'Конфиденциальность', refunds: 'Возврат средств', updated: 'Обновлено',
     blogTitle: 'Блог rdesk', kicker: 'Новости и истории', h1a: 'Что мы делаем', h1b: 'и как этим пользуются.',
     lede: 'Новые возможности, ход беты и реальные задачи, которые разработчики и команды решают с rdesk.',
     all: 'Все', categories: 'Рубрики', rss: 'RSS',
@@ -232,7 +259,7 @@ function cover(p: Post, size: 'lead' | 'card' | 'hero' | 'thumb') {
   return `<div class="cover ${size}" style="background:${TINT[p.cover]}" aria-hidden="true">${tag}${art(p.cover)}</div>`;
 }
 
-function page(opts: { lang: Lang; path: string; title: string; description: string; alternates: { lang: Lang; path: string }[]; site: string; body: string; type: 'article' | 'website' }) {
+function page(opts: { lang: Lang; path: string; title: string; description: string; alternates: { lang: Lang; path: string }[]; site: string; body: string; type: 'article' | 'website'; legal: boolean }) {
   const ui = UI[opts.lang];
   const abs = (p: string) => (opts.site ? opts.site + p : p);
   const fonts = FONTS.filter((f) => opts.lang === 'ru' || !f.ru);
@@ -274,7 +301,7 @@ ${head.join('\n')}
 <header class="top">
   <div class="wrap">
     ${logo()}
-    <nav class="nav" aria-label="${ui.sections}">${links(true)}</nav>
+    <nav class="nav" aria-label="${ui.sections}">${links(!opts.path.startsWith('/legal/'))}</nav>
     <div class="actions">
       <a class="btn sm ghost gh" href="${REPO}">★ GitHub</a>
       <a class="btn sm" href="/login">${ui.login}</a>
@@ -286,7 +313,7 @@ ${opts.body}
 <footer class="wrap foot">
   ${logo()}
   <span>${ui.footer}</span>
-  <nav aria-label="${ui.footerLinks}">${links(false)}<a href="${REPO}">GitHub</a></nav>
+  <nav aria-label="${ui.footerLinks}">${links(false)}<a href="${REPO}">GitHub</a>${opts.legal ? LEGAL_PAGES.map((n) => `<a href="${legalPath(n)}">${ui[n]}</a>`).join('') : ''}</nav>
   ${langSeg}
 </footer>
 </body>
@@ -361,22 +388,61 @@ ${nextCard}
 </main>`;
 }
 
+/** A legal page (legal/<name>.md) with the operator's details filled in. */
+function legalPage(name: string, op: Operator, site: string) {
+  const src = readFileSync(join(LEGAL, `${name}.md`), 'utf8');
+  const fm = /^---\n([\s\S]*?)\n---\n/.exec(src);
+  if (!fm) throw new Error(`legal/${name}.md: no front matter`);
+  const meta: Record<string, string> = Object.fromEntries(fm[1].split('\n').map((l) => [l.slice(0, l.indexOf(':')).trim(), l.slice(l.indexOf(':') + 1).trim()]));
+  for (const k of ['title', 'description', 'updated']) if (!meta[k]) throw new Error(`legal/${name}.md: no ${k}`);
+  const fill: Record<string, string> = {
+    name: esc(op.name),
+    email: `[${esc(op.email)}](mailto:${esc(op.email)})`,
+    country: esc(op.country),
+    address: op.address ? `, ${esc(op.address)}` : '',
+    site: site ? `[${esc(new URL(site).host)}](${site}/)` : 'this website',
+  };
+  const md = src.slice(fm[0].length).replace(/\{\{(\w+)\}\}/g, (m, k: string) => {
+    if (!(k in fill)) throw new Error(`legal/${name}.md: unknown placeholder ${m}`);
+    return fill[k];
+  });
+  const html = new Marked({ gfm: true }).parse(md) as string;
+  const ui = UI.en;
+  const body = `<main class="article legal">
+<section class="wrap head">
+  <div>
+    <h1 class="h">${esc(meta.title)}</h1>
+    <div class="by"><span>${ui.updated}</span><time datetime="${meta.updated}">${ui.date(meta.updated)}</time></div>
+  </div>
+</section>
+<div class="wrap cols">
+  <span></span>
+  <article><div class="prose">${html}</div></article>
+  <span></span>
+</div>
+</main>`;
+  return page({ lang: 'en', path: legalPath(name), title: `${meta.title} · rdesk`, description: meta.description, alternates: [{ lang: 'en', path: legalPath(name) }], site, body, type: 'website', legal: true });
+}
+
 function build(site: string): Map<string, string | Buffer> {
   const posts = readPosts();
   const out = new Map<string, string | Buffer>();
+  const op = operator();
+  const legal = op !== null;
+  if (op) for (const n of LEGAL_PAGES) out.set(`${legalPath(n).slice(1)}index.html`, legalPage(n, op, site));
 
   for (const p of posts) {
     const alternates = posts.filter((q) => q.slug === p.slug).map((q) => ({ lang: q.lang, path: postPath(q) }));
     const mine = posts.filter((q) => q.lang === p.lang);
     const i = mine.indexOf(p);
     const next = mine[i + 1] ?? (i > 0 ? mine[0] : undefined);
-    out.set(`${postPath(p).slice(1)}index.html`, page({ lang: p.lang, path: postPath(p), title: `${p.title.replace(/ /g, ' ')} · rdesk`, description: p.description.replace(/ /g, ' '), alternates, site, body: article(p, next, site), type: 'article' }));
+    out.set(`${postPath(p).slice(1)}index.html`, page({ lang: p.lang, path: postPath(p), title: `${p.title.replace(/ /g, ' ')} · rdesk`, description: p.description.replace(/ /g, ' '), alternates, site, body: article(p, next, site), type: 'article', legal }));
   }
 
   for (const lang of LANGS) {
     const ui = UI[lang];
     const mine = posts.filter((p) => p.lang === lang);
-    out.set(`${base(lang).slice(1)}index.html`, page({ lang, path: base(lang), title: ui.blogTitle, description: ui.lede, alternates: LANGS.map((l) => ({ lang: l, path: base(l) })), site, body: listing(lang, mine), type: 'website' }));
+    out.set(`${base(lang).slice(1)}index.html`, page({ lang, path: base(lang), title: ui.blogTitle, description: ui.lede, alternates: LANGS.map((l) => ({ lang: l, path: base(l) })), site, body: listing(lang, mine), type: 'website', legal }));
 
     const link = (p: string) => (site ? site + p : p);
     const items = mine
@@ -386,7 +452,7 @@ function build(site: string): Map<string, string | Buffer> {
   }
 
   if (site) {
-    const urls = ['/', '/help', ...LANGS.map(base), ...posts.map(postPath)];
+    const urls = ['/', '/help', ...LANGS.map(base), ...posts.map(postPath), ...(legal ? LEGAL_PAGES.map(legalPath) : [])];
     out.set('sitemap.xml', `<?xml version="1.0" encoding="utf-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `<url><loc>${site}${u}</loc></url>`).join('\n')}\n</urlset>\n`);
     out.set('robots.txt', `User-agent: *\nDisallow: /api/\nDisallow: /c/\nDisallow: /s/\nDisallow: /invite/\nSitemap: ${site}/sitemap.xml\n`);
   }
@@ -403,11 +469,14 @@ export function blog(): Plugin {
   const site = (process.env.RDESK_SITE_URL ?? '').replace(/\/+$/, '');
   return {
     name: 'rdesk-blog',
+    // Whether this build has legal pages: the landing page links to them only then.
+    config: () => ({ define: { __RDESK_LEGAL__: JSON.stringify(operator() !== null) } }),
     configureServer(server) {
       server.watcher.add(here);
+      server.watcher.add(LEGAL);
       server.middlewares.use((req, res, next) => {
         const path = (req.url ?? '').split('?')[0];
-        if (!/^\/((zh|ru)\/)?blog(\/|$)|^\/[A-Za-z0-9-]+\.txt$|^\/(sitemap\.xml|robots\.txt)$/.test(path)) return next();
+        if (!/^\/legal\/|^\/((zh|ru)\/)?blog(\/|$)|^\/[A-Za-z0-9-]+\.txt$|^\/(sitemap\.xml|robots\.txt)$/.test(path)) return next();
         const files = build(site);
         const key = /\.\w+$/.test(path) ? path.slice(1) : `${path.slice(1).replace(/\/$/, '')}/index.html`;
         const body = files.get(key);

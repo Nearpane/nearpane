@@ -8,13 +8,16 @@ import './landing.css';
 
 const REPO = 'https://github.com/Nearpane/nearpane';
 const INSTALL = 'curl -fsSL https://rdesk.example.com/install.sh | sudo bash';
-// The hosted Free plan's limits (apps/server/src/plans/plans.ts) appear in
-// 'pr.a.2' below: keep them in step.
+// The hosted plans' limits (apps/server/src/plans/plans.ts) appear in the
+// 'pr.free.*', 'pr.pro.*' and 'pr.team.*' texts below: keep them in step.
+// The legal pages (terms, privacy, refunds) exist only in builds that name
+// the service's operator (blog/plugin.ts); only then does the footer link them.
+declare const __RDESK_LEGAL__: boolean;
 
 const EN = {
   'nav.features': 'Features', 'nav.speed': 'Speed', 'nav.pricing': 'Pricing', 'nav.help': 'Help', 'nav.blog': 'Blog',
   'auth.login': 'Log in', 'auth.signup': 'Sign up',
-  'hero.badge': 'Beta', 'hero.kicker': 'Open source · Free during beta',
+  'hero.badge': 'Beta', 'hero.kicker': 'Open source · Free plan',
   'hero.t1': 'Your Linux server,', 'hero.t2': 'in a browser tab.',
   'hero.lede': 'A full desktop for your server, over WebRTC. No ports to open, no VPN, no client to install, and end-to-end encrypted, so even our servers never see your screen.',
   'cta.start': 'Start in one command', 'cta.gh': 'View on GitHub',
@@ -45,17 +48,20 @@ const EN = {
   'tr.2.t': 'Single-file agent', 'tr.2.d': 'One ~20 MB binary for Linux. Windows and Android agents too.',
   'tr.3.t': 'Headless is fine', 'tr.3.d': 'No monitor needed: the installer sets up a virtual display, and it resizes to your browser window.',
   'tr.4.t': 'Measure it yourself', 'tr.4.d': 'The stats overlay breaks latency into network, decode and display. A link simulator and a latency bench are in the repo.',
-  'pr.kicker': 'Pricing', 'pr.t1': 'Free while', 'pr.t2': 'in beta.',
-  'pr.a.name': 'Hosted', 'pr.a.tag': 'Recommended', 'pr.a.price': 'Free', 'pr.a.note': 'during the beta', 'pr.a.1': 'We run the connection service, nothing to set up', 'pr.a.2': 'Up to 2 desktops, teams of up to 3 people', 'pr.a.3': "End-to-end encrypted: we can't watch your video and don't keep it", 'pr.a.cta': 'Start in one command',
+  'pr.kicker': 'Pricing', 'pr.t1': 'Free to start,', 'pr.t2': 'pay as you grow.', 'pr.month': '/ month', 'pr.fine': 'Prices in US dollars, billed monthly; cancel any time. Paddle.com handles payments as our reseller and adds sales tax or VAT where it applies.',
+  'pr.free.name': 'Free', 'pr.free.price': '$0', 'pr.free.note': 'forever', 'pr.free.1': 'Up to 2 desktops', 'pr.free.2': 'Teams of up to 3 people', 'pr.free.3': 'Direct connections, end-to-end encrypted', 'pr.free.cta': 'Sign up free',
+  'pr.pro.name': 'Pro', 'pr.pro.tag': 'Recommended', 'pr.pro.price': '$4', 'pr.pro.1': 'Up to 10 desktops', 'pr.pro.2': 'Teams of up to 5 people', 'pr.pro.3': 'Relay for networks that block direct connections: 20 GB a month', 'pr.pro.4': '20 share links per desktop', 'pr.pro.cta': 'Get Pro',
+  'pr.team.name': 'Team', 'pr.team.price': '$16', 'pr.team.note': 'for the whole team', 'pr.team.1': 'Up to 50 desktops', 'pr.team.2': 'Teams of up to 50 people', 'pr.team.3': 'Relay: 100 GB a month', 'pr.team.4': '50 share links per desktop', 'pr.team.cta': 'Get Team',
   'pr.b.name': 'Self-hosted', 'pr.b.price': 'Free', 'pr.b.note': 'forever, AGPLv3', 'pr.b.1': 'Run the whole service on your own servers', 'pr.b.2': 'Fully open source: read it, change it', 'pr.b.3': 'Community support', 'pr.b.cta': 'View on GitHub',
   'faq.kicker': 'FAQ', 'faq.t1': 'Still have', 'faq.t2': 'questions?', 'faq.more': 'Not answered here? Try the {help}.', 'faq.help': 'help center',
   'faq.1.q': 'How fast is it, really?', 'faq.1.a': 'The pointer is drawn on your side, so it never waits for the network. Everything else, typing included, takes one trip to your server and back plus encoding: the closer the server, the more it feels local. Keys are never lost or reordered, and nothing queues them on the way.',
   'faq.2.q': 'How is this different from VNC or xrdp over SSH?', 'faq.2.a': 'Those need a port or a tunnel, and they run over TCP, where one lost packet holds up everything behind it. rdesk needs no inbound port, sends video over UDP with WebRTC, and runs in any browser with nothing to install.',
-  'faq.3.q': 'Is it free?', 'faq.3.a': 'Yes, during the beta. The code is open source under AGPLv3, so you can always host it yourself.',
-  'faq.4.q': 'Does my screen pass through your servers?', 'faq.4.a': "No. On the free plan every connection goes directly between your server and your browser, end-to-end encrypted. If a network blocks direct connections, rdesk tells you why and what to change. A relay for those networks will come later as a paid option; it can't see your video either.",
+  'faq.3.q': 'Is it free?', 'faq.3.a': 'The Free plan is: 2 desktops and teams of up to 3, for as long as you like. Pro and Team add more desktops, more people and the relay. The code is open source under AGPLv3, so you can always host it yourself.',
+  'faq.4.q': 'Does my screen pass through your servers?', 'faq.4.a': "Not readably. Connections go directly between your server and your browser where the network allows it, end-to-end encrypted. If a network blocks direct connections, rdesk tells you why; on Pro and Team, traffic can then go through our relay, which can't see your video either.",
   'faq.5.q': 'What does my server need?', 'faq.5.a': 'Linux with an X11 desktop and a public IP or IPv6 during the beta. For servers without a screen, the installer sets up a lightweight desktop.',
   'final.title': 'Give your server a screen.',
   footer: 'Open source under AGPLv3',
+  'legal.terms': 'Terms', 'legal.privacy': 'Privacy', 'legal.refunds': 'Refunds',
   'doc.title': 'rdesk · Your Linux server, in a browser tab', 'a.lang': 'Language', 'a.sections': 'Sections', 'a.footer': 'Footer links',
 };
 type Key = keyof typeof EN;
@@ -63,7 +69,7 @@ type Key = keyof typeof EN;
 const ZH: Partial<Record<Key, string>> = {
   'nav.features': '功能', 'nav.speed': '速度', 'nav.pricing': '价格', 'nav.help': '帮助', 'nav.blog': '博客',
   'auth.login': '登录', 'auth.signup': '注册',
-  'hero.badge': 'Beta', 'hero.kicker': '开源 · 测试期免费',
+  'hero.badge': 'Beta', 'hero.kicker': '开源 · 有免费版',
   'hero.t1': '你的服务器，', 'hero.t2': '浏览器里打开。',
   'hero.lede': '通过 WebRTC 给服务器一块完整的桌面。不开端口，不用 VPN，不装客户端；端到端加密，连我们的服务器也看不到你的画面。',
   'cta.start': '一条命令开始', 'cta.gh': '在 GitHub 上查看',
@@ -94,17 +100,20 @@ const ZH: Partial<Record<Key, string>> = {
   'tr.2.t': '单文件 agent', 'tr.2.d': 'Linux 上一个约 20 MB 的文件。也有 Windows 和 Android 版。',
   'tr.3.t': '没有显示器也行', 'tr.3.d': '安装脚本会配好虚拟显示器，分辨率跟着浏览器窗口变。',
   'tr.4.t': '延迟自己测', 'tr.4.d': '统计面板把延迟拆成网络、解码、显示三段。线路模拟脚本和延迟测试工具都在仓库里。',
-  'pr.kicker': '价格', 'pr.t1': '测试期，', 'pr.t2': '全部免费。',
-  'pr.a.name': '托管版', 'pr.a.tag': '推荐', 'pr.a.price': '免费', 'pr.a.note': '测试期间', 'pr.a.1': '我们托管连接服务，开箱即用', 'pr.a.2': '最多 2 台桌面，团队最多 3 人', 'pr.a.3': '端到端加密，我们看不到也不保存你的画面', 'pr.a.cta': '一条命令开始',
+  'pr.kicker': '价格', 'pr.t1': '免费开始，', 'pr.t2': '按需升级。', 'pr.month': '/ 月', 'pr.fine': '以美元计价，按月计费，随时可以取消。付款由我们的经销商 Paddle.com 处理，并按当地规定加收销售税或增值税。',
+  'pr.free.name': '免费版', 'pr.free.price': '$0', 'pr.free.note': '永久', 'pr.free.1': '最多 2 台桌面', 'pr.free.2': '团队最多 3 人', 'pr.free.3': '直连，端到端加密', 'pr.free.cta': '免费注册',
+  'pr.pro.name': 'Pro', 'pr.pro.tag': '推荐', 'pr.pro.price': '$4', 'pr.pro.1': '最多 10 台桌面', 'pr.pro.2': '团队最多 5 人', 'pr.pro.3': '网络无法直连时走中转：每月 20 GB', 'pr.pro.4': '每台桌面 20 个分享链接', 'pr.pro.cta': '升级 Pro',
+  'pr.team.name': 'Team', 'pr.team.price': '$16', 'pr.team.note': '整个团队', 'pr.team.1': '最多 50 台桌面', 'pr.team.2': '团队最多 50 人', 'pr.team.3': '中转：每月 100 GB', 'pr.team.4': '每台桌面 50 个分享链接', 'pr.team.cta': '升级 Team',
   'pr.b.name': '自部署', 'pr.b.price': '免费', 'pr.b.note': '永久，AGPLv3', 'pr.b.1': '整套服务部署在你自己的服务器上', 'pr.b.2': '代码完全开源，可审阅、可修改', 'pr.b.3': '社区支持', 'pr.b.cta': '在 GitHub 上查看',
   'faq.kicker': '常见问题', 'faq.t1': '还有', 'faq.t2': '疑问？', 'faq.more': '没找到答案，去{help}看看。', 'faq.help': '帮助中心',
   'faq.1.q': '到底有多快？', 'faq.1.a': '指针在你这边绘制，不等网络。其余操作，包括打字，都要到服务器走一个来回，再加上编解码：服务器离得越近，越像在本地。按键不会丢、不会乱序，路上也不会排队。',
   'faq.2.q': '和 VNC、xrdp 走 SSH 隧道有什么不同？', 'faq.2.a': '它们需要开端口或建隧道，而且走 TCP，丢一个包后面的数据全得等着。rdesk 不需要任何入站端口，画面用 WebRTC 走 UDP，任何浏览器打开就能用，什么都不用装。',
-  'faq.3.q': '免费吗？', 'faq.3.a': '测试期间免费。代码以 AGPLv3 开源，你随时可以自己部署。',
-  'faq.4.q': '我的画面会经过你们的服务器吗？', 'faq.4.a': '不会。免费版的每个连接都是你的服务器和浏览器直接相连，全程端到端加密。如果网络阻断了直连，rdesk 会告诉你原因和需要调整的地方。面向这类网络的中转服务以后会作为付费选项提供，它同样看不到你的画面。',
+  'faq.3.q': '免费吗？', 'faq.3.a': '免费版一直免费：2 台桌面，团队最多 3 人。Pro 和 Team 提供更多桌面、更多成员和中转服务。代码以 AGPLv3 开源，你随时可以自己部署。',
+  'faq.4.q': '我的画面会经过你们的服务器吗？', 'faq.4.a': '我们看不到。网络允许时，你的服务器和浏览器直接相连，全程端到端加密。如果网络阻断了直连，rdesk 会告诉你原因；Pro 和 Team 这时可以走我们的中转，中转同样看不到你的画面。',
   'faq.5.q': '我的服务器需要什么条件？', 'faq.5.a': '测试期间需要带 X11 桌面的 Linux，以及公网 IP 或 IPv6。没有显示器的服务器，安装脚本会装好一个轻量桌面。',
   'final.title': '给你的服务器一块屏幕。',
   footer: '以 AGPLv3 开源',
+  'legal.terms': '服务条款', 'legal.privacy': '隐私政策', 'legal.refunds': '退款政策',
   'doc.title': 'rdesk · 你的服务器，浏览器里打开', 'a.lang': '语言', 'a.sections': '页面导航', 'a.footer': '页脚链接',
 };
 
@@ -121,7 +130,7 @@ function typesetRu<T extends Record<string, string>>(dict: T): T {
 const RU: Partial<Record<Key, string>> = typesetRu({
   'nav.features': 'Возможности', 'nav.speed': 'Скорость', 'nav.pricing': 'Цены', 'nav.help': 'Помощь', 'nav.blog': 'Блог',
   'auth.login': 'Войти', 'auth.signup': 'Регистрация',
-  'hero.badge': 'Бета', 'hero.kicker': 'Открытый код · Бесплатно в бете',
+  'hero.badge': 'Бета', 'hero.kicker': 'Открытый код · Есть бесплатный план',
   'hero.t1': 'Ваш Linux‑сервер', 'hero.t2': 'во вкладке браузера.',
   'hero.lede': 'Полноценный рабочий стол сервера по WebRTC. Без открытых портов, без VPN, без клиента, со сквозным шифрованием: даже наши серверы не видят ваш экран.',
   'cta.start': 'Начать одной командой', 'cta.gh': 'Открыть на GitHub',
@@ -152,17 +161,20 @@ const RU: Partial<Record<Key, string>> = typesetRu({
   'tr.2.t': 'Агент одним файлом', 'tr.2.d': 'Один файл ~20 МБ для Linux. Есть агенты для Windows и Android.',
   'tr.3.t': 'Монитор не нужен', 'tr.3.d': 'Установщик настроит виртуальный дисплей, а разрешение подстроится под окно браузера.',
   'tr.4.t': 'Измерьте сами', 'tr.4.d': 'Панель статистики раскладывает задержку на сеть, декодирование и вывод. Симулятор сети и замер задержки лежат в репозитории.',
-  'pr.kicker': 'Цены', 'pr.t1': 'Бесплатно,', 'pr.t2': 'пока бета.',
-  'pr.a.name': 'Облако', 'pr.a.tag': 'Рекомендуем', 'pr.a.price': 'Бесплатно', 'pr.a.note': 'во время беты', 'pr.a.1': 'Сервис соединений ведём мы, настраивать нечего', 'pr.a.2': 'До 2 рабочих столов, команды до 3 человек', 'pr.a.3': 'Сквозное шифрование: мы не видим ваше видео и не храним его', 'pr.a.cta': 'Начать одной командой',
+  'pr.kicker': 'Цены', 'pr.t1': 'Начните бесплатно,', 'pr.t2': 'платите по мере роста.', 'pr.month': '/ мес.', 'pr.fine': 'Цены в долларах США, оплата помесячно, отменить можно в любой момент. Платежи принимает наш реселлер Paddle.com; он добавляет налог с продаж или НДС, где это требуется.',
+  'pr.free.name': 'Free', 'pr.free.price': '$0', 'pr.free.note': 'навсегда', 'pr.free.1': 'До 2 рабочих столов', 'pr.free.2': 'Команды до 3 человек', 'pr.free.3': 'Прямые соединения со сквозным шифрованием', 'pr.free.cta': 'Зарегистрироваться',
+  'pr.pro.name': 'Pro', 'pr.pro.tag': 'Рекомендуем', 'pr.pro.price': '$4', 'pr.pro.1': 'До 10 рабочих столов', 'pr.pro.2': 'Команды до 5 человек', 'pr.pro.3': 'Ретранслятор для сетей, где прямое соединение невозможно: 20 ГБ в месяц', 'pr.pro.4': '20 ссылок доступа на рабочий стол', 'pr.pro.cta': 'Перейти на Pro',
+  'pr.team.name': 'Team', 'pr.team.price': '$16', 'pr.team.note': 'за всю команду', 'pr.team.1': 'До 50 рабочих столов', 'pr.team.2': 'Команды до 50 человек', 'pr.team.3': 'Ретранслятор: 100 ГБ в месяц', 'pr.team.4': '50 ссылок доступа на рабочий стол', 'pr.team.cta': 'Перейти на Team',
   'pr.b.name': 'Свой сервер', 'pr.b.price': 'Бесплатно', 'pr.b.note': 'навсегда, AGPLv3', 'pr.b.1': 'Весь сервис на ваших собственных серверах', 'pr.b.2': 'Полностью открытый код: читайте, меняйте', 'pr.b.3': 'Поддержка сообщества', 'pr.b.cta': 'Открыть на GitHub',
   'faq.kicker': 'Вопросы', 'faq.t1': 'Остались', 'faq.t2': 'вопросы?', 'faq.more': 'Не нашли ответ? Загляните в {help}.', 'faq.help': 'справочный центр',
   'faq.1.q': 'Насколько это быстро на самом деле?', 'faq.1.a': 'Курсор рисуется у вас, поэтому никогда не ждёт сеть. Всё остальное, включая набор текста, проходит путь до сервера и обратно плюс кодирование: чем ближе сервер, тем больше похоже на локальную работу. Нажатия не теряются, не меняют порядок и нигде не стоят в очереди.',
   'faq.2.q': 'Чем это отличается от VNC или xrdp через SSH?', 'faq.2.a': 'Им нужен порт или туннель, и они работают поверх TCP, где один потерянный пакет задерживает всё, что идёт за ним. rdesk не нужен входящий порт, видео идёт по UDP через WebRTC, а работает всё в любом браузере без установки.',
-  'faq.3.q': 'Это бесплатно?', 'faq.3.a': 'Да, во время беты. Код открыт под AGPLv3, так что вы всегда можете развернуть его у себя.',
-  'faq.4.q': 'Проходит ли мой экран через ваши серверы?', 'faq.4.a': 'Нет. В бесплатном плане каждое соединение идёт напрямую между сервером и браузером со сквозным шифрованием. Если сеть блокирует прямые соединения, rdesk объяснит почему и что поменять. Ретранслятор для таких сетей появится позже как платная опция; он тоже не видит ваше видео.',
+  'faq.3.q': 'Это бесплатно?', 'faq.3.a': 'План Free бесплатен без ограничения по времени: 2 рабочих стола, команды до 3 человек. Pro и Team дают больше рабочих столов, больше людей и ретранслятор. Код открыт под AGPLv3, так что вы всегда можете развернуть его у себя.',
+  'faq.4.q': 'Проходит ли мой экран через ваши серверы?', 'faq.4.a': 'Мы его не видим. Где сеть позволяет, сервер и браузер соединяются напрямую, со сквозным шифрованием. Если сеть блокирует прямые соединения, rdesk объяснит почему; на Pro и Team трафик тогда пойдёт через наш ретранслятор, который тоже не видит ваше видео.',
   'faq.5.q': 'Что нужно моему серверу?', 'faq.5.a': 'Во время беты — Linux с рабочим столом X11 и публичный IP или IPv6. Для серверов без экрана установщик поставит лёгкий рабочий стол.',
   'final.title': 'Дайте серверу экран.',
   footer: 'Открытый код под AGPLv3',
+  'legal.terms': 'Условия', 'legal.privacy': 'Конфиденциальность', 'legal.refunds': 'Возврат средств',
   'doc.title': 'rdesk · Ваш Linux-сервер во вкладке браузера', 'a.lang': 'Язык', 'a.sections': 'Разделы', 'a.footer': 'Ссылки внизу страницы',
 });
 
@@ -451,6 +463,16 @@ function PointerRace({ t }: { t: Translate<Key> }) {
 
 const Tick = () => <span className="tick">✓</span>;
 
+// The pricing cards: the hosted plans (apps/server/src/plans/plans.ts), then
+// self-hosting ('b'). Paid plans are bought from the account page after
+// signing up.
+const PLANS = [
+  { id: 'free', items: [1, 2, 3], href: '/signup', note: true, paid: false, hot: false },
+  { id: 'pro', items: [1, 2, 3, 4], href: '/signup', note: false, paid: true, hot: true },
+  { id: 'team', items: [1, 2, 3, 4], href: '/signup', note: true, paid: true, hot: false },
+  { id: 'b', items: [1, 2, 3], href: REPO, note: true, paid: false, hot: false },
+] as const;
+
 export default function Landing() {
   const { lang, setLang, t } = useLang(EN, { zh: ZH, ru: RU });
   const heroArea = useRef<HTMLDivElement>(null);
@@ -693,49 +715,32 @@ export default function Landing() {
               {t('pr.t1')} <span className="hl">{t('pr.t2')}</span>
             </h2>
           </div>
-          <div className="plans">
-            <div className="card plan hot">
-              <div className="plan-top">
-                <b>{t('pr.a.name')}</b>
-                <span className="badge">{t('pr.a.tag')}</span>
+          <div className="plans four">
+            {PLANS.map((p) => (
+              <div key={p.id} className={p.hot ? 'card plan hot' : 'card plan'}>
+                <div className="plan-top">
+                  <b>{t(`pr.${p.id}.name` as Key)}</b>
+                  {p.hot && <span className="badge">{t(`pr.${p.id}.tag` as Key)}</span>}
+                </div>
+                <div className="price">
+                  <span className="h">{t(`pr.${p.id}.price` as Key)}</span>
+                  <small>{[p.paid && t('pr.month'), p.note && t(`pr.${p.id}.note` as Key)].filter(Boolean).join(' · ')}</small>
+                </div>
+                <ul className={p.id === 'b' ? 'grey' : undefined}>
+                  {p.items.map((n) => (
+                    <li key={n}>
+                      <Tick />
+                      {t(`pr.${p.id}.${n}` as Key)}
+                    </li>
+                  ))}
+                </ul>
+                <a className={p.hot ? 'btn go md' : 'btn md'} href={p.href}>
+                  {t(`pr.${p.id}.cta` as Key)}
+                </a>
               </div>
-              <div className="price">
-                <span className="h">{t('pr.a.price')}</span>
-                <small>{t('pr.a.note')}</small>
-              </div>
-              <ul>
-                {(['pr.a.1', 'pr.a.2', 'pr.a.3'] as const).map((k) => (
-                  <li key={k}>
-                    <Tick />
-                    {t(k)}
-                  </li>
-                ))}
-              </ul>
-              <a className="btn go md" href="#start">
-                {t('pr.a.cta')}
-              </a>
-            </div>
-            <div className="card plan">
-              <div className="plan-top">
-                <b>{t('pr.b.name')}</b>
-              </div>
-              <div className="price">
-                <span className="h">{t('pr.b.price')}</span>
-                <small>{t('pr.b.note')}</small>
-              </div>
-              <ul className="grey">
-                {(['pr.b.1', 'pr.b.2', 'pr.b.3'] as const).map((k) => (
-                  <li key={k}>
-                    <Tick />
-                    {t(k)}
-                  </li>
-                ))}
-              </ul>
-              <a className="btn md" href={REPO}>
-                {t('pr.b.cta')}
-              </a>
-            </div>
+            ))}
           </div>
+          <p className="plans-fine">{t('pr.fine')}</p>
         </section>
 
         <section className="wrap sec" id="faq">
@@ -782,6 +787,13 @@ export default function Landing() {
         <nav aria-label={t('a.footer')}>
           {nav}
           <a href={REPO}>GitHub</a>
+          {__RDESK_LEGAL__ && (
+            <>
+              <a href="/legal/terms/">{t('legal.terms')}</a>
+              <a href="/legal/privacy/">{t('legal.privacy')}</a>
+              <a href="/legal/refunds/">{t('legal.refunds')}</a>
+            </>
+          )}
         </nav>
         {langSwitch}
       </footer>
