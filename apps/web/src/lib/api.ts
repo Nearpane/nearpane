@@ -132,6 +132,12 @@ export interface Release {
   commit: string;
 }
 
+/** GET/POST /api/me/relay: the relays on offer now, and the one this account chose (null: the nearest). */
+export interface RelayChoices {
+  choice: string | null;
+  relays: { id: string; name: string; region: string | null; stun: string | null }[];
+}
+
 export type Role = 'owner' | 'admin' | 'member';
 export const canManage = (role?: Role | null) => role === 'owner' || role === 'admin';
 

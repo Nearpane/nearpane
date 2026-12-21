@@ -145,6 +145,16 @@ export class RemoteController {
     this.resume(); // the route is chosen when the connection is made
   }
 
+  /**
+   * The account's relay choice changed (the server sends a connection only
+   * the chosen relay's addresses): reconnect if media goes through a relay.
+   */
+  relayChanged() {
+    if (!this.relayOnly && !this.session?.viaRelay) return;
+    this.closing('relay changed');
+    this.resume();
+  }
+
   setScale(scale: Prefs['scale']) {
     this.save({ scale });
     this.fit();
@@ -447,6 +457,11 @@ class Session {
     const dc = this.channels.input;
     if (!this.caps.view || dc?.readyState !== 'open') return;
     dc.send(JSON.stringify({ t: 'view', picture: this.ctl.prefs.picture, fps: this.ctl.prefs.fps }));
+  }
+
+  /** Media goes through a TURN relay now. */
+  get viaRelay() {
+    return this.onRelay;
   }
 
   get hasRelay() {
