@@ -108,6 +108,13 @@ Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|software|
 
 ## Deploy the hosted service
 
+By default the web app is the plain open-source build: `/` opens the login
+page, and there is no landing page, blog, pricing or legal text. A service
+that sells plans builds it with `RDESK_OPERATOR_NAME`, `RDESK_OPERATOR_EMAIL`
+and `RDESK_OPERATOR_COUNTRY` set (build arguments of `apps/web/Dockerfile`),
+which adds the landing page with prices, the blog and the terms, privacy and
+refund pages, and runs the server with `PLAN_LIMITS=on`.
+
 On a dedicated server (not a developer machine), with DNS records for the
 domain **and** `turn.<domain>` pointing at it:
 

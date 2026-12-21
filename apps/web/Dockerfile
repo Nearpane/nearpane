@@ -25,8 +25,11 @@ ARG RDESK_SITE_URL=
 ARG RDESK_GOOGLE_SITE_VERIFICATION=
 ARG RDESK_BING_SITE_VERIFICATION=
 ARG RDESK_INDEXNOW_KEY=
-# A hosted service's operator: with all three, the build gets terms, privacy
-# and refund pages under /legal/ (apps/web/blog/plugin.ts).
+# A hosted service's operator. With the first three set, this is a hosted
+# build: the landing page with prices, the blog, and terms, privacy and
+# refund pages under /legal/. Without them, the plain open-source build:
+# `/` opens the login page, with no plans or prices anywhere
+# (apps/web/blog/plugin.ts, apps/web/src/lib/hosted.ts).
 ARG RDESK_OPERATOR_NAME=
 ARG RDESK_OPERATOR_EMAIL=
 ARG RDESK_OPERATOR_COUNTRY=

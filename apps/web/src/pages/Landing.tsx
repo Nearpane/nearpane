@@ -10,9 +10,8 @@ const REPO = 'https://github.com/Nearpane/nearpane';
 const INSTALL = 'curl -fsSL https://rdesk.example.com/install.sh | sudo bash';
 // The hosted plans' limits (apps/server/src/plans/plans.ts) appear in the
 // 'pr.free.*', 'pr.pro.*' and 'pr.team.*' texts below: keep them in step.
-// The legal pages (terms, privacy, refunds) exist only in builds that name
-// the service's operator (blog/plugin.ts); only then does the footer link them.
-declare const __RDESK_LEGAL__: boolean;
+// The landing page, and so the prices and the links to the legal pages, is
+// only in a hosted build (src/lib/hosted.ts).
 
 const EN = {
   'nav.features': 'Features', 'nav.speed': 'Speed', 'nav.pricing': 'Pricing', 'nav.help': 'Help', 'nav.blog': 'Blog',
@@ -787,13 +786,9 @@ export default function Landing() {
         <nav aria-label={t('a.footer')}>
           {nav}
           <a href={REPO}>GitHub</a>
-          {__RDESK_LEGAL__ && (
-            <>
-              <a href="/legal/terms/">{t('legal.terms')}</a>
-              <a href="/legal/privacy/">{t('legal.privacy')}</a>
-              <a href="/legal/refunds/">{t('legal.refunds')}</a>
-            </>
-          )}
+          <a href="/legal/terms/">{t('legal.terms')}</a>
+          <a href="/legal/privacy/">{t('legal.privacy')}</a>
+          <a href="/legal/refunds/">{t('legal.refunds')}</a>
         </nav>
         {langSwitch}
       </footer>

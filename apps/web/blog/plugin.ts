@@ -33,9 +33,13 @@
 //                                   (deploy/indexnow.mjs) are accepted
 // The verification tags go on every blog page and on the app's index.html.
 //
-// Legal pages for a hosted service (legal/*.md -> /legal/<name>/: terms,
-// privacy, refunds), in English, built only when the operator is named at
-// build time; a self-hosted build has none, and no links to them:
+// All of this is for a hosted service's public site, and is built only when
+// the operator is named at build time (a "hosted build"). The plain
+// open-source build has no blog, no legal pages and no landing page: `/`
+// goes straight to logging in (src/lib/hosted.ts).
+//
+// Legal pages (legal/*.md -> /legal/<name>/: terms, privacy, refunds), in
+// English, fill in the operator's details:
 //   RDESK_OPERATOR_NAME     who runs the service (a person's or company's legal name)
 //   RDESK_OPERATOR_EMAIL    contact address for support, privacy and refunds
 //   RDESK_OPERATOR_COUNTRY  whose law governs the terms, e.g. "Germany"
@@ -259,7 +263,7 @@ function cover(p: Post, size: 'lead' | 'card' | 'hero' | 'thumb') {
   return `<div class="cover ${size}" style="background:${TINT[p.cover]}" aria-hidden="true">${tag}${art(p.cover)}</div>`;
 }
 
-function page(opts: { lang: Lang; path: string; title: string; description: string; alternates: { lang: Lang; path: string }[]; site: string; body: string; type: 'article' | 'website'; legal: boolean }) {
+function page(opts: { lang: Lang; path: string; title: string; description: string; alternates: { lang: Lang; path: string }[]; site: string; body: string; type: 'article' | 'website' }) {
   const ui = UI[opts.lang];
   const abs = (p: string) => (opts.site ? opts.site + p : p);
   const fonts = FONTS.filter((f) => opts.lang === 'ru' || !f.ru);
@@ -313,7 +317,7 @@ ${opts.body}
 <footer class="wrap foot">
   ${logo()}
   <span>${ui.footer}</span>
-  <nav aria-label="${ui.footerLinks}">${links(false)}<a href="${REPO}">GitHub</a>${opts.legal ? LEGAL_PAGES.map((n) => `<a href="${legalPath(n)}">${ui[n]}</a>`).join('') : ''}</nav>
+  <nav aria-label="${ui.footerLinks}">${links(false)}<a href="${REPO}">GitHub</a>${LEGAL_PAGES.map((n) => `<a href="${legalPath(n)}">${ui[n]}</a>`).join('')}</nav>
   ${langSeg}
 </footer>
 </body>
@@ -421,28 +425,28 @@ function legalPage(name: string, op: Operator, site: string) {
   <span></span>
 </div>
 </main>`;
-  return page({ lang: 'en', path: legalPath(name), title: `${meta.title} · rdesk`, description: meta.description, alternates: [{ lang: 'en', path: legalPath(name) }], site, body, type: 'website', legal: true });
+  return page({ lang: 'en', path: legalPath(name), title: `${meta.title} · rdesk`, description: meta.description, alternates: [{ lang: 'en', path: legalPath(name) }], site, body, type: 'website' });
 }
 
 function build(site: string): Map<string, string | Buffer> {
   const posts = readPosts();
   const out = new Map<string, string | Buffer>();
   const op = operator();
-  const legal = op !== null;
-  if (op) for (const n of LEGAL_PAGES) out.set(`${legalPath(n).slice(1)}index.html`, legalPage(n, op, site));
+  if (!op) return out;
+  for (const n of LEGAL_PAGES) out.set(`${legalPath(n).slice(1)}index.html`, legalPage(n, op, site));
 
   for (const p of posts) {
     const alternates = posts.filter((q) => q.slug === p.slug).map((q) => ({ lang: q.lang, path: postPath(q) }));
     const mine = posts.filter((q) => q.lang === p.lang);
     const i = mine.indexOf(p);
     const next = mine[i + 1] ?? (i > 0 ? mine[0] : undefined);
-    out.set(`${postPath(p).slice(1)}index.html`, page({ lang: p.lang, path: postPath(p), title: `${p.title.replace(/ /g, ' ')} · rdesk`, description: p.description.replace(/ /g, ' '), alternates, site, body: article(p, next, site), type: 'article', legal }));
+    out.set(`${postPath(p).slice(1)}index.html`, page({ lang: p.lang, path: postPath(p), title: `${p.title.replace(/ /g, ' ')} · rdesk`, description: p.description.replace(/ /g, ' '), alternates, site, body: article(p, next, site), type: 'article' }));
   }
 
   for (const lang of LANGS) {
     const ui = UI[lang];
     const mine = posts.filter((p) => p.lang === lang);
-    out.set(`${base(lang).slice(1)}index.html`, page({ lang, path: base(lang), title: ui.blogTitle, description: ui.lede, alternates: LANGS.map((l) => ({ lang: l, path: base(l) })), site, body: listing(lang, mine), type: 'website', legal }));
+    out.set(`${base(lang).slice(1)}index.html`, page({ lang, path: base(lang), title: ui.blogTitle, description: ui.lede, alternates: LANGS.map((l) => ({ lang: l, path: base(l) })), site, body: listing(lang, mine), type: 'website' }));
 
     const link = (p: string) => (site ? site + p : p);
     const items = mine
@@ -452,7 +456,7 @@ function build(site: string): Map<string, string | Buffer> {
   }
 
   if (site) {
-    const urls = ['/', '/help', ...LANGS.map(base), ...posts.map(postPath), ...(legal ? LEGAL_PAGES.map(legalPath) : [])];
+    const urls = ['/', '/help', ...LANGS.map(base), ...posts.map(postPath), ...LEGAL_PAGES.map(legalPath)];
     out.set('sitemap.xml', `<?xml version="1.0" encoding="utf-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `<url><loc>${site}${u}</loc></url>`).join('\n')}\n</urlset>\n`);
     out.set('robots.txt', `User-agent: *\nDisallow: /api/\nDisallow: /c/\nDisallow: /s/\nDisallow: /invite/\nSitemap: ${site}/sitemap.xml\n`);
   }
@@ -469,14 +473,14 @@ export function blog(): Plugin {
   const site = (process.env.RDESK_SITE_URL ?? '').replace(/\/+$/, '');
   return {
     name: 'rdesk-blog',
-    // Whether this build has legal pages: the landing page links to them only then.
-    config: () => ({ define: { __RDESK_LEGAL__: JSON.stringify(operator() !== null) } }),
+    // A hosted build (src/lib/hosted.ts): the landing page, prices and links to the legal pages.
+    config: () => ({ define: { __RDESK_HOSTED__: JSON.stringify(operator() !== null) } }),
     configureServer(server) {
       server.watcher.add(here);
       server.watcher.add(LEGAL);
       server.middlewares.use((req, res, next) => {
         const path = (req.url ?? '').split('?')[0];
-        if (!/^\/legal\/|^\/((zh|ru)\/)?blog(\/|$)|^\/[A-Za-z0-9-]+\.txt$|^\/(sitemap\.xml|robots\.txt)$/.test(path)) return next();
+        if (!operator() || !/^\/legal\/|^\/((zh|ru)\/)?blog(\/|$)|^\/[A-Za-z0-9-]+\.txt$|^\/(sitemap\.xml|robots\.txt)$/.test(path)) return next();
         const files = build(site);
         const key = /\.\w+$/.test(path) ? path.slice(1) : `${path.slice(1).replace(/\/$/, '')}/index.html`;
         const body = files.get(key);

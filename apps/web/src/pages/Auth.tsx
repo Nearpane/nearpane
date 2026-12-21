@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { LangSwitch } from '@/components/LangSwitch';
 import { api } from '@/lib/api';
+import { HOSTED } from '@/lib/hosted';
 import { fmt, useLang } from '@/lib/i18n';
 
 /** Where to go after logging in: back to a connect page or invite that sent us here, else the dashboard. */
@@ -31,10 +32,12 @@ export const AUTH_EN = {
   'login.busy': 'Logging in…',
   'login.switchText': 'New here?',
   'login.switchLink': 'Create a free account',
+  'login.switchLinkSelf': 'Create an account',
   'signup.title': 'Sign up',
   'signup.h1': 'Get on',
   'signup.h2': 'track.',
-  'signup.lede': 'Free during the beta. Add your first desktop in a minute.',
+  'signup.lede': 'Start on the Free plan. Add your first desktop in a minute.',
+  'signup.ledeSelf': 'Add your first desktop in a minute.',
   'signup.submit': 'Create account',
   'signup.busy': 'Creating your account…',
   'signup.switchText': 'Have an account?',
@@ -54,7 +57,7 @@ export const AUTH_EN = {
   helpNoMail: 'This server can’t send email, so passwords can’t be reset by email. Ask the person who runs this rdesk service to reset yours.',
   helpMail: 'Forgot your password? {link}.',
   helpMailLink: 'Get a reset link by email',
-  beta: ' · free during the beta.',
+  beta: ' · free plan, no card needed.',
   helpCenter: 'Help center',
   oss: 'Open source · AGPLv3',
   inviteBy: '{who} invited you to {ws}',
@@ -78,10 +81,12 @@ export const AUTH_ZH: Partial<Record<AuthKey, string>> = {
   'login.busy': '正在登录…',
   'login.switchText': '第一次来？',
   'login.switchLink': '免费创建账号',
+  'login.switchLinkSelf': '创建账号',
   'signup.title': '注册',
   'signup.h1': '准备',
   'signup.h2': '出发。',
-  'signup.lede': '测试期免费，一分钟加好第一台桌面。',
+  'signup.lede': '从免费版开始，一分钟加好第一台桌面。',
+  'signup.ledeSelf': '一分钟加好第一台桌面。',
   'signup.submit': '创建账号',
   'signup.busy': '正在创建账号…',
   'signup.switchText': '已有账号？',
@@ -101,7 +106,7 @@ export const AUTH_ZH: Partial<Record<AuthKey, string>> = {
   helpNoMail: '这台服务器不能发邮件，所以无法通过邮件重置密码。请联系运营这个 rdesk 服务的人帮你重置。',
   helpMail: '忘记密码？{link}。',
   helpMailLink: '通过邮件获取重置链接',
-  beta: ' · 测试期免费。',
+  beta: ' · 有免费版，无需绑卡。',
   helpCenter: '帮助中心',
   oss: '开源 · AGPLv3',
   inviteBy: '{who} 邀请你加入 {ws}',
@@ -124,10 +129,12 @@ export const AUTH_RU: Partial<Record<AuthKey, string>> = {
   'login.busy': 'Входим…',
   'login.switchText': 'Впервые здесь?',
   'login.switchLink': 'Создать бесплатный аккаунт',
+  'login.switchLinkSelf': 'Создать аккаунт',
   'signup.title': 'Регистрация',
   'signup.h1': 'На старт,',
   'signup.h2': 'внимание.',
-  'signup.lede': 'Бесплатно во время беты. Первый рабочий стол — за минуту.',
+  'signup.lede': 'Начните с плана Free. Первый рабочий стол — за минуту.',
+  'signup.ledeSelf': 'Первый рабочий стол — за минуту.',
   'signup.submit': 'Создать аккаунт',
   'signup.busy': 'Создаём аккаунт…',
   'signup.switchText': 'Уже есть аккаунт?',
@@ -147,7 +154,7 @@ export const AUTH_RU: Partial<Record<AuthKey, string>> = {
   helpNoMail: 'Этот сервер не умеет отправлять письма, поэтому сбросить пароль по почте нельзя. Попросите того, кто управляет этим сервисом rdesk, сбросить его.',
   helpMail: 'Забыли пароль? {link}.',
   helpMailLink: 'Получите ссылку для сброса по почте',
-  beta: ' · бесплатно во время беты.',
+  beta: ' · есть бесплатный план, карта не нужна.',
   helpCenter: 'Справка',
   oss: 'Открытый код · AGPLv3',
   inviteBy: '{who} приглашает вас в {ws}',
@@ -169,7 +176,9 @@ const field = 'h-12 text-base';
  */
 export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
   const { lang, setLang, t } = useLang(AUTH_EN, { zh: AUTH_ZH, ru: AUTH_RU });
-  const m = (k: 'title' | 'h1' | 'h2' | 'lede' | 'submit' | 'busy' | 'switchText' | 'switchLink') => t(`${mode}.${k}`);
+  // An open-source build (no plans, no prices) says nothing about free accounts.
+  const m = (k: 'title' | 'h1' | 'h2' | 'lede' | 'submit' | 'busy' | 'switchText' | 'switchLink') =>
+    !HOSTED && mode === 'signup' && k === 'lede' ? t('signup.ledeSelf') : !HOSTED && mode === 'login' && k === 'switchLink' ? t('login.switchLinkSelf') : t(`${mode}.${k}`);
   const [mail, setMail] = useState<boolean | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -266,9 +275,11 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
         </Link>
         <span className="flex-1" />
         <LangSwitch lang={lang} onChange={setLang} />
-        <Link to="/welcome" className="hidden text-sm font-semibold text-ink-muted hover:text-ink sm:inline">
-          {t('back')}
-        </Link>
+        {HOSTED && (
+          <Link to="/welcome" className="hidden text-sm font-semibold text-ink-muted hover:text-ink sm:inline">
+            {t('back')}
+          </Link>
+        )}
       </header>
 
       <form onSubmit={submit} noValidate className="mx-auto flex w-full max-w-[400px] flex-1 flex-col sm:justify-center sm:py-12">
@@ -384,7 +395,7 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
             <Link to={other} className="font-semibold text-ink underline decoration-tally decoration-2 underline-offset-4">
               {m('switchLink')}
             </Link>
-            <span className="hidden sm:inline">{mode === 'login' && t('beta')}</span>
+            <span className="hidden sm:inline">{HOSTED && mode === 'login' && t('beta')}</span>
           </p>
         </div>
       </form>
