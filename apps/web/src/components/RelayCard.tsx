@@ -6,22 +6,11 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { api } from '@/lib/api';
+import { api, type RelayChoices as Relays } from '@/lib/api';
 import { tr, useT } from '@/lib/t';
 import { stunRtt } from '@/remote/relay';
 
-interface Relay {
-  id: string;
-  name: string;
-  region: string | null;
-  /** Where to time the round trip; null: can't be measured. */
-  stun: string | null;
-}
-
-interface Relays {
-  choice: string | null;
-  relays: Relay[];
-}
+type Relay = Relays['relays'][number];
 
 function Row({ name, detail, latency, radio }: { name: string; detail?: string | null; latency?: string; radio?: { checked: boolean; onPick: () => void } }) {
   return (
