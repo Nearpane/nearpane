@@ -21,6 +21,10 @@ on:
     paths: ['android/**', 'packages/protocol/**', '.github/workflows/android.yml']
   workflow_dispatch:
 
+# Read-only unless a job asks for more (publishing, releases).
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest

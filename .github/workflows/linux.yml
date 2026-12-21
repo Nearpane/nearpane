@@ -16,6 +16,10 @@ on:
     paths: ['agent/**', 'packaging/linux/**', 'deploy/agent/**', '.github/workflows/linux.yml']
   workflow_dispatch:
 
+# Read-only unless a job asks for more (publishing, releases).
+permissions:
+  contents: read
+
 jobs:
   bundle:
     runs-on: ubuntu-latest

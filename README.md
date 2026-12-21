@@ -784,5 +784,9 @@ rdesk is free software under the GNU Affero General Public License, version 3
 or (at your option) any later version: see [LICENSE](LICENSE). If you run a
 modified version as a service for others, you must offer them its source.
 
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Contributors
+sign the [CLA](CLA.md) once. Report security problems privately, as
+[SECURITY.md](SECURITY.md) describes.
+
 The virtual display driver bundled with the Windows agent has its own license,
 in [`packaging/windows/vdd/LICENSE.txt`](packaging/windows/vdd/LICENSE.txt).
