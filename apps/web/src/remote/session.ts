@@ -287,6 +287,10 @@ export class RemoteController {
       } catch {
         return this.view.onStatus({ text: 'Invalid link', detail: 'The key in this link is malformed.', error: true });
       }
+      // Stopped while the key was imported (React runs effects twice in
+      // development): don't open a session nobody will close. The agent
+      // keeps every viewer now, so it would linger as a second person.
+      if (this.stopped) return;
     }
     this.session?.close();
     const s = (this.session = new Session(this, key));
