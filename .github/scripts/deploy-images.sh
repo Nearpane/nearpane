@@ -9,6 +9,11 @@
 # API drops the sessions that are signaling through it. If a rollout fails,
 # it's undone.
 #
+# An older build never replaces a newer one: after two quick merges the first
+# one's deploy can come last. If the API or the web app runs a commit that
+# already contains this one, nothing is changed. To go back, revert the commit
+# on main, or run this by hand with ALLOW_OLDER=1.
+#
 # The web image also depends on its build arguments (the site address, the
 # operator: .github/workflows/docker.yml). WEB_TAG carries a fingerprint of
 # them after the commit; when it differs from the running tag's, the web app
@@ -39,6 +44,12 @@ unchanged() { # tag, paths... -> true if those paths are the same since commit <
   local from="$1"
   shift
   git cat-file -e "$from^{commit}" 2>/dev/null && git diff --quiet "$from" HEAD -- "$@"
+}
+
+newer() { # tag -> true if commit <tag> comes after the one being deployed
+  local at
+  at="$(git rev-parse --verify --quiet "$1^{commit}")" || return 1 # not a commit we know
+  [[ "$at" != "$(git rev-parse HEAD)" ]] && git merge-base --is-ancestor HEAD "$at"
 }
 
 # Pull an image into the cluster (a Job running `true` in it); fail, having
@@ -77,13 +88,23 @@ JOB
   echo "$1: image pulled"
 }
 
+api_now="$(running api api)"
+web_now="$(running web web)"
+if [[ "${ALLOW_OLDER:-}" != 1 ]]; then
+  for now in "$api_now" "${web_now%%-*}"; do
+    if newer "$now"; then
+      echo "::notice::the cluster already runs $now, which is newer than $(git rev-parse HEAD); nothing was changed"
+      exit 0
+    fi
+  done
+fi
+
 todo=()
-if unchanged "$(running api api)" apps/server "${COMMON[@]}"; then
+if unchanged "$api_now" apps/server "${COMMON[@]}"; then
   echo "api: nothing changed, left as it is"
 else
   todo+=(api)
 fi
-web_now="$(running web web)"
 if [[ "$(fingerprint "$web_now")" != "$(fingerprint "$WEB_TAG")" ]]; then
   echo "web: build arguments changed, deploying"
   todo+=(web)
