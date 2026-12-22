@@ -155,6 +155,10 @@ export interface Usage {
   planLimits: boolean;
   /** null: no limit. */
   limits: { devices: number | null; members: number | null; sharesPerDevice: number | null; relay: boolean; relayBytesPerMonth: number | null };
+  /** While plans cost nothing: the last day of that (YYYY-MM-DD, UTC) and the plans an owner can pick. */
+  offer: { until: string; plans: { id: PlanId; name: string; price: number; limits: Usage['limits'] }[] } | null;
+  /** This plan was picked under the offer, and ends with it. */
+  planOffer: boolean;
   relayOn: boolean;
   /** all: every session may use the relay; plan: the plan decides; off: direct only. */
   relayPolicy: 'all' | 'plan' | 'off';

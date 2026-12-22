@@ -7,14 +7,15 @@
 //
 // People join a team through an invite link bound to their email address.
 
-import { BadRequestException, ConflictException, ForbiddenException, GoneException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { sha256 } from '../auth/auth.service.js';
 import { PrismaService } from '../prisma.service.js';
 import { ActivityService } from '../activity/activity.service.js';
 import { MailService } from '../mail/mail.service.js';
 import { PlansService } from '../plans/plans.service.js';
-import { planOf } from '../plans/plans.js';
+import { CONFIG, type Config } from '../config.js';
+import { currentPlan } from '../plans/plans.js';
 import { AgentHub } from '../signaling/agent-hub.js';
 
 export type Role = 'owner' | 'admin' | 'member';
@@ -33,6 +34,7 @@ export class WorkspacesService {
     private readonly activity: ActivityService,
     private readonly plans: PlansService,
     private readonly mail: MailService,
+    @Inject(CONFIG) private readonly cfg: Config,
   ) {}
 
   /** The user's role in a workspace, or null if they aren't in it. */
@@ -61,7 +63,7 @@ export class WorkspacesService {
       where: { userId },
       select: {
         role: true,
-        workspace: { select: { id: true, name: true, personal: true, plan: true, _count: { select: { members: true, devices: true } } } },
+        workspace: { select: { id: true, name: true, personal: true, plan: true, planOffer: true, _count: { select: { members: true, devices: true } } } },
       },
     });
     return ms
@@ -69,7 +71,7 @@ export class WorkspacesService {
         id: m.workspace.id,
         name: m.workspace.name,
         personal: m.workspace.personal,
-        plan: planOf(m.workspace.plan),
+        plan: currentPlan(m.workspace, this.cfg.plansFreeUntil),
         role: m.role as Role,
         members: m.workspace._count.members,
         devices: m.workspace._count.devices,
@@ -83,7 +85,7 @@ export class WorkspacesService {
     const w = await this.db.workspace.create({
       data: { name, personal: false, members: { create: { userId, role: 'owner' } } },
     });
-    return { id: w.id, name: w.name, personal: false, plan: planOf(w.plan), role: 'owner' as Role, members: 1, devices: 0 };
+    return { id: w.id, name: w.name, personal: false, plan: currentPlan(w, this.cfg.plansFreeUntil), role: 'owner' as Role, members: 1, devices: 0 };
   }
 
   async rename(userId: string, id: string, nameIn: unknown) {
@@ -255,6 +257,14 @@ export class WorkspacesService {
     if (typeof on !== 'boolean') throw new BadRequestException('on must be true or false');
     await this.plans.setRelay(id, on);
     await this.activity.record(id, userId, 'workspace.relay', null, { on });
+    return this.plans.usage(id);
+  }
+
+  /** Pick a plan, while the free offer runs (owners). */
+  async setPlan(userId: string, id: string, plan: unknown) {
+    await this.require(userId, id, 'owner');
+    const from = await this.plans.pickPlan(id, plan);
+    if (from !== plan) await this.activity.record(id, userId, 'workspace.plan', null, { from, to: plan });
     return this.plans.usage(id);
   }
 

@@ -24,7 +24,8 @@ export type ActivityKind =
   | 'member.left'
   | 'invite.revoked'
   | 'workspace.renamed'
-  | 'workspace.relay';
+  | 'workspace.relay'
+  | 'workspace.plan';
 
 /** History older than this is deleted. */
 const KEEP_DAYS = 180;

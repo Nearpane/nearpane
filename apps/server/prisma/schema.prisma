@@ -38,8 +38,10 @@ model Workspace {
   id           String        @id @default(uuid()) @db.Uuid
   name         String
   personal     Boolean       @default(false)
-  /// free | pro | team (plans/plans.ts); set by an operator (cli.ts).
+  /// free | pro | team (plans/plans.ts); picked by an owner, or set by an operator (cli.ts).
   plan         String        @default("free")
+  /// The plan was picked under the free offer (PLANS_FREE_UNTIL) and ends with it.
+  planOffer    Boolean       @default(false) @map("plan_offer")
   /// Sessions may fall back to the TURN relay (if the plan includes it).
   relay        Boolean       @default(true)
   createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz

@@ -51,6 +51,7 @@ services:
       RELAY_TOKEN: ${RELAY_TOKEN:-}
       RELAY_POLICY: ${RELAY_POLICY:-all}
       PLAN_LIMITS: ${PLAN_LIMITS:-off}
+      PLANS_FREE_UNTIL: ${PLANS_FREE_UNTIL-2027-03-31}
       PUBLIC_URL: https://${DOMAIN}
       SMTP_URL: ${SMTP_URL:-}
       MAIL_FROM: ${MAIL_FROM:-rdesk <no-reply@${DOMAIN}>}

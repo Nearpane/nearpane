@@ -12,7 +12,7 @@ import { fmt, useLang } from '@/lib/i18n';
 
 /** Where to go after logging in: back to a connect page or invite that sent us here, else the dashboard. */
 function safeNext(next: string | null) {
-  return next && /^\/(c\/[A-Za-z0-9_-]{8,64}|desktops\/[A-Za-z0-9_-]{8,64}|invite\/rdi_[A-Za-z0-9_-]{20,64}|account|activity\/[A-Za-z0-9_-]{8,64}|teams\/[A-Za-z0-9_-]{8,64})$/.test(next) ? next : '/';
+  return next && /^\/(c\/[A-Za-z0-9_-]{8,64}|desktops\/[A-Za-z0-9_-]{8,64}|invite\/rdi_[A-Za-z0-9_-]{20,64}|account(\?plan=(pro|team))?|activity\/[A-Za-z0-9_-]{8,64}|teams\/[A-Za-z0-9_-]{8,64})$/.test(next) ? next : '/';
 }
 
 const MIN_PASSWORD = 10;

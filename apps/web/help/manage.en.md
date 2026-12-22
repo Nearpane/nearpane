@@ -50,5 +50,5 @@ Open **Members**, enter an email address and choose a role. You get an invite li
 {{#hosted}}
 ## Your plan {#plan}
 
-A plan belongs to one workspace, personal or team, and sets how many desktops, people and share links it can have. The plan card shows how much you are using. [Compare the plans](/pricing/).
+A plan belongs to one workspace, personal or team, and sets how many desktops, people and share links it can have. The plan card shows how much you are using. The owner can change the plan there. [Compare the plans](/pricing/).
 {{/hosted}}

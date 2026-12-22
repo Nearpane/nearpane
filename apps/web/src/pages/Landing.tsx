@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useRef, useState } from 'react';
+import { OFFER_END, offerDay, planLink } from '@/lib/offer';
 import { Link } from 'react-router';
 import { fmt, LANG_LABEL, LANG_TAG, LANGS, type Translate, useLang } from '@/lib/i18n';
 import { blogPage, helpPage, pricingPage } from '@/lib/pages';
@@ -49,7 +50,7 @@ const EN = {
   'tr.2.t': 'Single-file agent', 'tr.2.d': 'One ~20 MB binary for Linux. Windows and Android agents too.',
   'tr.3.t': 'Headless is fine', 'tr.3.d': 'No monitor needed: the installer sets up a virtual display, and it resizes to your browser window.',
   'tr.4.t': 'Measure it yourself', 'tr.4.d': 'The stats overlay breaks latency into network, decode and display. A link simulator and a latency bench are in the repo.',
-  'pr.kicker': 'Pricing', 'pr.t1': 'Free to start,', 'pr.t2': 'pay as you grow.', 'pr.more': 'Compare the plans', 'pr.month': '/ month', 'pr.fine': 'Prices in US dollars, billed monthly; cancel any time. Paddle.com handles payments as our reseller and adds sales tax or VAT where it applies.',
+  'pr.kicker': 'Pricing', 'pr.t1': 'Free to start,', 'pr.t2': 'pay as you grow.', 'pr.more': 'Compare the plans', 'pr.month': '/ month', 'pr.offer': 'Pro and Team are free until {date}. No card needed.', 'pr.offerTag': 'Free for now', 'pr.fine': 'Prices in US dollars, billed monthly; cancel any time. Paddle.com handles payments as our reseller and adds sales tax or VAT where it applies.',
   'pr.free.name': 'Free', 'pr.free.price': '$0', 'pr.free.note': 'forever', 'pr.free.1': 'Up to 2 desktops', 'pr.free.2': 'Teams of up to 3 people', 'pr.free.3': 'Direct connections, end-to-end encrypted', 'pr.free.cta': 'Sign up free',
   'pr.pro.name': 'Pro', 'pr.pro.tag': 'Recommended', 'pr.pro.price': '$4', 'pr.pro.1': 'Up to 10 desktops', 'pr.pro.2': 'Teams of up to 5 people', 'pr.pro.3': 'Relay for networks that block direct connections: 20 GB a month', 'pr.pro.4': '20 share links per desktop', 'pr.pro.cta': 'Get Pro',
   'pr.team.name': 'Team', 'pr.team.price': '$16', 'pr.team.note': 'for the whole team', 'pr.team.1': 'Up to 50 desktops', 'pr.team.2': 'Teams of up to 50 people', 'pr.team.3': 'Relay: 100 GB a month', 'pr.team.4': '50 share links per desktop', 'pr.team.cta': 'Get Team',
@@ -101,7 +102,7 @@ const ZH: Partial<Record<Key, string>> = {
   'tr.2.t': '单文件 agent', 'tr.2.d': 'Linux 上一个约 20 MB 的文件。也有 Windows 和 Android 版。',
   'tr.3.t': '没有显示器也行', 'tr.3.d': '安装脚本会配好虚拟显示器，分辨率跟着浏览器窗口变。',
   'tr.4.t': '延迟自己测', 'tr.4.d': '统计面板把延迟拆成网络、解码、显示三段。线路模拟脚本和延迟测试工具都在仓库里。',
-  'pr.kicker': '价格', 'pr.t1': '免费开始，', 'pr.t2': '按需升级。', 'pr.more': '对比各个套餐', 'pr.month': '/ 月', 'pr.fine': '以美元计价，按月计费，随时可以取消。付款由我们的经销商 Paddle.com 处理，并按当地规定加收销售税或增值税。',
+  'pr.kicker': '价格', 'pr.t1': '免费开始，', 'pr.t2': '按需升级。', 'pr.more': '对比各个套餐', 'pr.month': '/ 月', 'pr.offer': '{date}（含当天）前，Pro 和 Team 都可以免费使用，不用绑卡。', 'pr.offerTag': '限时免费', 'pr.fine': '以美元计价，按月计费，随时可以取消。付款由我们的经销商 Paddle.com 处理，并按当地规定加收销售税或增值税。',
   'pr.free.name': '免费版', 'pr.free.price': '$0', 'pr.free.note': '永久', 'pr.free.1': '最多 2 台桌面', 'pr.free.2': '团队最多 3 人', 'pr.free.3': '直连，端到端加密', 'pr.free.cta': '免费注册',
   'pr.pro.name': 'Pro', 'pr.pro.tag': '推荐', 'pr.pro.price': '$4', 'pr.pro.1': '最多 10 台桌面', 'pr.pro.2': '团队最多 5 人', 'pr.pro.3': '网络无法直连时走中转：每月 20 GB', 'pr.pro.4': '每台桌面 20 个分享链接', 'pr.pro.cta': '升级 Pro',
   'pr.team.name': 'Team', 'pr.team.price': '$16', 'pr.team.note': '整个团队', 'pr.team.1': '最多 50 台桌面', 'pr.team.2': '团队最多 50 人', 'pr.team.3': '中转：每月 100 GB', 'pr.team.4': '每台桌面 50 个分享链接', 'pr.team.cta': '升级 Team',
@@ -162,7 +163,7 @@ const RU: Partial<Record<Key, string>> = typesetRu({
   'tr.2.t': 'Агент одним файлом', 'tr.2.d': 'Один файл ~20 МБ для Linux. Есть агенты для Windows и Android.',
   'tr.3.t': 'Монитор не нужен', 'tr.3.d': 'Установщик настроит виртуальный дисплей, а разрешение подстроится под окно браузера.',
   'tr.4.t': 'Измерьте сами', 'tr.4.d': 'Панель статистики раскладывает задержку на сеть, декодирование и вывод. Симулятор сети и замер задержки лежат в репозитории.',
-  'pr.kicker': 'Цены', 'pr.t1': 'Начните бесплатно,', 'pr.t2': 'платите по мере роста.', 'pr.more': 'Сравнить тарифы', 'pr.month': '/ мес.', 'pr.fine': 'Цены в долларах США, оплата помесячно, отменить можно в любой момент. Платежи принимает наш реселлер Paddle.com; он добавляет налог с продаж или НДС, где это требуется.',
+  'pr.kicker': 'Цены', 'pr.t1': 'Начните бесплатно,', 'pr.t2': 'платите по мере роста.', 'pr.more': 'Сравнить тарифы', 'pr.month': '/ мес.', 'pr.offer': 'До {date} включительно Pro и Team бесплатны. Карта не нужна.', 'pr.offerTag': 'Пока бесплатно', 'pr.fine': 'Цены в долларах США, оплата помесячно, отменить можно в любой момент. Платежи принимает наш реселлер Paddle.com; он добавляет налог с продаж или НДС, где это требуется.',
   'pr.free.name': 'Free', 'pr.free.price': '$0', 'pr.free.note': 'навсегда', 'pr.free.1': 'До 2 рабочих столов', 'pr.free.2': 'Команды до 3 человек', 'pr.free.3': 'Прямые соединения со сквозным шифрованием', 'pr.free.cta': 'Зарегистрироваться',
   'pr.pro.name': 'Pro', 'pr.pro.tag': 'Рекомендуем', 'pr.pro.price': '$4', 'pr.pro.1': 'До 10 рабочих столов', 'pr.pro.2': 'Команды до 5 человек', 'pr.pro.3': 'Ретранслятор для сетей, где прямое соединение невозможно: 20 ГБ в месяц', 'pr.pro.4': '20 ссылок доступа на рабочий стол', 'pr.pro.cta': 'Перейти на Pro',
   'pr.team.name': 'Team', 'pr.team.price': '$16', 'pr.team.note': 'за всю команду', 'pr.team.1': 'До 50 рабочих столов', 'pr.team.2': 'Команды до 50 человек', 'pr.team.3': 'Ретранслятор: 100 ГБ в месяц', 'pr.team.4': '50 ссылок доступа на рабочий стол', 'pr.team.cta': 'Перейти на Team',
@@ -465,18 +466,19 @@ function PointerRace({ t }: { t: Translate<Key> }) {
 const Tick = () => <span className="tick">✓</span>;
 
 // The pricing cards: the hosted plans (apps/server/src/plans/plans.ts), then
-// self-hosting ('b'). Paid plans are bought from the account page after
-// signing up.
+// self-hosting ('b'). Paid plans are picked on the account page after
+// signing up (src/lib/offer.ts).
 const PLANS = [
   { id: 'free', items: [1, 2, 3], href: '/signup', note: true, paid: false, hot: false },
-  { id: 'pro', items: [1, 2, 3, 4], href: '/signup', note: false, paid: true, hot: true },
-  { id: 'team', items: [1, 2, 3, 4], href: '/signup', note: true, paid: true, hot: false },
+  { id: 'pro', items: [1, 2, 3, 4], href: planLink('pro'), note: false, paid: true, hot: true },
+  { id: 'team', items: [1, 2, 3, 4], href: planLink('team'), note: true, paid: true, hot: false },
   { id: 'b', items: [1, 2, 3], href: REPO, note: true, paid: false, hot: false },
 ] as const;
 
 export default function Landing() {
   const { lang, setLang, t } = useLang(EN, { zh: ZH, ru: RU });
   const heroArea = useRef<HTMLDivElement>(null);
+  const offer = Date.now() < OFFER_END;
 
   const title = t('doc.title');
   useEffect(() => {
@@ -715,6 +717,7 @@ export default function Landing() {
             <h2 className="h sec-t">
               {t('pr.t1')} <span className="hl">{t('pr.t2')}</span>
             </h2>
+            {offer && <p className="offer">{t('pr.offer').replace('{date}', offerDay(LANG_TAG[lang]))}</p>}
           </div>
           <div className="plans four">
             {PLANS.map((p) => (
@@ -725,6 +728,7 @@ export default function Landing() {
                 </div>
                 <div className="price">
                   <span className="h">{t(`pr.${p.id}.price` as Key)}</span>
+                  {offer && p.paid && <span className="badge">{t('pr.offerTag')}</span>}
                   <small>{[p.paid && t('pr.month'), p.note && t(`pr.${p.id}.note` as Key)].filter(Boolean).join(' · ')}</small>
                 </div>
                 <ul className={p.id === 'b' ? 'grey' : undefined}>

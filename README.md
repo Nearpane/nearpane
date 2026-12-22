@@ -407,8 +407,14 @@ plans sets `PLAN_LIMITS=on`, which holds each workspace to its plan
 The limits are checked when adding, enrolling and moving desktops, inviting
 people (pending invites count) and creating share links; the API answers 402
 with a message the dashboard shows. The team page and the account page show
-the plan and usage. There is no billing: an operator sets plans by hand,
-where the service runs:
+the plan and usage.
+
+There is no billing yet. Until `PLANS_FREE_UNTIL` (a day, UTC, that day
+included; `2027-03-31` unless set, empty for no offer) the owner of a
+workspace can pick any plan there for nothing. Those plans end with that day:
+the workspace is on `free` again and keeps what it has. Moving the date moves
+it for everyone; the public pages have it in `apps/web/src/lib/offer.ts`. An
+operator can also set a plan, which then stays, where the service runs:
 
 ```bash
 node dist/cli.js plans
