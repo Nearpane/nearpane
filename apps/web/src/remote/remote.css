@@ -294,3 +294,29 @@
 
 /* Toggled toolbar buttons (fullscreen) light up in the tally yellow. */
 .remote .toolbar [aria-pressed="true"] { background: #ffd400; color: #0b0b0c; }
+
+/* Watching while someone else controls the desktop. */
+.remote .collab {
+  position: fixed;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  max-width: min(92vw, 560px);
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid #2a2a2e;
+  background: rgb(17 17 19 / 0.82);
+  backdrop-filter: blur(12px);
+  color: var(--muted-foreground);
+  font-size: 13px;
+  text-align: center;
+  pointer-events: none;
+  transition: color 0.15s, border-color 0.15s;
+}
+.remote .collab.busy {
+  color: var(--foreground);
+  border-color: var(--primary);
+}
+/* Above the phone's control bar. */
+.remote .collab.touch { bottom: calc(72px + env(safe-area-inset-bottom)); }

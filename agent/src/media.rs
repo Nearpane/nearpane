@@ -1,22 +1,23 @@
-//! One WebRTC peer = one GStreamer pipeline:
+//! The screen is captured and encoded once (`Stream`), and each browser gets
+//! a WebRTC peer fed from it (`Peer`):
 //!
-//!   screen capture (platform backend) -> videoconvert -> H.264 encoder -> rtph264pay -> webrtcbin
+//!   screen capture (platform backend) -> videoconvert -> H.264 encoder -> rtph264pay -> tee -> webrtcbin (one per browser)
 //!
-//! plus two data channels the agent creates:
-//!   "input" (reliable, ordered): keys, clicks, wheel, clipboard, resize
-//!   "mouse" (unordered, no retransmits): pointer motion; stale moves are dropped
+//! Which browser's input reaches the desktop is `collab::Room`'s call.
 
 use anyhow::{anyhow, bail, Context, Result};
 use gst::prelude::*;
 use gst_webrtc::{WebRTCDataChannel, WebRTCPeerConnectionState, WebRTCRTPTransceiverDirection, WebRTCSDPType, WebRTCSessionDescription};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::auth;
 use crate::clipboard::{self, ClipCmd};
+use crate::collab::{Channels, Room};
 use crate::display;
 use crate::platform::Desktop;
 use crate::input::InputEvent;
@@ -87,15 +88,15 @@ pub struct Links {
     pub key: Arc<Vec<u8>>,
     pub ws: UnboundedSender<Value>,
     pub ctl: UnboundedSender<Ctl>,
-    pub input: Sender<InputEvent>,
     pub clip: Sender<ClipCmd>,
-    /// The active session's "input" channel, used to push clipboard changes.
-    pub active_dc: Arc<Mutex<Option<WebRTCDataChannel>>>,
-    /// The active session's "file" channel, used to offer copied files.
-    pub active_file_dc: Arc<Mutex<Option<WebRTCDataChannel>>>,
+    /// The browsers streaming, and which one controls the desktop; input goes
+    /// through it.
+    pub room: Arc<Room>,
     /// Current remote cursor shape message, sent when a channel opens.
     pub cursor: crate::cursor::Latest,
     pub gates: Arc<Gates>,
+    /// The stream all peers share, while any is up.
+    pub stream: Arc<Mutex<Weak<Stream>>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -112,9 +113,207 @@ pub struct IceServer {
     credential: Option<String>,
 }
 
-pub struct Peer {
+/// What the rate controller needs of each peer (see `spawn_rate_control`).
+struct RatePeer {
+    sid: String,
+    webrtc: gst::glib::WeakRef<gst::Element>,
+    /// Its "mouse" channel, for RTT probes.
+    probe: WebRTCDataChannel,
+    /// Its "input" channel, for rate reports and capture clocks.
+    report: WebRTCDataChannel,
+    pinger: Arc<Pinger>,
+    view: Arc<Mutex<ViewPref>>,
+    /// Set when the browser says goodbye: the link breaking right after is expected.
+    said_bye: Arc<AtomicBool>,
+    started: std::time::Instant,
+}
+
+/// The screen, captured and encoded once, whoever watches:
+///
+///   capture -> videoconvert -> H.264 encoder -> rtph264pay -> tee "vtee"
+///   sound -> opusenc -> rtpopuspay -> tee "atee"
+///
+/// Each peer hangs its webrtcbin off the tees. Lives while any peer does.
+pub struct Stream {
     pipeline: gst::Pipeline,
+    encoder_name: &'static str,
+    audio: bool,
+    peers: Arc<Mutex<Vec<Arc<RatePeer>>>>,
+    /// Let the next frame through even on a still screen: a new peer needs one.
+    wake: Arc<AtomicBool>,
+}
+
+impl Stream {
+    /// The running stream, or a new one.
+    fn shared(opts: &MediaOpts, links: &Links) -> Result<Arc<Self>> {
+        let mut slot = links.stream.lock().unwrap();
+        if let Some(s) = slot.upgrade() {
+            return Ok(s);
+        }
+        let s = Arc::new(Self::start(opts, links)?);
+        *slot = Arc::downgrade(&s);
+        Ok(s)
+    }
+
+    fn start(opts: &MediaOpts, links: &Links) -> Result<Self> {
+        CAPTURED.store(true, Relaxed);
+        let EncoderDesc { launch: enc, format: fmt, unit: bitrate_unit, name: encoder_name, hardware } = encoder_desc(opts)?;
+        // Long GOP (10 s at the fastest rate); browsers request keyframes via PLI when needed.
+        let gop = opts.fast_fps.max(opts.fps) * 10;
+        // Nothing past the converter may hold a capture buffer, so the queue
+        // comes after it. ximagesrc's buffers are shared memory tied to its X
+        // connection; restarting it for a resize opens a new one, and a buffer
+        // still held then goes back into its pool when released. Every grab
+        // into it fails from then on: half the frames stale, a flickering
+        // picture (at whatever sizes the timing hit).
+        // Sound, when there's a working source. Each peer gets it only while
+        // its browser asks for it ({"t":"audio","on":true}): see its valve.
+        let audio = opts.desktop.audio_source().filter(|src| {
+            ["opusenc", "rtpopuspay", "audioresample"].iter().all(|e| gst::ElementFactory::find(e).is_some())
+                && crate::platform::audio_works(src)
+        });
+        let audio_branch = audio.as_ref().map_or_else(String::new, |src| {
+            format!(
+                " {src} name=asrc ! queue max-size-time=200000000 leaky=downstream ! audioconvert ! audioresample \
+                 ! audio/x-raw,rate=48000,channels=2 \
+                 ! opusenc name=aenc bitrate=64000 inband-fec=true packet-loss-percentage={AUDIO_START_LOSS_PCT} \
+                 ! rtpopuspay pt=111 ! application/x-rtp,media=audio,encoding-name=OPUS,payload=111,clock-rate=48000 \
+                 ! tee name=atee allow-not-linked=true"
+            )
+        });
+        let desc = format!(
+            "{src} \
+             ! capsfilter name=fps caps=video/x-raw,framerate={fps}/1 \
+             ! videoconvert name=convert n-threads=0 ! video/x-raw,format={fmt} \
+             ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream \
+             ! {enc} \
+             ! h264parse ! rtph264pay name=pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
+             ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 \
+             ! tee name=vtee allow-not-linked=true{audio_branch}",
+            src = opts.desktop.capture_source(),
+            fps = opts.fps,
+            enc = enc.replace("{gop}", &gop.to_string()),
+        );
+        tracing::debug!("pipeline: {desc}");
+        tracing::info!("encoding with {encoder_name}");
+        let pipeline = gst::parse::launch(&desc)?
+            .downcast::<gst::Pipeline>()
+            .map_err(|_| anyhow!("launch line did not produce a pipeline"))?;
+        let wake = skip_still_frames(&pipeline)?;
+        let peers: Arc<Mutex<Vec<Arc<RatePeer>>>> = Arc::default();
+
+        // Surface pipeline errors (e.g. missing encoder, X display gone). One
+        // inside a peer's webrtcbin ends that peer; any other, the stream.
+        {
+            let bus = pipeline.bus().context("pipeline bus")?;
+            let ctl = links.ctl.clone();
+            let peers = peers.clone();
+            std::thread::Builder::new().name("gst-bus".into()).spawn(move || {
+                for msg in bus.iter_timed(gst::ClockTime::NONE) {
+                    match msg.view() {
+                        gst::MessageView::Error(e) => {
+                            let src = e.src();
+                            let peer = std::iter::successors(src.cloned(), |o| o.parent())
+                                .find_map(|o| o.name().strip_prefix("webrtc-").map(str::to_string));
+                            if let Some(sid) = peer {
+                                tracing::error!("[{sid}] pipeline error: {} ({:?})", e.error(), e.debug());
+                                // The data channels' transport gave up (its own
+                                // retransmissions ran out, or the peer aborted).
+                                let sctp = src.is_some_and(|s| s.name().starts_with("sctp"));
+                                let bye = peers.lock().unwrap().iter().find(|p| p.sid == sid).map(|p| (p.said_bye.load(Relaxed), p.started));
+                                if let (true, Some((said_bye, started))) = (sctp, bye) {
+                                    if said_bye {
+                                        tracing::info!("[{sid}] the browser closed the connection");
+                                    } else {
+                                        tracing::warn!(
+                                            "[{sid}] data channels lost after {} s, the browser not having said goodbye (GST_DEBUG=sctp*:3,sctplib:7 shows which side gave up); it reconnects",
+                                            started.elapsed().as_secs()
+                                        );
+                                    }
+                                }
+                                let reason = if sctp { "connection lost" } else { "stream error" };
+                                let _ = ctl.send(Ctl::EndSession { sid, reason: reason.into() });
+                                continue;
+                            }
+                            tracing::error!("pipeline error: {} ({:?})", e.error(), e.debug());
+                            // "src" is the capture element (`Desktop::capture_source`).
+                            let capture = src.is_some_and(|s| s.name() == "src");
+                            // Anything else, with a GPU encoder, is most likely
+                            // the encoder (or its driver): software from now on,
+                            // and the browsers reconnect to it.
+                            let hw_failed = hardware && !capture;
+                            if hw_failed {
+                                tracing::warn!("{encoder_name} failed");
+                                crate::hwenc::mark_broken();
+                            }
+                            let reason = if hw_failed { "encoder failed" } else { "stream error" };
+                            let _ = ctl.send(Ctl::StreamFailed { capture, reason });
+                            break;
+                        }
+                        gst::MessageView::Eos(_) => break,
+                        _ => {}
+                    }
+                }
+            })?;
+        }
+
+        pipeline.set_state(gst::State::Playing)?;
+        let enc = pipeline.by_name("enc").context("encoder missing")?;
+        let fps_caps = pipeline.by_name("fps").context("fps capsfilter missing")?;
+        let fast_fps = opts.desktop.refresh_rate().map_or(opts.fast_fps, |hz| opts.fast_fps.min(hz)).max(opts.fps);
+        let fast_max_kbps = opts.fast_bitrate_kbps.max(opts.bitrate_kbps);
+        let enc = EncCtl {
+            pipeline: pipeline.downgrade(),
+            x264: enc.factory().is_some_and(|f| f.name() == "x264enc"),
+            gop,
+            unit: bitrate_unit,
+            max_kbps: opts.bitrate_kbps,
+            fps_caps: fps_caps.downgrade(),
+            audio: pipeline.by_name("aenc").map(|a| a.downgrade()),
+            fps: opts.fps,
+            // Frames beyond the display's refresh rate would only repeat.
+            fast_fps,
+            fast_max_kbps,
+            // Twice the defaults, within the LAN's.
+            boost_fps: (opts.fps * 2).min(fast_fps).max(opts.fps),
+            boost_max_kbps: (opts.bitrate_kbps * 2).min(fast_max_kbps).max(opts.bitrate_kbps),
+        };
+        spawn_rate_control(enc, peers.clone());
+        Ok(Self { pipeline, encoder_name, audio: audio.is_some(), peers, wake })
+    }
+
+    /// Restart capture in place (the screen was resized).
+    pub fn restart_capture(&self, desktop: &dyn Desktop) -> Result<()> {
+        desktop.restart_capture(&self.pipeline)
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        if let Some(bus) = self.pipeline.bus() {
+            bus.set_flushing(true); // unblocks the bus thread
+        }
+        let _ = self.pipeline.set_state(gst::State::Null);
+        tracing::info!("stream stopped");
+    }
+}
+
+/// One browser: a webrtcbin fed from the shared stream, plus three data
+/// channels the agent creates:
+///   "input" (reliable, ordered): keys, clicks, wheel, clipboard, resize
+///   "mouse" (unordered, no retransmits): pointer motion; stale moves are dropped
+///   "file": file transfers, so they never hold up input
+pub struct Peer {
+    sid: String,
     webrtc: gst::Element,
+    /// Its branches' own elements (queues, the sound's valve), between the
+    /// tees and its webrtcbin.
+    branch: Vec<gst::Element>,
+    /// The tees' pads feeding this peer.
+    taps: Vec<(gst::Element, gst::Pad)>,
+    pub chans: Channels<WebRTCDataChannel>,
+    // Last: dropped after this peer has let go of it.
+    stream: Arc<Stream>,
 }
 
 impl Peer {
@@ -125,54 +324,21 @@ impl Peer {
     }
 
     pub fn start(sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Self> {
-        CAPTURED.store(true, std::sync::atomic::Ordering::Relaxed);
-        let EncoderDesc { launch: enc, format: fmt, unit: bitrate_unit, name: encoder_name, hardware } = encoder_desc(opts)?;
-        // Long GOP (10 s at the fastest rate); browsers request keyframes via PLI when needed.
-        let gop = opts.fast_fps.max(opts.fps) * 10;
-        // Nothing past the converter may hold a capture buffer, so the queue
-        // comes after it. ximagesrc's buffers are shared memory tied to its X
-        // connection; restarting it for a resize opens a new one, and a buffer
-        // still held then goes back into its pool when released. Every grab
-        // into it fails from then on: half the frames stale, a flickering
-        // picture (at whatever sizes the timing hit).
-        // Sound, when there's a working source. Sent only while the browser
-        // asks for it ({"t":"audio","on":true}): see `agate`.
-        let audio = opts.desktop.audio_source().filter(|src| {
-            ["opusenc", "rtpopuspay", "audioresample"].iter().all(|e| gst::ElementFactory::find(e).is_some())
-                && crate::platform::audio_works(src)
-        });
-        let audio_branch = audio.as_ref().map_or_else(String::new, |src| {
-            format!(
-                " {src} name=asrc ! queue max-size-time=200000000 leaky=downstream ! audioconvert ! audioresample \
-                 ! audio/x-raw,rate=48000,channels=2 ! valve name=agate \
-                 ! opusenc name=aenc bitrate=64000 inband-fec=true packet-loss-percentage={AUDIO_START_LOSS_PCT} \
-                 ! rtpopuspay pt=111 ! application/x-rtp,media=audio,encoding-name=OPUS,payload=111,clock-rate=48000 ! webrtc."
-            )
-        });
-        let desc = format!(
-            "webrtcbin name=webrtc bundle-policy=max-bundle latency=0 \
-             {src} \
-             ! capsfilter name=fps caps=video/x-raw,framerate={fps}/1 \
-             ! videoconvert name=convert n-threads=0 ! video/x-raw,format={fmt} \
-             ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream \
-             ! {enc} \
-             ! h264parse ! rtph264pay name=pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
-             ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 \
-             ! webrtc.{audio_branch}",
-            src = opts.desktop.capture_source(),
-            fps = opts.fps,
-            enc = enc.replace("{gop}", &gop.to_string()),
-        );
-        tracing::debug!("pipeline: {desc}");
-        tracing::info!("[{sid}] encoding with {encoder_name}");
-        let pipeline = gst::parse::launch(&desc)?
-            .downcast::<gst::Pipeline>()
-            .map_err(|_| anyhow!("launch line did not produce a pipeline"))?;
-        let webrtc = pipeline.by_name("webrtc").context("webrtcbin missing")?;
-        skip_still_frames(&pipeline)?;
-
+        let stream = Stream::shared(opts, links)?;
+        let webrtc = gst::ElementFactory::make("webrtcbin").name(format!("webrtc-{sid}")).build()?;
+        webrtc.set_property_from_str("bundle-policy", "max-bundle");
+        webrtc.set_property("latency", 0u32);
+        // Its state changes stay its own: a sink inside it prerolling would
+        // otherwise take the whole (live) pipeline back to PAUSED, and the
+        // stream would stop for everyone when a second browser joins.
+        webrtc.set_property("async-handling", true);
         configure_ice(&webrtc, ice);
 
+        // Set up apart from the running pipeline, then added and linked once
+        // it can take data (a tee pushing into a pad that can't would stall
+        // the stream for everyone).
+        webrtc.set_state(gst::State::Ready)?;
+        let vsink = webrtc.request_pad_simple("sink_%u").context("webrtcbin video pad")?;
         if let Some(t) = webrtc.emit_by_name::<Option<gst_webrtc::WebRTCRTPTransceiver>>("get-transceiver", &[&0i32]) {
             t.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);
             t.set_property("do-nack", true);
@@ -183,46 +349,48 @@ impl Peer {
             // Measured on a path with 11% loss: ~16 picture breaks a minute
             // with FEC (10% or 20%), none without.
         }
-
-        if audio.is_some() {
-            if let Some(t) = webrtc.emit_by_name::<Option<gst_webrtc::WebRTCRTPTransceiver>>("get-transceiver", &[&1i32]) {
-                t.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);
+        let asink = match stream.audio {
+            true => {
+                let pad = webrtc.request_pad_simple("sink_%u").context("webrtcbin audio pad")?;
+                if let Some(t) = webrtc.emit_by_name::<Option<gst_webrtc::WebRTCRTPTransceiver>>("get-transceiver", &[&1i32]) {
+                    t.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);
+                }
+                Some(pad)
             }
-        }
+            false => None,
+        };
 
         // Data channels must be created once webrtcbin is at least READY.
-        pipeline.set_state(gst::State::Ready)?;
         let input_dc = create_dc(&webrtc, "input", None)?;
         let mouse_opts = gst::Structure::builder("config").field("ordered", false).field("max-retransmits", 0i32).build();
         let mouse_dc = create_dc(&webrtc, "mouse", Some(mouse_opts))?;
-        // File transfers get a channel of their own so they never hold up input.
         let file_dc = create_dc(&webrtc, "file", None)?;
         wire_file_channel(&file_dc, sid, links);
         let pinger = Arc::new(Pinger::new());
-        // Set when the browser says goodbye: the link breaking right after is expected.
-        let said_bye = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let said_bye = Arc::new(AtomicBool::new(false));
         let view = Arc::new(Mutex::new(ViewPref::default()));
-        wire_data_channel(&input_dc, sid, links, opts, &pinger, &pipeline, &view, &said_bye);
-        wire_data_channel(&mouse_dc, sid, links, opts, &pinger, &pipeline, &view, &said_bye);
+        wire_data_channel(&input_dc, sid, links, opts, &pinger, &stream, &view, &said_bye);
+        wire_data_channel(&mouse_dc, sid, links, opts, &pinger, &stream, &view, &said_bye);
         {
             let latest = links.cursor.clone();
-            let gate = pipeline.by_name("agate").map(|g| g.downgrade());
+            let room = links.room.clone();
+            let (sid, audio, encoder) = (sid.to_string(), stream.audio, stream.encoder_name);
+            let pipeline = stream.pipeline.downgrade();
             input_dc.connect_on_open(move |dc| {
                 // What this agent understands beyond keys and clicks.
                 dc.send_string(Some(
-                    &json!({ "t": "caps", "text": true, "audio": gate.is_some(), "view": true, "encoder": encoder_name }).to_string(),
+                    &json!({ "t": "caps", "text": true, "audio": audio, "view": true, "control": true, "encoder": encoder }).to_string(),
                 ));
                 // Negotiated by now: no sound until the browser asks.
-                if let Some(g) = gate.as_ref().and_then(|g| g.upgrade()) {
-                    g.set_property("drop", true);
+                if let Some(gate) = pipeline.upgrade().and_then(|p| p.by_name(&format!("agate-{sid}"))) {
+                    gate.set_property("drop", true);
                 }
                 if let Some(msg) = latest.lock().unwrap().as_deref() {
                     dc.send_string(Some(msg));
                 }
+                room.opened(&sid);
             });
         }
-        *links.active_dc.lock().unwrap() = Some(input_dc);
-        *links.active_file_dc.lock().unwrap() = Some(file_dc);
 
         // Offer: create, set locally, send it MACed so the relay can't swap fingerprints.
         // Only once: the browser answers a single offer per session, so later
@@ -230,7 +398,7 @@ impl Peer {
         {
             let sid = sid.to_string();
             let links = links.clone();
-            let offered = std::sync::atomic::AtomicBool::new(false);
+            let offered = AtomicBool::new(false);
             webrtc.connect("on-negotiation-needed", false, move |values| {
                 if offered.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     tracing::debug!("[{sid}] ignoring renegotiation request");
@@ -289,81 +457,60 @@ impl Peer {
             });
         }
 
-        // Surface pipeline errors (e.g. missing encoder, X display gone).
-        {
-            let bus = pipeline.bus().context("pipeline bus")?;
-            let sid = sid.to_string();
-            let ctl = links.ctl.clone();
-            let started = std::time::Instant::now();
-            let encoder = encoder_name;
-            let said_bye = said_bye.clone();
-            std::thread::Builder::new().name("gst-bus".into()).spawn(move || {
-                for msg in bus.iter_timed(gst::ClockTime::NONE) {
-                    match msg.view() {
-                        gst::MessageView::Error(e) => {
-                            tracing::error!("[{sid}] pipeline error: {} ({:?})", e.error(), e.debug());
-                            // "src" is the capture element (`Desktop::capture_source`).
-                            let capture = e.src().is_some_and(|s| s.name() == "src");
-                            // The data channels' transport gave up (its own
-                            // retransmissions ran out, or the peer aborted).
-                            let sctp = e.src().is_some_and(|s| s.name().starts_with("sctp"));
-                            if sctp && said_bye.load(std::sync::atomic::Ordering::Relaxed) {
-                                tracing::info!("[{sid}] the browser closed the connection");
-                            } else if sctp {
-                                tracing::warn!(
-                                    "[{sid}] data channels lost after {} s, the browser not having said goodbye (GST_DEBUG=sctp*:3,sctplib:7 shows which side gave up); it reconnects",
-                                    started.elapsed().as_secs()
-                                );
-                            }
-                            // Anything else, with a GPU encoder, is most likely
-                            // the encoder (or its driver): software from now on,
-                            // and the browser reconnects to it.
-                            let hw_failed = hardware && !capture && !sctp;
-                            if hw_failed {
-                                tracing::warn!("[{sid}] {encoder} failed");
-                                crate::hwenc::mark_broken();
-                            }
-                            let _ = ctl.send(if capture {
-                                Ctl::CaptureFailed { sid: sid.clone() }
-                            } else if sctp {
-                                Ctl::EndSession { sid: sid.clone(), reason: "connection lost".into() }
-                            } else if hw_failed {
-                                Ctl::EndSession { sid: sid.clone(), reason: "encoder failed".into() }
-                            } else {
-                                Ctl::EndSession { sid: sid.clone(), reason: "stream error".into() }
-                            });
-                            break;
-                        }
-                        gst::MessageView::Eos(_) => break,
-                        _ => {}
-                    }
-                }
-            })?;
-        }
-
-        pipeline.set_state(gst::State::Playing)?;
-        let enc = pipeline.by_name("enc").context("encoder missing")?;
-        let fps_caps = pipeline.by_name("fps").context("fps capsfilter missing")?;
-        let fast_fps = opts.desktop.refresh_rate().map_or(opts.fast_fps, |hz| opts.fast_fps.min(hz)).max(opts.fps);
-        let fast_max_kbps = opts.fast_bitrate_kbps.max(opts.bitrate_kbps);
-        let enc = EncCtl {
-            pipeline: pipeline.downgrade(),
-            x264: enc.factory().is_some_and(|f| f.name() == "x264enc"),
-            gop,
-            unit: bitrate_unit,
-            max_kbps: opts.bitrate_kbps,
-            fps_caps: fps_caps.downgrade(),
-            audio: pipeline.by_name("aenc").map(|a| a.downgrade()),
-            fps: opts.fps,
-            // Frames beyond the display's refresh rate would only repeat.
-            fast_fps,
-            fast_max_kbps,
-            // Twice the defaults, within the LAN's.
-            boost_fps: (opts.fps * 2).min(fast_fps).max(opts.fps),
-            boost_max_kbps: (opts.bitrate_kbps * 2).min(fast_max_kbps).max(opts.bitrate_kbps),
+        let chans = Channels { input: input_dc.clone(), mouse: mouse_dc.clone(), file: file_dc };
+        let mut peer = Self { sid: sid.to_string(), webrtc: webrtc.clone(), branch: Vec::new(), taps: Vec::new(), chans, stream: stream.clone() };
+        // From here on, dropping `peer` takes it all apart again.
+        let pipeline = &stream.pipeline;
+        pipeline.add(&webrtc)?;
+        webrtc.sync_state_with_parent()?;
+        // Each branch starts with a queue: a webrtcbin can hold up data it is
+        // given (its transport closing), and the tee must never wait on one
+        // browser, nor can its pad be released while a push into it hangs.
+        let mut branch = |tee: &str, chain: &[gst::Element], sink: &gst::Pad| -> Result<gst::Pad> {
+            let tee = pipeline.by_name(tee).with_context(|| format!("{tee} missing"))?;
+            let queue = gst::ElementFactory::make("queue")
+                .property("max-size-buffers", 0u32)
+                .property("max-size-bytes", 0u32)
+                .property("max-size-time", 1_000_000_000u64)
+                .property_from_str("leaky", "downstream")
+                .build()?;
+            let elements: Vec<gst::Element> = std::iter::once(queue).chain(chain.iter().cloned()).collect();
+            for e in &elements {
+                pipeline.add(e)?;
+                peer.branch.push(e.clone());
+                e.sync_state_with_parent()?;
+            }
+            gst::Element::link_many(&elements)?;
+            elements.last().unwrap().static_pad("src").context("branch src")?.link(sink)?;
+            let tap = tee.request_pad_simple("src_%u").context("tee pad")?;
+            peer.taps.push((tee, tap.clone()));
+            tap.link(&elements[0].static_pad("sink").context("queue sink")?)?;
+            Ok(tap)
         };
-        spawn_rate_control(sid, &webrtc, enc, links.active_dc.clone(), mouse_dc, pinger, view);
-        Ok(Self { pipeline, webrtc })
+        if let Some(asink) = asink {
+            // Open until negotiated (webrtcbin makes its offer once every
+            // pad has caps), then shut until the browser asks for sound.
+            let valve = gst::ElementFactory::make("valve").name(format!("agate-{sid}")).build()?;
+            branch("atee", &[valve], &asink)?;
+        }
+        let tap = branch("vtee", &[], &vsink)?;
+        // A keyframe now, for the newcomer, and a frame even if the screen is
+        // still: the caps it brings let the offer be made.
+        let key = gst::event::CustomUpstream::new(gst::Structure::builder("GstForceKeyUnit").field("all-headers", true).build());
+        tap.send_event(key);
+        stream.wake.store(true, Relaxed);
+
+        stream.peers.lock().unwrap().push(Arc::new(RatePeer {
+            sid: sid.to_string(),
+            webrtc: webrtc.downgrade(),
+            probe: mouse_dc,
+            report: input_dc,
+            pinger,
+            view,
+            said_bye,
+            started: std::time::Instant::now(),
+        }));
+        Ok(peer)
     }
 
     pub fn set_answer(&self, sdp: &str) -> Result<()> {
@@ -385,10 +532,25 @@ impl Peer {
 
 impl Drop for Peer {
     fn drop(&mut self) {
-        if let Some(bus) = self.pipeline.bus() {
-            bus.set_flushing(true); // unblocks the bus thread
+        let sid = &self.sid;
+        self.stream.peers.lock().unwrap().retain(|p| &p.sid != sid);
+        // Off the tees first (a push into a queue never waits long), so the
+        // stream goes on for the others; then the webrtcbin, which lets go of
+        // anything its queues were pushing into it; then the queues.
+        for (tee, tap) in self.taps.drain(..) {
+            if let Some(sink) = tap.peer() {
+                let _ = tap.unlink(&sink);
+            }
+            tee.release_request_pad(&tap);
         }
-        let _ = self.pipeline.set_state(gst::State::Null);
+        let pipeline = &self.stream.pipeline;
+        let _ = self.webrtc.set_state(gst::State::Null);
+        let _ = pipeline.remove(&self.webrtc);
+        for e in self.branch.drain(..) {
+            let _ = e.set_state(gst::State::Null);
+            let _ = pipeline.remove(&e);
+        }
+        tracing::debug!("[{sid}] off the stream");
     }
 }
 
@@ -625,117 +787,148 @@ fn audio_loss_pct(loss: f64) -> i32 {
 /// filtered out, while a sustained queue shows up in every probe.
 const PROBES_PER_TICK: u32 = 5;
 
-/// Probe RTT several times a second; once a second read the receiver's RTCP
-/// loss counters, update the controller, apply the new target to the encoder,
-/// and report it to the browser. Ends when the peer's pipeline is torn down.
-fn spawn_rate_control(
-    sid: &str,
-    webrtc: &gst::Element,
-    enc: EncCtl,
-    dc: Arc<Mutex<Option<WebRTCDataChannel>>>,
-    probe_dc: WebRTCDataChannel,
-    pinger: Arc<Pinger>,
-    view: Arc<Mutex<ViewPref>>,
-) {
-    let (webrtc, sid) = (webrtc.downgrade(), sid.to_string());
+/// How one peer's link is doing (the rate controller keeps one per peer).
+struct Link {
+    ctl: rate::Controller,
+    meter: rate::LossMeter,
+    prev_sent: u64,
+    /// The ICE pair in use, logged when it changes.
+    path: Option<String>,
+    fast: rate::FastLink,
+    boost: rate::Boost,
+    /// The bitrate cap in force for it.
+    cur_max: u32,
+}
+
+/// What one peer's link asks of the shared encoder this second.
+struct Want {
+    target: u32,
+    fps: u32,
+    fast: bool,
+    loss: f64,
+}
+
+/// Probe each peer's RTT several times a second; once a second read its
+/// receiver's RTCP loss counters and update its own controller. All peers
+/// share one encoder, so it gets the lowest bitrate and frame rate any of
+/// their links can take (a link that can't keep up would otherwise lose
+/// packets, ask for keyframes, and spoil the picture for everyone), and the
+/// LAN settings only while every link is on a LAN. Each browser is told the
+/// result. Ends when the stream's pipeline is torn down.
+fn spawn_rate_control(enc: EncCtl, peers: Arc<Mutex<Vec<Arc<RatePeer>>>>) {
     let spawned = std::thread::Builder::new().name("rate".into()).spawn(move || {
-        let mut ctl = rate::Controller::new(MIN_KBPS, enc.max_kbps);
-        let mut meter = rate::LossMeter::default();
-        let mut prev_sent: u64 = 0;
-        let mut path: Option<String> = None; // the ICE pair in use, logged when it changes
-        let mut applied = ctl.target_kbps();
+        let mut links: std::collections::HashMap<String, Link> = std::collections::HashMap::new();
+        let mut applied = rate::Controller::new(MIN_KBPS, enc.max_kbps).target_kbps();
         let mut audio_loss = AUDIO_START_LOSS_PCT;
-        // Frame rate and bitrate cap in force: the link's (fast or not),
-        // shaped by what the viewer prefers.
-        let (mut cur_fps, mut cur_max) = (enc.fps, enc.max_kbps);
-        let mut fast = rate::FastLink::default();
-        let mut boost = rate::Boost::default();
+        let mut cur_fps = enc.fps;
+        let mut sliced = false;
         let can_go_faster = enc.fast_fps > enc.fps || enc.fast_max_kbps > enc.max_kbps;
         let can_boost = enc.boost_fps > enc.fps || enc.boost_max_kbps > enc.max_kbps;
         let open = |dc: &WebRTCDataChannel| dc.ready_state() == gst_webrtc::WebRTCDataChannelState::Open;
         for n in 1u64.. {
             std::thread::sleep(std::time::Duration::from_millis(1000 / PROBES_PER_TICK as u64));
-            let (Some(webrtc), Some(encoder)) = (webrtc.upgrade(), enc.encoder()) else { return };
-            if webrtc.current_state() != gst::State::Playing {
-                return;
-            }
-            if open(&probe_dc) {
-                probe_dc.send_string(Some(&json!({ "t": "ping", "ts": pinger.now_ms() }).to_string()));
+            let Some(encoder) = enc.encoder() else { return };
+            let list: Vec<Arc<RatePeer>> = peers.lock().unwrap().clone();
+            for p in &list {
+                if open(&p.probe) {
+                    p.probe.send_string(Some(&json!({ "t": "ping", "ts": p.pinger.now_ms() }).to_string()));
+                }
             }
             if n % PROBES_PER_TICK as u64 != 0 {
                 continue;
             }
-            if let Some(msg) = enc.pipeline.upgrade().and_then(|p| p.by_name("pay")).and_then(|p| capture_clock(&p, &pinger)) {
-                if let Some(dc) = dc.lock().unwrap().as_ref().filter(|dc| open(dc)) {
-                    dc.send_string(Some(&msg.to_string()));
-                }
-            }
-            let Some(fb) = read_feedback(&webrtc) else { continue };
-            // Loss over this interval, from cumulative counters.
-            let loss = meter.update(fb.sent, fb.lost);
-            if fb.path.is_some() && fb.path != path {
-                tracing::info!("[{sid}] network path: {}", fb.path.as_deref().unwrap_or_default());
-                path = fb.path.clone();
-            }
-            let rtt = pinger.take().or(fb.rtt.filter(|r| *r > 0.0));
-            let sample = rate::Sample { loss, rtt };
-            let (mut target, verdict) = ctl.update(sample);
-            if can_go_faster {
-                let changed = fast.update(sample, verdict);
-                match changed {
-                    Some(true) => tracing::info!(
-                        "[{sid}] fast local network: up to {} fps, {} kbps",
-                        enc.fast_fps,
-                        enc.fast_max_kbps
-                    ),
-                    Some(false) => tracing::info!("[{sid}] network slowed down: back to {} fps, {} kbps", enc.fps, enc.max_kbps),
-                    None => {}
-                }
-                if let (Some(lan), true, Some(pipeline)) = (changed, enc.x264, enc.pipeline.upgrade()) {
-                    // A LAN loses nothing: one slice per core is safe there.
-                    match swap_x264(&pipeline, applied, enc.gop, lan) {
-                        Ok(()) => tracing::info!("[{sid}] x264: {}", if lan { "one slice per core" } else { "one slice, one thread" }),
-                        Err(e) => tracing::warn!("[{sid}] x264 swap failed: {e:#}"),
+            links.retain(|sid, _| list.iter().any(|p| &p.sid == sid));
+            let pay = enc.pipeline.upgrade().and_then(|p| p.by_name("pay"));
+            let mut wants: Vec<(&Arc<RatePeer>, Want, Option<f64>)> = Vec::new();
+            for p in &list {
+                let sid = &p.sid;
+                if let Some(msg) = pay.as_ref().and_then(|pay| capture_clock(pay, &p.pinger)) {
+                    if open(&p.report) {
+                        p.report.send_string(Some(&msg.to_string()));
                     }
                 }
-            }
-            if fast.is_on() {
-                boost.reset();
-            } else if can_boost {
-                let at_cap = target as f64 >= cur_max as f64 * rate::BOOST_AT_CAP;
-                match boost.update(sample, verdict, at_cap) {
-                    Some(true) => tracing::info!("[{sid}] the path has room: up to {} fps, {} kbps", enc.boost_fps, enc.boost_max_kbps),
-                    Some(false) => tracing::info!("[{sid}] the path is busier: back to {} fps, {} kbps", enc.fps, enc.max_kbps),
-                    None => {}
+                let Some(webrtc) = p.webrtc.upgrade() else { continue };
+                let Some(fb) = read_feedback(&webrtc) else { continue };
+                let link = links.entry(sid.clone()).or_insert_with(|| Link {
+                    ctl: rate::Controller::new(MIN_KBPS, enc.max_kbps),
+                    meter: rate::LossMeter::default(),
+                    prev_sent: 0,
+                    path: None,
+                    fast: rate::FastLink::default(),
+                    boost: rate::Boost::default(),
+                    cur_max: enc.max_kbps,
+                });
+                // Loss over this interval, from cumulative counters.
+                let loss = link.meter.update(fb.sent, fb.lost);
+                if fb.path.is_some() && fb.path != link.path {
+                    tracing::info!("[{sid}] network path: {}", fb.path.as_deref().unwrap_or_default());
+                    link.path = fb.path.clone();
                 }
+                let rtt = p.pinger.take().or(fb.rtt.filter(|r| *r > 0.0));
+                let sample = rate::Sample { loss, rtt };
+                let (mut target, verdict) = link.ctl.update(sample);
+                if can_go_faster {
+                    match link.fast.update(sample, verdict) {
+                        Some(true) => tracing::info!("[{sid}] fast local network: up to {} fps, {} kbps", enc.fast_fps, enc.fast_max_kbps),
+                        Some(false) => tracing::info!("[{sid}] network slowed down: back to {} fps, {} kbps", enc.fps, enc.max_kbps),
+                        None => {}
+                    }
+                }
+                if link.fast.is_on() {
+                    link.boost.reset();
+                } else if can_boost {
+                    let at_cap = target as f64 >= link.cur_max as f64 * rate::BOOST_AT_CAP;
+                    match link.boost.update(sample, verdict, at_cap) {
+                        Some(true) => tracing::info!("[{sid}] the path has room: up to {} fps, {} kbps", enc.boost_fps, enc.boost_max_kbps),
+                        Some(false) => tracing::info!("[{sid}] the path is busier: back to {} fps, {} kbps", enc.fps, enc.max_kbps),
+                        None => {}
+                    }
+                }
+                let (base_fps, base_max) = if link.fast.is_on() {
+                    (enc.fast_fps, enc.fast_max_kbps)
+                } else if link.boost.is_on() {
+                    (enc.boost_fps, enc.boost_max_kbps)
+                } else {
+                    (enc.fps, enc.max_kbps)
+                };
+                let (want_fps, want_max) = p.view.lock().unwrap().apply(base_fps, base_max, enc.fast_fps.max(enc.fps));
+                if want_max != link.cur_max {
+                    link.ctl.set_max(want_max);
+                    target = link.ctl.target_kbps();
+                    link.cur_max = want_max;
+                }
+                tracing::debug!(
+                    "[{sid}] {} pkts/s, loss {:.1}%, rtt {:?} ms, pli {}, nack {}, target {target} kbps ({verdict:?})",
+                    fb.sent.saturating_sub(link.prev_sent),
+                    loss * 100.0,
+                    rtt.map(|r| (r * 1000.0).round()),
+                    fb.pli,
+                    fb.nack
+                );
+                link.prev_sent = fb.sent;
+                wants.push((p, Want { target, fps: want_fps, fast: link.fast.is_on(), loss }, rtt));
             }
-            let (base_fps, base_max) = if fast.is_on() {
-                (enc.fast_fps, enc.fast_max_kbps)
-            } else if boost.is_on() {
-                (enc.boost_fps, enc.boost_max_kbps)
-            } else {
-                (enc.fps, enc.max_kbps)
-            };
-            let (want_fps, want_max) = view.lock().unwrap().apply(base_fps, base_max, enc.fast_fps.max(enc.fps));
-            if want_max != cur_max {
-                ctl.set_max(want_max);
-                target = ctl.target_kbps();
-                cur_max = want_max;
+            if wants.is_empty() {
+                continue;
             }
-            if want_fps != cur_fps {
-                enc.set_fps(want_fps);
-                cur_fps = want_fps;
+            let target = wants.iter().map(|w| w.1.target).min().unwrap_or(applied);
+            let fps = wants.iter().map(|w| w.1.fps).min().unwrap_or(cur_fps);
+            // Every peer heard from, and all on a LAN.
+            let lan = wants.len() == list.len() && wants.iter().all(|w| w.1.fast);
+            let loss = wants.iter().map(|w| w.1.loss).fold(0.0, f64::max);
+            if fps != cur_fps {
+                enc.set_fps(fps);
+                cur_fps = fps;
             }
-            tracing::debug!(
-                "[{sid}] {} pkts/s, loss {:.1}%, rtt {:?} ms, pli {}, nack {}, target {target} kbps ({verdict:?})",
-                fb.sent.saturating_sub(prev_sent),
-                loss * 100.0,
-                rtt.map(|r| (r * 1000.0).round()),
-                fb.pli,
-                fb.nack
-            );
-            prev_sent = fb.sent;
-            // Audio shares the path, so the video's loss is its loss too.
+            if let (true, true, Some(pipeline)) = (lan != sliced, enc.x264, enc.pipeline.upgrade()) {
+                // A LAN loses nothing: one slice per core is safe there.
+                match swap_x264(&pipeline, applied, enc.gop, lan) {
+                    Ok(()) => tracing::info!("x264: {}", if lan { "one slice per core" } else { "one slice, one thread" }),
+                    Err(e) => tracing::warn!("x264 swap failed: {e:#}"),
+                }
+                sliced = lan;
+            }
+            // Audio shares the paths, so the worst video loss is its loss too.
             let pct = audio_loss_pct(loss);
             if pct != audio_loss {
                 if let Some(a) = enc.audio.as_ref().and_then(|a| a.upgrade()) {
@@ -743,26 +936,27 @@ fn spawn_rate_control(
                 }
                 audio_loss = pct;
             }
+            let encoder = enc.encoder().unwrap_or(encoder);
             if target != applied {
                 encoder.set_property("bitrate", target * 1000 / enc.unit);
-                tracing::debug!(
-                    "[{sid}] bitrate {applied} -> {target} kbps ({verdict:?}, loss {:.1}%, rtt {:?} ms)",
-                    loss * 100.0,
-                    rtt.map(|r| (r * 1000.0).round())
-                );
+                tracing::debug!("bitrate {applied} -> {target} kbps (loss {:.1}%)", loss * 100.0);
                 applied = target;
             }
-            if let Some(dc) = dc.lock().unwrap().as_ref().filter(|dc| open(dc)) {
+            for (p, w, rtt) in &wants {
+                if !open(&p.report) {
+                    continue;
+                }
+                let link = &links[&p.sid];
                 let msg = json!({
                     "t": "rate",
-                    "kbps": target,
-                    "loss": (loss * 1000.0).round() / 10.0,
+                    "kbps": applied,
+                    "loss": (w.loss * 1000.0).round() / 10.0,
                     "rttMs": rtt.map(|r| (r * 1000.0).round()),
-                    "queueMs": ctl.queue_delay().map(|q| (q * 1000.0).round()),
-                    "fast": fast.is_on(),
-                    "boost": boost.is_on(),
+                    "queueMs": link.ctl.queue_delay().map(|q| (q * 1000.0).round()),
+                    "fast": link.fast.is_on(),
+                    "boost": link.boost.is_on(),
                 });
-                dc.send_string(Some(&msg.to_string()));
+                p.report.send_string(Some(&msg.to_string()));
             }
         }
     });
@@ -923,14 +1117,24 @@ fn wire_file_channel(dc: &WebRTCDataChannel, sid: &str, links: &Links) {
     let transfers = Arc::new(Mutex::new(crate::files::Transfers::new(sid, links.clip.clone())));
     let t = transfers.clone();
     let gates = links.gates.clone();
+    let (room, sid) = (links.room.clone(), sid.to_string());
     dc.connect_on_message_string(move |dc, text| {
         let Some(v) = text.and_then(|t| serde_json::from_str::<Value>(t).ok()) else { return };
-        if !gates.files() {
+        let ty = v.get("t").and_then(Value::as_str);
+        // Files reach the desktop only from whoever controls it (sending one
+        // takes control, as a click would).
+        let refuse = if !gates.files() {
             // Turned off in the dashboard: refuse, so the browser shows why.
-            let off = "file transfer is turned off for this desktop";
-            let reply = match v.get("t").and_then(Value::as_str) {
-                Some("put") => json!({ "t": "put-err", "id": v.get("id"), "error": off }),
-                Some("get") => json!({ "t": "file-err", "id": v.get("id").cloned().unwrap_or(json!(0)), "error": off }),
+            Some("file transfer is turned off for this desktop")
+        } else if matches!(ty, Some("put" | "paste-files")) && !room.claim(&sid) {
+            Some("someone else is in control of this desktop")
+        } else {
+            None
+        };
+        if let Some(why) = refuse {
+            let reply = match ty {
+                Some("put") => json!({ "t": "put-err", "id": v.get("id"), "error": why }),
+                Some("get") => json!({ "t": "file-err", "id": v.get("id").cloned().unwrap_or(json!(0)), "error": why }),
                 Some("paste-files") => json!({ "t": "paste-ready", "batch": v.get("batch"), "ok": false }),
                 _ => return,
             };
@@ -953,14 +1157,15 @@ fn wire_data_channel(
     links: &Links,
     opts: &MediaOpts,
     pinger: &Arc<Pinger>,
-    pipeline: &gst::Pipeline,
+    stream: &Arc<Stream>,
     view: &Arc<Mutex<ViewPref>>,
-    said_bye: &Arc<std::sync::atomic::AtomicBool>,
+    said_bye: &Arc<AtomicBool>,
 ) {
     let sid = sid.to_string();
     let view = view.clone();
     let said_bye = said_bye.clone();
-    let pipeline = pipeline.downgrade();
+    // Weak: the stream must go when its last peer does.
+    let stream = Arc::downgrade(stream);
     let incoming_image = Mutex::new(ImageAssembly::default());
     // Serializes resizes: a burst of window-resize events must not run
     // screen changes and capture restarts concurrently.
@@ -979,6 +1184,13 @@ fn wire_data_channel(
                 }
             }
             Some("clipimg" | "clip") if !gates.clipboard() => {}
+            // Pasting sets the clipboard right before the paste keys: only
+            // whoever controls the desktop (or takes control now) may.
+            Some("clipimg" | "clip") if !links.room.claim(&sid) => {}
+            Some("control") => {
+                let on = |k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
+                links.room.control(&sid, on("take"), on("release"));
+            }
             Some("clipimg") => {
                 // A pasted image arrives in chunks, in order on this channel.
                 // On the last one, decode it and wait (briefly) until it's in
@@ -1023,11 +1235,11 @@ fn wire_data_channel(
                 // end here first, so it isn't taken for a broken link.
                 let reason = v.get("reason").and_then(Value::as_str).unwrap_or("").chars().take(120).collect::<String>();
                 tracing::info!("[{sid}] browser is closing the connection: {reason}");
-                said_bye.store(true, std::sync::atomic::Ordering::Relaxed);
+                said_bye.store(true, Relaxed);
                 let _ = links.ctl.send(Ctl::EndSession { sid: sid.clone(), reason: format!("browser: {reason}") });
             }
             Some("audio") => {
-                if let Some(gate) = pipeline.upgrade().and_then(|p| p.by_name("agate")) {
+                if let Some(gate) = stream.upgrade().and_then(|s| s.pipeline.by_name(&format!("agate-{sid}"))) {
                     gate.set_property("drop", v.get("on").and_then(Value::as_bool) != Some(true));
                 }
             }
@@ -1036,8 +1248,16 @@ fn wire_data_channel(
                     return;
                 }
                 let (Some(w), Some(h)) = (v.get("w").and_then(Value::as_u64), v.get("h").and_then(Value::as_u64)) else { return };
+                // With others watching, the screen keeps its size unless
+                // someone asks for theirs (the browser's "fit" button, not a
+                // window resize), and then only whoever controls the desktop.
+                let manual = v.get("manual").and_then(Value::as_bool) == Some(true);
+                if links.room.len() > 1 && (!manual || !links.room.claim(&sid)) {
+                    tracing::debug!("[{sid}] not resizing to {w}x{h}: others are watching");
+                    return;
+                }
                 let (desktop, ctl, sid) = (desktop.clone(), links.ctl.clone(), sid.clone());
-                let (pipeline, resizing) = (pipeline.clone(), resizing.clone());
+                let (stream, resizing) = (stream.clone(), resizing.clone());
                 std::thread::spawn(move || {
                     let _one_at_a_time = resizing.lock().unwrap();
                     let before = desktop.screen_size().ok();
@@ -1046,12 +1266,12 @@ fn wire_data_channel(
                     // Where a fresh process has to capture the new size, hold
                     // off new sessions meanwhile (a virtual display reload can
                     // take seconds and breaks capture on the way).
-                    let restarts = desktop.restarts_after_resize() && CAPTURED.load(std::sync::atomic::Ordering::Relaxed);
-                    RESIZING.store(restarts, std::sync::atomic::Ordering::Relaxed);
+                    let restarts = desktop.restarts_after_resize() && CAPTURED.load(Relaxed);
+                    RESIZING.store(restarts, Relaxed);
                     let result = desktop.resize(w, h);
                     let same = matches!(result, Ok(size) if Some(size) == before) && desktop.layout_changes() == layout;
                     if restarts && (same || result.is_err()) {
-                        RESIZING.store(false, std::sync::atomic::Ordering::Relaxed);
+                        RESIZING.store(false, Relaxed);
                     }
                     match result {
                         Ok(_) if same => {}
@@ -1064,10 +1284,10 @@ fn wire_data_channel(
                             // Capture picks up the new size; the encoder restarts with a
                             // keyframe carrying it, which browsers decode as an
                             // in-stream resolution change.
-                            let restarted = pipeline.upgrade().map(|p| desktop.restart_capture(&p));
+                            let restarted = stream.upgrade().map(|s| s.restart_capture(desktop.as_ref()));
                             if let Some(Err(e)) = restarted {
                                 tracing::warn!("[{sid}] capture restart failed ({e:#}); reconnecting");
-                                let _ = ctl.send(Ctl::EndSession { sid, reason: "resize".into() });
+                                let _ = ctl.send(Ctl::StreamFailed { capture: false, reason: "resize" });
                             }
                         }
                         Err(e) => tracing::warn!("resize failed: {e:#}"),
@@ -1081,7 +1301,7 @@ fn wire_data_channel(
                             *s = s.chars().take(crate::input::MAX_TEXT).collect();
                         }
                     }
-                    let _ = links.input.send(ev);
+                    links.room.input(&sid, ev);
                 }
                 Err(e) => tracing::debug!("bad input message: {e}"),
             },
@@ -1205,16 +1425,20 @@ const STILL_KEEPALIVE: std::time::Duration = std::time::Duration::from_millis(10
 /// Comparing two raw frames costs a fraction of converting one. (Desktop
 /// Duplication and XDamage know what changed, but the GStreamer capture
 /// elements don't pass that on.)
-fn skip_still_frames(pipeline: &gst::Pipeline) -> Result<()> {
+///
+/// Returns a flag that lets the next frame through regardless (and clears).
+fn skip_still_frames(pipeline: &gst::Pipeline) -> Result<Arc<AtomicBool>> {
     use std::time::Instant;
     let convert = pipeline.by_name("convert").context("videoconvert missing")?;
     let pad = convert.static_pad("sink").context("videoconvert sink pad")?;
     let state = Mutex::new((None::<gst::Buffer>, Instant::now(), Instant::now())); // (previous, last change, last sent)
+    let wake = Arc::new(AtomicBool::new(false));
+    let woken = wake.clone();
     pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
         let Some(buf) = info.buffer() else { return gst::PadProbeReturn::Ok };
         let mut st = state.lock().unwrap();
         let now = Instant::now();
-        let same = st.0.as_ref().is_some_and(|prev| same_pixels(prev, buf));
+        let same = st.0.as_ref().is_some_and(|prev| same_pixels(prev, buf)) && !woken.swap(false, Relaxed);
         if !same {
             // A copy: keeping the capture's own buffer breaks it on a resize
             // (see `start` above).
@@ -1233,7 +1457,7 @@ fn skip_still_frames(pipeline: &gst::Pipeline) -> Result<()> {
             gst::PadProbeReturn::Handled
         }
     });
-    Ok(())
+    Ok(wake)
 }
 
 fn same_pixels(a: &gst::BufferRef, b: &gst::BufferRef) -> bool {
