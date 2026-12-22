@@ -3,7 +3,8 @@ Install rdesk-agent as a Windows service. Run it from the unzipped package
 folder, in PowerShell as Administrator (or run `rdesk-agent.exe install`):
 
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Token rdt_...
-  powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
+  powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall          # keeps the device id and key
+  powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall -Purge   # deletes them too
   # a service on a private network with its own CA (install-server.sh --lan):
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -CaFile .\rdesk-ca.crt
 
@@ -28,6 +29,8 @@ Logs: %ProgramData%\rdesk\agent.log and service.log
 #Requires -RunAsAdministrator
 param(
     [switch]$Uninstall,
+    # With -Uninstall: also delete the device id, key, account and logs.
+    [switch]$Purge,
     # Service URL, if the package was built without one (wss://rdesk.example.com).
     [string]$SignalUrl = '',
     # The service's own CA root certificate (PEM), trusted next to the public CAs.
@@ -68,7 +71,14 @@ if ($Uninstall) {
     Remove-ItemProperty -Path $RunKey -Name $TrayValue -ErrorAction SilentlyContinue
     Remove-NetFirewallRule -DisplayName 'rdesk-agent' -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $Dest -ErrorAction SilentlyContinue
-    Write-Host "Removed. The device id and key are kept in $Data (delete it to forget them)."
+    Remove-Item -Recurse -Force (Join-Path $Data 'updates') -ErrorAction SilentlyContinue
+    if ($Purge) {
+        Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
+        Write-Host 'Removed, with the device id and key.'
+    } else {
+        Write-Host "Removed. The device id and key are kept in $Data, for installing again (-Purge deletes them)."
+    }
+    Write-Host 'The desktop stays in your dashboard, offline, until you remove it there.'
     return
 }
 
@@ -154,7 +164,9 @@ if ($NoTray) {
 }
 
 Write-Host "Installed to $Dest as the service '$Service' (starts with Windows)."
-Write-Host "Logs: $Data\agent.log, $Data\service.log"
+Write-Host "How it's doing:  & `"$Exe`" status"
+Write-Host "Remove it:       & `"$Exe`" uninstall"
+Write-Host "Logs:            $Data\agent.log, $Data\service.log"
 Write-Host ""
 Write-Host "Connect link (keep it secret, it grants full access):"
 Write-Host ""

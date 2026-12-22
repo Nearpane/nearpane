@@ -16,7 +16,7 @@ spec:
       securityContext:
         runAsNonRoot: true
         seccompProfile: { type: RuntimeDefault }
-      # Pulling the images from ghcr.io (a private repository); see the README.
+      # Only needed while the ghcr.io packages are private; see the README.
       imagePullSecrets: [{ name: ghcr }]
       containers:
         - name: web

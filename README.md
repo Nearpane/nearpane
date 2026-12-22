@@ -1,10 +1,17 @@
 # rdesk
 
-Low-latency remote desktop for your own Linux server, in the browser.
-Install an agent on the server, open a link, and get the desktop over WebRTC.
-The server needs **no open ports**: the agent only connects outward.
+Low-latency remote desktop for your own computers and servers, in the browser.
+Install an agent on the machine, open it from the dashboard or with a link, and
+get the desktop over WebRTC. The machine needs **no open ports**: the agent only
+connects outward.
 
-> Status: MVP. Linux/X11 only, one viewer at a time, no accounts.
+> Status: early, and in daily use. The agent runs on Linux (X11) and Windows;
+> macOS (Apple silicon) and Android are first versions. Wayland isn't supported
+> yet. There are no numbered releases so far, only a rolling `nightly` build.
+
+What it does: accounts, teams and invite links; several people on one desktop,
+one in control at a time; sound, clipboard and file transfer; GPU encoding;
+agents that update themselves. You can run all of it on your own server.
 
 ```
 browser ──WebRTC (UDP, DTLS-SRTP)── direct or via TURN ──► agent on your server
@@ -278,8 +285,8 @@ kubectl apply -k .
 ```
 
 - **Images:** CI publishes `ghcr.io/<owner>/rdesk-api` and `rdesk-web`
-  (`:latest` and `:<commit>`) on every push to `main`. The repository is
-  private, so the cluster needs a pull secret:
+  (`:latest` and `:<commit>`) on every push to `main`. While those
+  packages are private on GitHub, the cluster needs a pull secret:
   - `kubectl -n rdesk create secret docker-registry ghcr
     --docker-server=ghcr.io --docker-username=<user>
     --docker-password=<token with read:packages>`;
@@ -478,9 +485,8 @@ the device id and key, and prints the connect link. `--desktop` adds a
 headless Xorg (dummy driver, resizable) + XFCE; leave it off to share an
 existing X session. Add `--signal wss://…` if the build has no service URL
 built in (repository variable `RDESK_PROD_SIGNAL_URL` unset), and `--ca-file
-rdesk-ca.crt` for a server installed with `--lan`. `sudo ./rdesk-agent-linux-x86_64
-uninstall` removes it again (the device id and key are kept). The agent runs
-with the `prod` profile.
+rdesk-ca.crt` for a server installed with `--lan`. The agent runs with the
+`prod` profile.
 
 On Windows: unzip `rdesk-agent-windows-x86_64.zip` and run
 `rdesk-agent.exe install` (same `--signal` / `--ca-file`) in an Administrator
@@ -489,6 +495,56 @@ PowerShell; see "Windows agent".
 The installer the agent runs is `deploy/agent/install.sh` (built in), which
 also works on its own with `--binary`: a single-file build, or a plain
 `cargo build --release` binary, in which case GStreamer comes from apt.
+
+### Is it working?
+
+```bash
+rdesk-agent status
+```
+
+```
+● rdesk agent: Online, being viewed
+  Viewer     Alice, for 12 min
+  Service    https://rdesk.example.com
+  Account    Acme (its members can connect from the dashboard)
+  Desktop id …
+  Version    0.1.0
+  At startup starts by itself
+
+  Link       rdesk-agent link   (prints it; keep it secret)
+  Restart    sudo systemctl restart rdesk-agent@alice
+  Logs       journalctl -u rdesk-agent@alice -e
+  Uninstall  sudo rdesk-agent uninstall
+```
+
+The first line is one of: online, connecting, offline (with the reason),
+paused from the tray icon, starting, failing, stopped, or not installed. Run it
+as the user the agent is installed for, or with `sudo` (`--user` if there are
+several). `--json` is for scripts, and the exit code is 0 only when the agent
+is online. It never prints the connect link, so the output is safe to paste
+into an issue once you've checked the names in it. On Windows and macOS the
+agent isn't on the PATH:
+
+- Windows: `& "$env:ProgramFiles\rdesk\rdesk-agent.exe" status`
+- macOS: `"$HOME/Library/Application Support/rdesk/agent/rdesk-agent" status`
+
+An agent installed before this command existed gets it by running the install
+command again with a current download; its device id stays.
+
+### Uninstall
+
+```bash
+sudo rdesk-agent uninstall           # keeps the device id and key
+sudo rdesk-agent uninstall --purge   # deletes them too
+```
+
+This stops and removes the service, the program, the tray icon, caches and
+downloaded updates. Without `--purge`, installing again brings the same desktop
+back with the same links; with it, the old links never work again. On Windows
+run the same (path above) in an Administrator PowerShell; on macOS without
+`sudo`. Left in place: files you transferred, and the packages `--desktop`
+installed (Xorg, XFCE). The desktop stays in the dashboard, offline, until you
+remove it there.
 
 ## Windows agent
 
