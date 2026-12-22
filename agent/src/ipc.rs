@@ -1,5 +1,5 @@
 //! The agent's local control channel, for the tray icon (`rdesk-agent tray`,
-//! src/tray) on the same machine.
+//! src/tray) and `rdesk-agent status` (src/status.rs) on the same machine.
 //!
 //! One JSON object per line. On connecting, a client gets the current
 //! [`Status`] and then every change. It may send commands (`{"cmd":"pause"}`,
@@ -46,6 +46,9 @@ pub struct Status {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewer: Option<Viewer>,
+    /// Everyone connected, longest first (`viewer` is the latest).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub viewers: Vec<Viewer>,
     #[serde(default)]
     pub version: String,
     /// The connect link (Unix only: the socket is the user's own).
@@ -71,6 +74,14 @@ struct Line {
 /// The agent's side of the status: every change goes to connected trays.
 #[derive(Clone)]
 pub struct Publisher(Arc<watch::Sender<Status>>);
+
+impl Status {
+    pub fn set_viewers(&mut self, mut viewers: Vec<Viewer>) {
+        viewers.sort_by_key(|v| v.since);
+        self.viewer = viewers.last().cloned();
+        self.viewers = viewers;
+    }
+}
 
 impl Publisher {
     pub fn set(&self, f: impl FnOnce(&mut Status)) {
@@ -162,7 +173,7 @@ async fn listen(profile: &str, status: Arc<watch::Sender<Status>>, tx: mpsc::Unb
 }
 
 #[cfg(unix)]
-fn current_uid() -> u32 {
+pub fn current_uid() -> u32 {
     extern "C" {
         fn getuid() -> u32;
     }

@@ -165,8 +165,8 @@ function sections(): Section[] {
                 </li>
               </ul>
               <p>
-                To remove it: <C>sudo ./rdesk-agent-linux-x86_64 uninstall</C>. The device id and key are kept, so a reinstall gets
-                the same links.
+                <C>rdesk-agent status</C> shows how it is doing (<a href="#check">Checking an install</a>); to remove it, see{' '}
+                <a href="#uninstall">Uninstalling</a>.
               </p>
             </>
           ),
@@ -195,7 +195,8 @@ function sections(): Section[] {
                 </li>
               </ul>
               <p>
-                To remove it: <C>.\rdesk-agent.exe uninstall</C> in an Administrator PowerShell.
+                To see how it is doing, see <a href="#check">Checking an install</a>; to remove it,{' '}
+                <a href="#uninstall">Uninstalling</a>.
               </p>
             </>
           ),
@@ -225,13 +226,48 @@ function sections(): Section[] {
           body: (
             <>
               <p>
-                <C>rdesk-agent check</C> loads the video components and reports anything missing, without needing a desktop or an
-                account. Use it first when a machine never comes online.
+                <C>status</C> says in its first line whether the agent is online, and if not, why. Below that: who is connected, the
+                account, and the commands to restart it, read its logs and uninstall it. On Linux:
               </p>
-              <p>
-                On Linux, <C>systemctl status 'rdesk-agent@*'</C> and <C>journalctl -u 'rdesk-agent@*'</C> show whether the service
-                is running and why it stopped.
-              </p>
+              <Cmd>rdesk-agent status</Cmd>
+              <p>On Windows, in PowerShell:</p>
+              <Cmd>{'& "$env:ProgramFiles\\rdesk\\rdesk-agent.exe" status'}</Cmd>
+              <ul className="list-disc space-y-1 pl-5">
+                <li>
+                  On Linux, run it as the user the agent was installed for, or with <C>sudo</C>.
+                </li>
+                <li>
+                  If it says the agent isn't running, look at the logs it names, then run <C>rdesk-agent check</C>: that loads the
+                  video components and reports anything missing.
+                </li>
+                <li>
+                  If the command is unknown, the agent is older than it. Run the install command again with a current download; the
+                  desktop stays the same.
+                </li>
+              </ul>
+            </>
+          ),
+        },
+        {
+          id: 'uninstall',
+          title: 'Uninstalling',
+          body: (
+            <>
+              <p>Linux:</p>
+              <Cmd>sudo rdesk-agent uninstall</Cmd>
+              <p>Windows, in an Administrator PowerShell:</p>
+              <Cmd>{'& "$env:ProgramFiles\\rdesk\\rdesk-agent.exe" uninstall'}</Cmd>
+              <ul className="list-disc space-y-1 pl-5">
+                <li>This removes the service, the program, the tray icon and downloaded updates.</li>
+                <li>
+                  The device id and key are kept, so installing again brings the same desktop back with the same links. Add{' '}
+                  <C>--purge</C> to delete them too; the old links then never work again.
+                </li>
+                <li>The desktop stays in your dashboard, offline, until you remove it there.</li>
+                <li>
+                  On Linux, the desktop packages that <C>--desktop</C> installed (Xorg, XFCE) stay.
+                </li>
+              </ul>
             </>
           ),
         },
@@ -278,11 +314,12 @@ function sections(): Section[] {
         },
         {
           id: 'one-viewer',
-          title: 'One viewer at a time',
+          title: 'Several people on one desktop',
           body: (
             <p>
-              A desktop shows in one tab at a time. Opening it somewhere else takes it over, and the first tab says{' '}
-              <em>Opened somewhere else</em> with a <strong>Reconnect here</strong> button to take it back.
+              Up to five browsers can watch a desktop at once, and one of them controls it. Whoever is using it keeps control; once
+              they pause for two seconds, the next key, click, scroll or paste from someone else takes it. Moving the mouse never
+              does. The clipboard and file transfers go to whoever has control.
             </p>
           ),
         },
@@ -517,7 +554,8 @@ function sections(): Section[] {
                 ['Key mismatch / Wrong key', <>The link is old: the key was reset or the agent reinstalled with a new one. Get the current link with <C>rdesk-agent link</C>.</>],
                 ['Too many failed attempts', 'Someone used a wrong key 5 times. Wait 5 minutes, then use a correct link.'],
                 ['No access', <>Your account can't open this desktop from the dashboard: it isn't in a workspace of yours, or it's set to <C>link-only</C>. Use its connect link.</>],
-                ['Opened somewhere else', <>Another tab or person connected. Click <strong>Reconnect here</strong> to take it back.</>],
+                ['Too many people are watching', 'Five browsers already show this desktop. Try again once someone leaves.'],
+                ['Opened somewhere else', 'Another tab or person connected, and the agent on that machine is an older one that shows one browser at a time. Update it.'],
                 ['Signed out', <>Someone logged out of the remote desktop. Click <strong>Start a new session</strong> to open a fresh one (Linux desktops the agent starts itself).</>],
                 ['Invalid link', <>The link was cut short. Copy all of it, including the part after <C>#</C>.</>],
                 ['HTTPS required', 'The page was opened over plain http://. Use the https:// address.'],
@@ -532,7 +570,8 @@ function sections(): Section[] {
           body: (
             <ul className="list-disc space-y-1 pl-5">
               <li>
-                Run <C>rdesk-agent check</C> on the machine; it names any missing component.
+                Run <C>rdesk-agent status</C> on the machine: it says whether the agent is running and why it can't connect. Then{' '}
+                <C>rdesk-agent check</C>, which names any missing component. See <a href="#check">Checking an install</a>.
               </li>
               <li>The machine must reach the service's address on port 443 (outbound). A proxy that blocks WebSockets will stop it.</li>
               <li>The token from <strong>Add desktop</strong> expires after an hour and works once. Make a new one if needed.</li>
@@ -598,13 +637,16 @@ function sections(): Section[] {
             <>
               <p>
                 On Linux, run them as the user the agent was installed for (<C>install</C> and <C>uninstall</C> with{' '}
-                <C>sudo</C>). On Windows, run them in an Administrator PowerShell.
+                <C>sudo</C>). On Windows, run them in an Administrator PowerShell, with the program's full path:{' '}
+                <C>{'& "$env:ProgramFiles\\rdesk\\rdesk-agent.exe"'}</C>.
               </p>
               <Table
                 head={['Command', 'What it does']}
                 rows={[
                   [<C>install</C>, 'Install the service, create the device id and key, print the connect link.'],
-                  [<C>uninstall</C>, 'Remove the service; the device id and key are kept.'],
+                  [<C>status</C>, 'Show whether the agent is online, why not, and who is connected. --json for scripts.'],
+                  [<C>uninstall</C>, 'Remove the agent; the device id and key are kept.'],
+                  [<C>uninstall --purge</C>, 'Remove the agent, its device id and its key.'],
                   [<C>link</C>, 'Print the connect link.'],
                   [<C>reset-key</C>, 'New key; old links stop working (restart afterwards).'],
                   [<C>enroll &lt;token&gt;</C>, 'Add this desktop to an account (restart afterwards).'],
@@ -635,8 +677,7 @@ function sections(): Section[] {
             <ul className="list-disc space-y-1 pl-5">
               <li>Linux needs X11; Wayland and macOS machines are not supported yet.</li>
               <li>Windows shares the primary monitor only.</li>
-              <li>No audio.</li>
-              <li>One viewer per desktop at a time.</li>
+              <li>At most five browsers on one desktop at a time.</li>
               <li>Files: no folders; very large downloads may fail.</li>
               <li>Invites are not emailed; you pass the link on.</li>
             </ul>

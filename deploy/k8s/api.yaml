@@ -25,7 +25,7 @@ spec:
         runAsUser: 1000 # "node" in the image; a number, so Kubernetes can check it isn't root
         runAsGroup: 1000
         seccompProfile: { type: RuntimeDefault }
-      # Pulling the images from ghcr.io (a private repository); see the README.
+      # Only needed while the ghcr.io packages are private; see the README.
       imagePullSecrets: [{ name: ghcr }]
       containers:
         - name: api
