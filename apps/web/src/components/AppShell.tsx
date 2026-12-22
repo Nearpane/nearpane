@@ -20,6 +20,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { ApiError, api, type User, type Workspace } from '@/lib/api';
 import { LANG_NAME, LANGS, setLang, useCurrentLang } from '@/lib/i18n';
+import { helpPage } from '@/lib/pages';
 import { tr, useT } from '@/lib/t';
 import { rememberedWorkspace, rememberWorkspace } from '@/lib/workspace';
 
@@ -90,11 +91,12 @@ function NewTeamDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpe
   );
 }
 
-function NavItem({ to, icon, children, end, count, big }: { to: string; icon: ReactNode; children: ReactNode; end?: boolean; count?: number; big?: boolean }) {
+function NavItem({ to, icon, children, end, count, big, page }: { to: string; icon: ReactNode; children: ReactNode; end?: boolean; count?: number; big?: boolean; /** A static page, not an app route: a full page load. */ page?: boolean }) {
   return (
     <NavLink
       to={to}
       end={end}
+      reloadDocument={page}
       className={({ isActive }) =>
         `flex shrink-0 items-center gap-2.5 rounded-lg px-3 font-semibold transition-colors [&_svg]:size-4 ${big ? 'h-[52px] text-base' : 'h-9 text-sm'} ${
           isActive ? 'bg-ink text-canvas' : 'text-ink-muted hover:bg-surface-sunken hover:text-ink'
@@ -267,7 +269,7 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
                 <NavItem big to="/account" icon={<CircleUser />}>
                   {t('nav.account')}
                 </NavItem>
-                <NavItem big to="/help" icon={<CircleHelp />}>
+                <NavItem big page to={helpPage(lang)} icon={<CircleHelp />}>
                   {t('nav.help')}
                 </NavItem>
               </nav>
@@ -342,9 +344,9 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
             </nav>
 
             <Button variant="ghost" size="icon" asChild>
-              <Link to="/help" aria-label={t('nav.help')} title={t('nav.help')}>
+              <a href={helpPage(lang)} aria-label={t('nav.help')} title={t('nav.help')}>
                 <CircleHelp />
-              </Link>
+              </a>
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -362,7 +364,7 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
                 <DropdownMenuItem onSelect={() => navigate('/account')}>
                   <CircleUser /> {t('nav.account')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => navigate('/help')}>
+                <DropdownMenuItem onSelect={() => window.location.assign(helpPage(lang))}>
                   <CircleHelp /> {t('nav.help')}
                 </DropdownMenuItem>
                 <DropdownMenuSub>

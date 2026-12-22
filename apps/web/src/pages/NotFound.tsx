@@ -3,6 +3,7 @@ import { Link } from 'react-router';
 import { Logo } from '@/components/Logo';
 import { Button } from '@/components/ui/button';
 import { fmt, useLang } from '@/lib/i18n';
+import { helpPage } from '@/lib/pages';
 
 const EN = {
   title: 'Not found',
@@ -34,7 +35,7 @@ const RU: Partial<Record<Key, string>> = {
 
 /** Any path the app doesn't know: the "no signal" screen. */
 export default function NotFound() {
-  const { t } = useLang(EN, { zh: ZH, ru: RU });
+  const { lang, t } = useLang(EN, { zh: ZH, ru: RU });
   const title = t('title');
   useEffect(() => {
     document.title = `${title} · rdesk`;
@@ -63,7 +64,7 @@ export default function NotFound() {
               <Link to="/">{t('desktops')}</Link>
             </Button>
             <Button variant="outline" asChild>
-              <Link to="/help">{t('help')}</Link>
+              <a href={helpPage(lang)}>{t('help')}</a>
             </Button>
           </div>
         </div>

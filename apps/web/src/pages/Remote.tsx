@@ -6,7 +6,9 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { api, type RelayChoices } from '@/lib/api';
+import { getLang } from '@/lib/i18n';
 import { useMedia } from '@/lib/media';
+import { helpPage } from '@/lib/pages';
 import { ConnectionItems, ConnectionMenu, QualityDot } from '@/remote/ConnectionMenu';
 import { plainFiles } from '@/remote/files';
 import { personColor } from '@/remote/pointers';
@@ -394,7 +396,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
               <p className={shown.error ? 'font-medium text-destructive' : 'font-medium'}>{shown.text}</p>
               {shown.detail && <p className="text-sm text-muted-foreground">{shown.detail}</p>}
               {shown.error && (
-                <a href="/help#messages" target="_blank" rel="noopener" className="text-sm text-muted-foreground underline underline-offset-4">
+                <a href={helpPage(getLang(), 'troubleshooting/#messages')} target="_blank" rel="noopener" className="text-sm text-muted-foreground underline underline-offset-4">
                   What does this mean?
                 </a>
               )}

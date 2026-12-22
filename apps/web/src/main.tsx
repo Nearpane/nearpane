@@ -7,7 +7,6 @@ import Auth from '@/pages/Auth';
 import ActivityPage from '@/pages/ActivityPage';
 import DesktopPage from '@/pages/DesktopPage';
 import { ForgotPassword, ResetPassword, VerifyEmail } from '@/pages/EmailPages';
-import Help from '@/pages/Help';
 import Home, { Landing } from '@/pages/Home';
 import Invite from '@/pages/Invite';
 import NotFound from '@/pages/NotFound';
@@ -40,7 +39,6 @@ createRoot(document.getElementById('root')!).render(
         <Route path="/forgot-password" element={<ForgotPassword />} />
         <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="/verify-email" element={<VerifyEmail />} />
-        <Route path="/help" element={<Help />} />
         <Route path="/teams/:id" element={<Team />} />
         <Route path="/desktops/:id" element={<DesktopPage />} />
         <Route path="/activity/:id" element={<ActivityPage />} />
