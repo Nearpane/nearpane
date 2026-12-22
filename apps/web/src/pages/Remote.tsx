@@ -9,6 +9,7 @@ import { api, type RelayChoices } from '@/lib/api';
 import { useMedia } from '@/lib/media';
 import { ConnectionItems, ConnectionMenu, QualityDot } from '@/remote/ConnectionMenu';
 import { plainFiles } from '@/remote/files';
+import { personColor } from '@/remote/pointers';
 import { loadPrefs, type Prefs } from '@/remote/prefs';
 import type { Quality } from '@/remote/quality';
 import { regionRtt } from '@/remote/relay';
@@ -27,6 +28,8 @@ function PeopleItems({ room, onTake, onRelease }: { room: Room; onTake: () => vo
       <DropdownMenuLabel>Watching ({room.people.length})</DropdownMenuLabel>
       {room.people.map((p, i) => (
         <div key={i} className="flex items-center gap-2 px-2 py-1 text-sm">
+          {/* The colour of their pointer on the others' screens. */}
+          <span className="size-2.5 shrink-0 rounded-full" style={{ background: personColor(room.colors[i]) }} aria-hidden />
           <span className="min-w-0 flex-1 truncate">
             {p}
             {i === room.me && <span className="text-muted-foreground"> (you)</span>}
@@ -110,6 +113,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const cursorRef = useRef<HTMLImageElement>(null);
+  const pointersRef = useRef<HTMLDivElement>(null);
   const transfersRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const gripRef = useRef<HTMLSpanElement>(null);
@@ -230,6 +234,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
     const ctl = new RemoteController(deviceId, key, {
       video: videoRef.current!,
       cursorImg: cursorRef.current!,
+      pointers: pointersRef.current!,
       transfers: transfersRef.current!,
       onStatus: setStatus,
       onToolbar: setToolbar,
@@ -377,6 +382,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
         onTouchStart={() => setHint(false)}
       />
       <img ref={cursorRef} className="rcursor" alt="" hidden />
+      <div ref={pointersRef} className="pointers" aria-hidden />
 
       {shown && (
         <div role="status" aria-live="polite" className="fixed inset-0 z-10 grid place-items-center bg-background/85 p-4">

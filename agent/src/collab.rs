@@ -13,10 +13,14 @@
 //! so no Ctrl or mouse button stays stuck down.
 //!
 //! Messages to the browsers, on their "input" channel:
-//!   {"t":"room","me":i,"holder":j|null,"people":["name",…]}   who is here, who controls
+//!   {"t":"room","me":i,"holder":j|null,"people":["name",…],"colors":[c,…]}
+//!                                                             who is here, who controls
 //!   {"t":"busy","holder":"name"}                              your input was ignored
-//! and on their "mouse" channel (non-holders only):
-//!   {"t":"pointer","x":…,"y":…}                               where the holder's pointer is
+//! and on their "mouse" channel, where the others' pointers are:
+//!   {"t":"pointer","c":c,"x":…,"y":…}                         the holder's
+//!   {"t":"peer","c":c,"x":…,"y":…}                            someone who is watching
+//! `c` is a small number that is one person's while they are here: the browsers
+//! pick the pointer's colour by it, and match it to a name with the roster.
 //! From the browsers, on "input":
 //!   {"t":"control","take":true} / {"t":"control","release":true}
 
@@ -35,7 +39,8 @@ pub const MAX_VIEWERS: usize = 5;
 pub const IDLE: Duration = Duration::from_millis(2000);
 /// Least time between "busy" notices to one browser.
 const BUSY_EVERY: Duration = Duration::from_millis(2500);
-/// Least time between pointer positions sent to the others (~60 a second).
+/// Least time between one browser's pointer positions sent to the others (~60
+/// a second).
 const POINTER_EVERY: Duration = Duration::from_millis(16);
 
 /// A data channel to a browser (a trait so tests need no WebRTC).
@@ -64,11 +69,14 @@ pub struct Channels<C> {
 struct Member<C> {
     sid: String,
     name: String,
+    /// The lowest number nobody else here has (see `c` above).
+    color: usize,
     chans: Option<Channels<C>>,
     /// Where this browser's pointer last was (moves aren't passed on unless it
     /// holds control; on taking it, the pointer is put there first).
     pos: Option<(i32, i32)>,
     last_busy: Option<Instant>,
+    last_pointer: Option<Instant>,
 }
 
 struct State<C> {
@@ -80,7 +88,6 @@ struct State<C> {
     /// What the holder has pressed now: while anything is, control stays.
     keys: HashSet<String>,
     buttons: HashSet<u8>,
-    last_pointer: Option<Instant>,
     /// Numbers guests ("Guest 1") who came by the connect link.
     guests: u32,
 }
@@ -111,7 +118,6 @@ impl<C: Chan> Room<C> {
                 last_input: Instant::now(),
                 keys: HashSet::new(),
                 buttons: HashSet::new(),
-                last_pointer: None,
                 guests: 0,
             }),
             input: Mutex::new(input),
@@ -138,7 +144,8 @@ impl<C: Chan> Room<C> {
             } else {
                 who.to_string()
             };
-            st.members.push(Member { sid: sid.into(), name, chans: Some(chans), pos: None, last_busy: None });
+            let color = (0..).find(|c| st.members.iter().all(|m| m.color != *c)).unwrap_or_default();
+            st.members.push(Member { sid: sid.into(), name, color, chans: Some(chans), pos: None, last_busy: None, last_pointer: None });
             if st.holder.is_none() && st.members.len() == 1 {
                 st.holder = Some(sid.into());
                 st.last_input = Instant::now();
@@ -264,25 +271,28 @@ impl<C: Chan> Room<C> {
     pub fn input(&self, sid: &str, ev: InputEvent) {
         match ev {
             InputEvent::MouseMove { x, y } => {
-                let out = {
+                let (holds, out) = {
                     let mut st = self.st.lock().unwrap();
                     let now = Instant::now();
-                    if let Some(m) = st.members.iter_mut().find(|m| m.sid == sid) {
-                        m.pos = Some((x, y));
+                    let holds = st.holder.as_deref() == Some(sid);
+                    if holds {
+                        st.last_input = now;
                     }
-                    if st.holder.as_deref() != Some(sid) {
-                        return;
-                    }
-                    st.last_input = now;
+                    let shared = st.members.len() > 1;
+                    let Some(m) = st.members.iter_mut().find(|m| m.sid == sid) else { return };
+                    m.pos = Some((x, y));
                     let mut out = Outbox::new();
-                    if st.members.len() > 1 && st.last_pointer.is_none_or(|t| now.duration_since(t) >= POINTER_EVERY) {
-                        st.last_pointer = Some(now);
-                        let msg = json!({ "t": "pointer", "x": x, "y": y }).to_string();
+                    if shared && m.last_pointer.is_none_or(|t| now.duration_since(t) >= POINTER_EVERY) {
+                        m.last_pointer = Some(now);
+                        let msg = json!({ "t": if holds { "pointer" } else { "peer" }, "c": m.color, "x": x, "y": y }).to_string();
                         out.extend(st.members.iter().filter(|m| m.sid != sid).filter_map(|m| Some((m.chans.as_ref()?.mouse.clone(), msg.clone()))));
                     }
-                    out
+                    (holds, out)
                 };
-                self.inject(InputEvent::MouseMove { x, y });
+                // Only the holder's moves reach the desktop.
+                if holds {
+                    self.inject(InputEvent::MouseMove { x, y });
+                }
                 deliver(out);
             }
             InputEvent::MouseUp { b } => {
@@ -372,11 +382,12 @@ fn claim<C: Chan>(st: &mut State<C>, sid: &str, now: Instant) -> (bool, Outbox<C
 /// The roster for each browser, on its input channel.
 fn roster<C: Chan>(st: &State<C>) -> Outbox<C> {
     let people: Vec<&str> = st.members.iter().map(|m| m.name.as_str()).collect();
+    let colors: Vec<usize> = st.members.iter().map(|m| m.color).collect();
     let holder = st.holder.as_ref().and_then(|h| st.members.iter().position(|m| &m.sid == h));
     st.members
         .iter()
         .enumerate()
-        .filter_map(|(i, m)| Some((m.chans.as_ref()?.input.clone(), json!({ "t": "room", "me": i, "holder": holder, "people": people }).to_string())))
+        .filter_map(|(i, m)| Some((m.chans.as_ref()?.input.clone(), json!({ "t": "room", "me": i, "holder": holder, "people": people, "colors": colors }).to_string())))
         .collect()
 }
 
@@ -419,7 +430,7 @@ mod tests {
     fn first_holds_and_others_wait() {
         let (tx, rx) = mpsc::channel();
         let room = Room::<Fake>::new(tx);
-        let (a, a_in, _) = chans();
+        let (a, a_in, a_mouse) = chans();
         let (b, b_in, b_mouse) = chans();
         room.join("a", "ann@x", a);
         room.join("b", "link", b);
@@ -428,11 +439,13 @@ mod tests {
         assert!(b_in.take().last().unwrap().contains(r#""holder":0,"me":1"#));
 
         room.input("a", InputEvent::MouseMove { x: 5, y: 6 });
-        assert_eq!(b_mouse.take(), vec![r#"{"t":"pointer","x":5,"y":6}"#]);
-        // B moving goes nowhere; B clicking while A is busy is refused.
+        assert_eq!(b_mouse.take(), vec![r#"{"c":0,"t":"pointer","x":5,"y":6}"#]);
+        // B moving only shows A where B's pointer is; B clicking while A is busy is refused.
         room.input("b", InputEvent::MouseMove { x: 50, y: 60 });
         room.input("b", InputEvent::MouseDown { b: 0 });
         assert_eq!(drain(&rx), vec!["MouseMove { x: 5, y: 6 }"]);
+        assert_eq!(a_mouse.take(), vec![r#"{"c":1,"t":"peer","x":50,"y":60}"#]);
+        assert!(b_mouse.take().is_empty());
         assert_eq!(b_in.take(), vec![r#"{"holder":"ann@x","t":"busy"}"#]);
         assert!(room.holds("a"));
     }
@@ -460,6 +473,22 @@ mod tests {
         room.input("a", InputEvent::KeyUp { code: "KeyA".into() });
         room.input("a", InputEvent::Reset);
         assert!(drain(&rx).is_empty());
+    }
+
+    #[test]
+    fn colors_stay_with_people() {
+        let (tx, _rx) = mpsc::channel();
+        let room = Room::<Fake>::new(tx);
+        let (c, c_in, _) = chans();
+        room.join("a", "ann", chans().0);
+        room.join("b", "bob", chans().0);
+        room.join("c", "cat", c);
+        assert!(c_in.take().last().unwrap().contains(r#""colors":[0,1,2]"#));
+        // Someone leaving doesn't recolour the rest; the next one in gets theirs.
+        room.leave("a");
+        assert!(c_in.take().last().unwrap().contains(r#""colors":[1,2]"#));
+        room.join("d", "dan", chans().0);
+        assert!(c_in.take().last().unwrap().contains(r#""colors":[1,2,0]"#));
     }
 
     #[test]
