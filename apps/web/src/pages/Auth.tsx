@@ -7,6 +7,7 @@ import { Label } from '@/components/ui/label';
 import { LangSwitch } from '@/components/LangSwitch';
 import { api } from '@/lib/api';
 import { HOSTED } from '@/lib/hosted';
+import { helpPage } from '@/lib/pages';
 import { fmt, useLang } from '@/lib/i18n';
 
 /** Where to go after logging in: back to a connect page or invite that sent us here, else the dashboard. */
@@ -401,9 +402,9 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
       </form>
 
       <footer className="hidden flex-wrap gap-4 text-xs text-ink-muted sm:flex">
-        <Link to="/help" className="hover:text-ink">
+        <a href={helpPage(lang)} className="hover:text-ink">
           {t('helpCenter')}
-        </Link>
+        </a>
         <span>{t('oss')}</span>
       </footer>
     </div>

@@ -54,7 +54,7 @@ the agent and your browser; we can't read them. The
 
 - The Free plan costs nothing. Pro and Team are subscriptions, billed
   monthly in advance. The current prices and limits are on our
-  [pricing page](/#pricing).
+  [pricing page](/pricing/).
 - Our order process is conducted by our online reseller Paddle.com. Paddle.com
   is the Merchant of Record for all our orders. Paddle provides all customer
   service inquiries and handles returns.
