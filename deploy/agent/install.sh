@@ -62,6 +62,8 @@ HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
 AUTOSTART="$HOME_DIR/.config/autostart/rdesk-tray.desktop"
 # Lets the agent (running as the user) start and stop its desktop session.
 POLKIT_RULE="/etc/polkit-1/rules.d/50-rdesk-desktop-$USER_NAME.rules"
+# System default for the headless desktop's screen locker (--desktop).
+SAVER_DEFAULTS_DIR="/etc/xdg/xfce4/xfconf/xfce-perchannel-xml"
 
 # A running tray icon (from an earlier install) uses the old binary; stop it.
 stop_tray() { pkill -u "$USER_NAME" -f '^/usr/local/bin/rdesk-agent( --profile [a-z0-9-]+)? tray$' 2>/dev/null || true; }
@@ -75,7 +77,8 @@ if [[ $UNINSTALL -eq 1 ]]; then
   if ! ls /etc/systemd/system/rdesk-agent@*.service.d >/dev/null 2>&1; then
     systemctl disable --now rdesk-xorg.service 2>/dev/null || true
     rm -f /etc/systemd/system/rdesk-agent@.service /etc/systemd/system/rdesk-desktop@.service \
-      /etc/systemd/system/rdesk-xorg.service /etc/X11/rdesk-dummy.conf /usr/local/bin/rdesk-agent
+      /etc/systemd/system/rdesk-xorg.service /etc/X11/rdesk-dummy.conf /usr/local/bin/rdesk-agent \
+      "$SAVER_DEFAULTS_DIR/xfce4-screensaver.xml"
   fi
   stop_tray
   rm -f "$AUTOSTART"
@@ -103,8 +106,22 @@ apt-get install -y -qq "${PKGS[@]}" >/dev/null
 
 if [[ $DESKTOP -eq 1 ]]; then
   echo "==> Installing headless desktop (Xorg dummy + XFCE)"
-  apt-get install -y -qq xserver-xorg-core xserver-xorg-video-dummy xfce4 xfce4-terminal dbus-x11 polkitd >/dev/null
+  # xfce4-screensaver: "Lock screen" from the dashboard (src/actions.rs).
+  apt-get install -y -qq xserver-xorg-core xserver-xorg-video-dummy xfce4 xfce4-terminal xfce4-screensaver dbus-x11 polkitd >/dev/null
   install -m 0644 "$HERE/xorg-dummy.conf" /etc/X11/rdesk-dummy.conf
+  # It locks when asked, not when idle: nobody sits at this screen, and an idle
+  # one isn't a reason to make the next viewer type a password. (A default;
+  # the user's own setting wins.)
+  install -d "$SAVER_DEFAULTS_DIR"
+  cat >"$SAVER_DEFAULTS_DIR/xfce4-screensaver.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- rdesk (deploy/agent/install.sh --desktop): no screensaver when idle; locking on request still works. -->
+<channel name="xfce4-screensaver" version="1.0">
+  <property name="saver" type="empty">
+    <property name="enabled" type="bool" value="false"/>
+  </property>
+</channel>
+XML
   install -m 0644 "$HERE/systemd/rdesk-xorg.service" /etc/systemd/system/
   install -m 0644 "$HERE/systemd/rdesk-desktop@.service" /etc/systemd/system/
 fi
