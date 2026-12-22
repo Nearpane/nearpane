@@ -1,41 +1,71 @@
-// Which TURN relay this account's sessions use when they go through one:
-// the nearest (the browser measures them), or one picked by name. Hidden
-// when the service has fewer than two relays.
+// The TURN relays this service has now, with where they run and how far they
+// are from this browser, and which one this account's sessions use when they
+// go through one: the nearest (measured on connect), or one picked here.
+// Hidden when the service has no relay; with a single one there's no choice.
 
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { api } from '@/lib/api';
+import { api, type RelayChoices as Relays } from '@/lib/api';
 import { tr, useT } from '@/lib/t';
+import { stunRtt } from '@/remote/relay';
 
-interface Relays {
-  choice: string | null;
-  relays: { id: string; name: string }[];
+type Relay = Relays['relays'][number];
+
+function Row({ name, detail, latency, radio }: { name: string; detail?: string | null; latency?: string; radio?: { checked: boolean; onPick: () => void } }) {
+  return (
+    <li>
+      <label className={`flex items-center gap-3 py-2.5 text-sm ${radio ? 'cursor-pointer' : ''}`}>
+        {radio && <input type="radio" name="relay" className="size-4 shrink-0 accent-primary" checked={radio.checked} onChange={radio.onPick} />}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{name}</span>
+          {detail && <span className="block text-xs text-muted-foreground">{detail}</span>}
+        </span>
+        {latency && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{latency}</span>}
+      </label>
+    </li>
+  );
 }
-
-const NEAREST = 'nearest';
 
 export default function RelayCard() {
   const t = useT();
   const [r, setR] = useState<Relays | null>(null);
+  /** Round trips by relay id, in ms; null: no answer; missing: still measuring. */
+  const [rtt, setRtt] = useState<Record<string, number | null>>({});
 
   useEffect(() => {
+    let gone = false;
     api<Relays>('GET', '/api/me/relay')
-      .then(setR)
+      .then((got) => {
+        if (gone) return;
+        setR(got);
+        for (const { id, stun } of got.relays) {
+          if (stun) void stunRtt(stun).then((ms) => !gone && setRtt((m) => ({ ...m, [id]: ms })));
+        }
+      })
       .catch(() => {});
+    return () => {
+      gone = true;
+    };
   }, []);
 
-  if (!r || r.relays.length < 2) return null;
+  if (!r || !r.relays.length) return null;
 
-  const choose = async (v: string) => {
+  const choose = async (choice: string | null) => {
     try {
-      setR(await api<Relays>('POST', '/api/me/relay', { choice: v === NEAREST ? null : v }));
+      setR(await api<Relays>('POST', '/api/me/relay', { choice }));
       toast.success(tr('relay.saved'));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : tr('relay.saveFailed'));
     }
   };
+
+  const latency = ({ id, stun }: Relay) => {
+    const ms = stun ? rtt[id] : null;
+    if (ms === undefined) return t('relay.measuring');
+    return ms === null ? t('relay.noLatency') : t('relay.latency', { ms });
+  };
+  const radio = (id: string | null) => (r.relays.length > 1 ? { checked: r.choice === id, onPick: () => void choose(id) } : undefined);
 
   return (
     <Card>
@@ -44,19 +74,12 @@ export default function RelayCard() {
         <CardDescription>{t('relay.desc')}</CardDescription>
       </CardHeader>
       <CardContent>
-        <Select value={r.choice ?? NEAREST} onValueChange={(v) => void choose(v)}>
-          <SelectTrigger className="w-full sm:w-72" aria-label={t('relay.title')}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={NEAREST}>{t('relay.nearest')}</SelectItem>
-            {r.relays.map((x) => (
-              <SelectItem key={x.id} value={x.id}>
-                {x.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <ul className="divide-y" aria-label={t('relay.title')}>
+          {r.relays.length > 1 && <Row name={t('relay.nearest')} detail={t('relay.auto')} radio={radio(null)} />}
+          {r.relays.map((x) => (
+            <Row key={x.id} name={x.name} detail={x.region} latency={latency(x)} radio={radio(x.id)} />
+          ))}
+        </ul>
       </CardContent>
     </Card>
   );

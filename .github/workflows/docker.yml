@@ -17,6 +17,10 @@ on:
     paths: ['apps/**', 'packages/**', 'pnpm-lock.yaml', '.dockerignore', 'deploy/docker/**', 'deploy/k8s/**', '.github/workflows/docker.yml', '.github/scripts/check-deploy.sh', '.github/scripts/deploy-images.sh']
   workflow_dispatch:
 
+# Read-only unless a job asks for more (publishing, releases).
+permissions:
+  contents: read
+
 jobs:
   compose:
     runs-on: ubuntu-latest
@@ -161,6 +165,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      web-tag: ${{ steps.webcfg.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -181,21 +187,44 @@ jobs:
             ghcr.io/${{ steps.names.outputs.owner }}/rdesk-api:latest
             ghcr.io/${{ steps.names.outputs.owner }}/rdesk-api:${{ github.sha }}
           cache-from: type=gha,scope=api
+      # The web image depends on its build arguments as well as its sources:
+      # the same commit built with other repository variables (say, the
+      # operator named for the first time) is a different site. Its tag
+      # carries a fingerprint of them, so the deploy sees the change.
+      - name: Web build fingerprint
+        id: webcfg
+        env:
+          CFG: |
+            ${{ vars.RDESK_SITE_URL }}
+            ${{ vars.RDESK_OPERATOR_NAME }}
+            ${{ vars.RDESK_OPERATOR_EMAIL }}
+            ${{ vars.RDESK_OPERATOR_COUNTRY }}
+            ${{ vars.RDESK_OPERATOR_ADDRESS }}
+            ${{ vars.RDESK_GOOGLE_SITE_VERIFICATION }}
+            ${{ vars.RDESK_BING_SITE_VERIFICATION }}
+            ${{ vars.RDESK_INDEXNOW_KEY }}
+        run: echo "tag=${{ github.sha }}-$(printf '%s' "$CFG" | sha256sum | cut -c1-8)" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
           context: .
           file: apps/web/Dockerfile
           push: true
           # Repository variables: the public address (the blog's sitemap and
-          # canonical links) and the search engine tokens (deploy/SEO.md).
+          # canonical links), the search engine tokens (deploy/SEO.md) and the
+          # operator named in the legal pages (apps/web/blog/plugin.ts).
           build-args: |
             RDESK_SITE_URL=${{ vars.RDESK_SITE_URL }}
+            RDESK_OPERATOR_NAME=${{ vars.RDESK_OPERATOR_NAME }}
+            RDESK_OPERATOR_EMAIL=${{ vars.RDESK_OPERATOR_EMAIL }}
+            RDESK_OPERATOR_COUNTRY=${{ vars.RDESK_OPERATOR_COUNTRY }}
+            RDESK_OPERATOR_ADDRESS=${{ vars.RDESK_OPERATOR_ADDRESS }}
             RDESK_GOOGLE_SITE_VERIFICATION=${{ vars.RDESK_GOOGLE_SITE_VERIFICATION }}
             RDESK_BING_SITE_VERIFICATION=${{ vars.RDESK_BING_SITE_VERIFICATION }}
             RDESK_INDEXNOW_KEY=${{ vars.RDESK_INDEXNOW_KEY }}
           tags: |
             ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:latest
             ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:${{ github.sha }}
+            ghcr.io/${{ steps.names.outputs.owner }}/rdesk-web:${{ steps.webcfg.outputs.tag }}
           cache-from: type=gha,scope=web
 
   # Off until the KUBE_CONFIG secret exists.
@@ -203,6 +232,9 @@ jobs:
     needs: publish
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # KUBE_CONFIG belongs in this environment, limited to the main branch
+    # (Settings → Environments), so no other branch's workflow can read it.
+    environment: production
     # One deploy at a time, and none cut off halfway.
     concurrency: { group: deploy-k8s, cancel-in-progress: false }
     permissions:
@@ -223,7 +255,7 @@ jobs:
           umask 077
           printf '%s\n' "$KUBE_CONFIG" > "$RUNNER_TEMP/kubeconfig"
           owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
-          KUBECONFIG="$RUNNER_TEMP/kubeconfig" IMAGE="ghcr.io/$owner/rdesk" TAG='${{ github.sha }}' \
+          KUBECONFIG="$RUNNER_TEMP/kubeconfig" IMAGE="ghcr.io/$owner/rdesk" TAG='${{ github.sha }}' WEB_TAG='${{ needs.publish.outputs.web-tag }}' \
             .github/scripts/deploy-images.sh
       # New and changed pages to Bing and other IndexNow engines (deploy/SEO.md).
       # A failure here doesn't fail the deploy.

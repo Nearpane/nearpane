@@ -3,7 +3,7 @@ name = "rdesk-agent"
 version = "0.1.0"
 edition = "2021"
 description = "rdesk host agent: streams a desktop to the browser over WebRTC"
-license = "UNLICENSED"
+license = "AGPL-3.0-or-later"
 publish = false
 
 [[bin]]

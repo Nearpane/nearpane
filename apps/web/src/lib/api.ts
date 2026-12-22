@@ -132,6 +132,12 @@ export interface Release {
   commit: string;
 }
 
+/** GET/POST /api/me/relay: the relays on offer now, and the one this account chose (null: the nearest). */
+export interface RelayChoices {
+  choice: string | null;
+  relays: { id: string; name: string; region: string | null; stun: string | null }[];
+}
+
 export type Role = 'owner' | 'admin' | 'member';
 export const canManage = (role?: Role | null) => role === 'owner' || role === 'admin';
 
@@ -141,7 +147,10 @@ export type PlanId = 'free' | 'pro' | 'team';
 export interface Usage {
   plan: PlanId;
   planName: string;
-  limits: { devices: number; members: number; sharesPerDevice: number; relay: boolean; relayBytesPerMonth: number };
+  /** Whether this server holds workspaces to their plan (PLAN_LIMITS). */
+  planLimits: boolean;
+  /** null: no limit. */
+  limits: { devices: number | null; members: number | null; sharesPerDevice: number | null; relay: boolean; relayBytesPerMonth: number | null };
   relayOn: boolean;
   /** all: every session may use the relay; plan: the plan decides; off: direct only. */
   relayPolicy: 'all' | 'plan' | 'off';

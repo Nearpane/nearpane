@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # Point rdesk's Deployments at the images of one build and wait for them.
 #
-#   IMAGE=ghcr.io/<owner>/rdesk TAG=<commit> deploy-images.sh
+#   IMAGE=ghcr.io/<owner>/rdesk TAG=<commit> [WEB_TAG=<commit>-<fingerprint>] deploy-images.sh
 #
-# Uses $IMAGE-api:$TAG and $IMAGE-web:$TAG, with KUBECONFIG pointing at the
-# cluster (deploy/k8s/deploy-access.sh). A part whose sources haven't changed
-# since the commit it runs now is left alone: restarting the API drops the
-# sessions that are signaling through it. If a rollout fails, it's undone.
+# Uses $IMAGE-api:$TAG and $IMAGE-web:$WEB_TAG (default $TAG), with KUBECONFIG
+# pointing at the cluster (deploy/k8s/deploy-access.sh). A part whose sources
+# haven't changed since the commit it runs now is left alone: restarting the
+# API drops the sessions that are signaling through it. If a rollout fails,
+# it's undone.
+#
+# The web image also depends on its build arguments (the site address, the
+# operator: .github/workflows/docker.yml). WEB_TAG carries a fingerprint of
+# them after the commit; when it differs from the running tag's, the web app
+# is deployed even if its sources haven't changed.
 #
 # Each new image is pulled first, by a Job that only runs `true`, before any
 # Deployment changes, so a slow or stuck pull can't leave a rollout half done
@@ -14,6 +20,7 @@
 set -euo pipefail
 
 : "${IMAGE:?}" "${TAG:?}"
+WEB_TAG="${WEB_TAG:-$TAG}"
 NS="${NS:-rdesk}"
 PULL_TIMEOUT="${PULL_TIMEOUT:-2700}" # seconds
 COMMON=(packages package.json pnpm-lock.yaml pnpm-workspace.yaml)
@@ -22,6 +29,10 @@ running() { # deployment container -> the tag it runs
   local image
   image="$(kubectl -n "$NS" get deployment "$1" -o jsonpath="{.spec.template.spec.containers[?(@.name==\"$2\")].image}")"
   echo "${image##*:}"
+}
+
+fingerprint() { # tag -> the part after <commit>-, or nothing
+  [[ "$1" == *-* ]] && echo "${1#*-}" || true
 }
 
 unchanged() { # tag, paths... -> true if those paths are the same since commit <tag>
@@ -72,19 +83,27 @@ if unchanged "$(running api api)" apps/server "${COMMON[@]}"; then
 else
   todo+=(api)
 fi
-if unchanged "$(running web web)" apps/web "${COMMON[@]}"; then
+web_now="$(running web web)"
+if [[ "$(fingerprint "$web_now")" != "$(fingerprint "$WEB_TAG")" ]]; then
+  echo "web: build arguments changed, deploying"
+  todo+=(web)
+elif unchanged "${web_now%%-*}" apps/web "${COMMON[@]}"; then
   echo "web: nothing changed, left as it is"
 else
   todo+=(web)
 fi
 
-for part in "${todo[@]}"; do pull "$part" "$IMAGE-$part:$TAG"; done
+image() { # part -> its image for this deploy
+  if [[ "$1" == web ]]; then echo "$IMAGE-web:$WEB_TAG"; else echo "$IMAGE-$1:$TAG"; fi
+}
+
+for part in "${todo[@]}"; do pull "$part" "$(image "$part")"; done
 
 changed=()
 for part in "${todo[@]}"; do
   case "$part" in
     api) kubectl -n "$NS" set image deployment/api "api=$IMAGE-api:$TAG" "updates=$IMAGE-api:$TAG" ;;
-    web) kubectl -n "$NS" set image deployment/web "web=$IMAGE-web:$TAG" ;;
+    web) kubectl -n "$NS" set image deployment/web "web=$(image web)" ;;
   esac
   changed+=("$part")
 done

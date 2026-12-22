@@ -16,7 +16,8 @@ import { createApp } from '../src/app.js';
 import { type Config, loadConfig } from '../src/config.js';
 import { MailService } from '../src/mail/mail.service.js';
 import { PrismaService } from '../src/prisma.service.js';
-import { parseRelays, relayUrls } from '../src/relays.js';
+import { parseRelays, relayNames, relayUrls, stunUrl } from '../src/relays/relays.js';
+import { monthStart } from '../src/plans/plans.js';
 import { PassService } from '../src/signaling/passes.js';
 import { DeviceRegistry } from '../src/signaling/registry.js';
 import { iceServersFor } from '../src/signaling/signaling.service.js';
@@ -49,6 +50,9 @@ const cfg: Config = {
   })(),
   turnSecret: 'shh',
   turnTtl: 600,
+  relayToken: 'relaytok',
+  relayTtl: 90,
+  planLimits: true,
   updatesDir: UPDATES,
   caFile: join(UPDATES, '.ca.crt'),
 };
@@ -868,15 +872,27 @@ test('relays: named list, TURN_URLS grouped by host, and the choice', () => {
   assert.deepEqual(relayUrls(r, 'old-example'), ['turn:old.example:3478?transport=udp', 'turn:old.example:3478?transport=tcp']);
   assert.equal(relayUrls(r, null).length, 6, 'no choice: every relay');
   assert.equal(relayUrls(r, 'gone').length, 6, 'a removed relay: every relay');
+  assert.deepEqual(relayNames(r, 'old-example'), { 'old.example': 'old.example' });
+  assert.deepEqual(relayNames(r, null)['hk.example'], 'Hong Kong');
   assert.deepEqual(parseRelays('A=turn:x;B=turn:y;a=turn:z').map((x) => x.id), ['a', 'b', 'a-2']);
 });
+
+test('relays: where to time the round trip to one', () => {
+  assert.equal(stunUrl(['turns:a.example:443', 'turn:a.example:3478?transport=tcp', 'turn:a.example:3478?transport=udp']), 'stun:a.example:3478');
+  assert.equal(stunUrl(['turn:[::1]:3478']), 'stun:[::1]:3478');
+  assert.equal(stunUrl(['turns:a.example:443', 'turn:a.example:3478?transport=tcp']), null, 'no plain UDP');
+});
+
+// The configured relays (cfg.turnRelays) as the account page gets them.
+const SINGAPORE = { id: 'singapore', name: 'Singapore', region: null, stun: 'stun:sg.example.org:3478' };
+const FRANKFURT = { id: 'frankfurt', name: 'Frankfurt', region: null, stun: 'stun:fra.example.org:3478' };
 
 test('relays: an account picks one, and its sessions get only that relay', async () => {
   const { cookie, agent } = await teamDesktop('picker@example.com', 'pickdevice001');
   const urls = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.flatMap((s) => s.urls).filter((u) => u.startsWith('turn'));
 
   let r = (await api('GET', '/api/me/relay', null, cookie)).body;
-  assert.deepEqual(r, { choice: null, relays: [{ id: 'singapore', name: 'Singapore' }, { id: 'frankfurt', name: 'Frankfurt' }] });
+  assert.deepEqual(r, { choice: null, relays: [SINGAPORE, FRANKFURT] });
   const all = connect('/ws/client?id=pickdevice001', { cookie });
   assert.equal(urls(await all.next('config')).length, 3, 'nearest: the browser gets every relay');
   all.ws.close();
@@ -887,13 +903,90 @@ test('relays: an account picks one, and its sessions get only that relay', async
   r = (await api('POST', '/api/me/relay', { choice: 'frankfurt' }, cookie)).body;
   assert.equal(r.choice, 'frankfurt');
   const one = connect('/ws/client?id=pickdevice001', { cookie });
-  assert.deepEqual(urls(await one.next('config')), ['turn:fra.example.org:3478']);
+  const oneCfg = await one.next('config');
+  assert.deepEqual(urls(oneCfg), ['turn:fra.example.org:3478']);
+  assert.deepEqual(oneCfg.relayNames, { 'fra.example.org': 'Frankfurt' }, 'names, by host, of the relays offered');
   assert.deepEqual(urls(await agent.next('client-joined')), ['turn:fra.example.org:3478'], 'the agent gets the same');
   one.ws.close();
   await agent.next('client-left');
 
   assert.equal((await api('POST', '/api/me/relay', { choice: null }, cookie)).body.choice, null);
   assert.equal((await api('GET', '/api/me/relay')).status, 401);
+  agent.ws.close();
+});
+
+test('relays: self-announcing relays join with heartbeats and drop out when they stop', async () => {
+  const hb = (body: object, token: string | null = 'relaytok') =>
+    fetch(`${http}/api/relays/heartbeat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token === null ? {} : { authorization: `Bearer ${token}` }) },
+      body: JSON.stringify(body),
+    });
+  const ids = (r: { relays: { id: string }[] }) => r.relays.map((x) => x.id);
+  const urls = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.flatMap((s) => s.urls).filter((u) => u.startsWith('turn'));
+  const tokyo = { id: 'ap-tokyo-1', name: 'Tokyo', region: 'ap-tokyo', urls: ['turn:tyo.example.org:3478?transport=udp', 'turn:tyo.example.org:3478?transport=tcp'] };
+
+  assert.equal((await hb(tokyo, 'wrong')).status, 401);
+  assert.equal((await hb(tokyo, null)).status, 401);
+  assert.equal((await hb({ ...tokyo, urls: ['https://tyo.example.org'] })).status, 400);
+  assert.equal((await hb({ ...tokyo, id: 'Not An Id' })).status, 400);
+  assert.equal((await hb({ ...tokyo, name: '' })).status, 400);
+  const ok = await hb(tokyo);
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { ok: true, ttl: 90 });
+  // A configured relay's id can't be taken over by a heartbeat.
+  assert.equal((await hb({ id: 'frankfurt', name: 'Not Frankfurt', urls: ['turn:elsewhere.example.org:3478'] })).status, 200);
+
+  const { cookie, agent } = await teamDesktop('announce@example.com', 'announcedev01');
+  let r = (await api('GET', '/api/me/relay', null, cookie)).body;
+  assert.deepEqual(r.relays, [
+    SINGAPORE,
+    FRANKFURT,
+    { id: 'ap-tokyo-1', name: 'Tokyo', region: 'ap-tokyo', stun: 'stun:tyo.example.org:3478' },
+  ]);
+
+  // Picked in the account, its sessions get only its addresses.
+  assert.equal((await api('POST', '/api/me/relay', { choice: 'ap-tokyo-1' }, cookie)).body.choice, 'ap-tokyo-1');
+  const c = connect('/ws/client?id=announcedev01', { cookie });
+  assert.deepEqual(urls(await c.next('config')), tokyo.urls);
+  assert.deepEqual(urls(await agent.next('client-joined')), tokyo.urls, 'the agent gets the same');
+  c.ws.close();
+  await agent.next('client-left');
+
+  // Its heartbeats stop: past RELAY_TTL it's no longer offered, and the
+  // choice counts as none. (Another relay's heartbeat refreshes the list.)
+  await db.relay.update({ where: { id: 'ap-tokyo-1' }, data: { lastSeen: new Date(Date.now() - 91_000) } });
+  await hb({ id: 'ap-osaka-1', name: 'Osaka', urls: ['turn:osa.example.org:3478'] });
+  r = (await api('GET', '/api/me/relay', null, cookie)).body;
+  assert.deepEqual(ids(r), ['singapore', 'frankfurt', 'ap-osaka-1']);
+  assert.equal(r.choice, null);
+  const all = connect('/ws/client?id=announcedev01', { cookie });
+  assert.equal(urls(await all.next('config')).length, 4, 'every live relay');
+  all.ws.close();
+  await agent.next('client-joined');
+  await agent.next('client-left');
+
+  // Back again: the stored choice applies again.
+  await hb(tokyo);
+  assert.equal((await api('GET', '/api/me/relay', null, cookie)).body.choice, 'ap-tokyo-1');
+
+  // Shutting down: gone at once.
+  assert.equal((await hb({ id: 'ap-osaka-1', leaving: true })).status, 200);
+  assert.deepEqual(ids((await api('GET', '/api/me/relay', null, cookie)).body), ['singapore', 'frankfurt', 'ap-tokyo-1']);
+
+  // Without RELAY_TOKEN the endpoint is off and only configured relays count.
+  cfg.relayToken = '';
+  try {
+    assert.equal((await hb(tokyo)).status, 404);
+    assert.deepEqual(ids((await api('GET', '/api/me/relay', null, cookie)).body), ['singapore', 'frankfurt']);
+  } finally {
+    cfg.relayToken = 'relaytok';
+  }
+
+  // Leaving (not a direct delete) also clears the cached list for later tests.
+  for (const id of ['ap-tokyo-1', 'frankfurt']) await hb({ id, leaving: true });
+  assert.equal(await db.relay.count(), 0);
+  await api('POST', '/api/me/relay', { choice: null }, cookie);
   agent.ws.close();
 });
 
@@ -953,6 +1046,51 @@ test('relay: under RELAY_POLICY=plan only plans with relay get TURN, and relay t
     loose.ws.close();
     agent.ws.close();
   } finally {
+    cfg.relayPolicy = 'all';
+  }
+});
+
+test('plans: off by default, nothing is limited', async () => {
+  assert.equal(loadConfig({}).planLimits, false);
+  assert.equal(loadConfig({ PLAN_LIMITS: 'on' }).planLimits, true);
+  cfg.planLimits = false;
+  cfg.relayPolicy = 'plan';
+  try {
+    const { cookie, team, agent } = await teamDesktop('selfhost@example.com', 'selfhostdev01');
+    const turn = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.some((s) => s.urls.some((u) => u.startsWith('turn')));
+
+    // Past the free plan's 2 desktops, 3 people and 3 share links.
+    for (const id of ['selfhostdev02', 'selfhostdev03']) {
+      const t = await api('POST', '/api/enroll-tokens', { workspaceId: team.id }, cookie);
+      assert.equal(t.status, 200);
+      const a = await onlineAgent(id, 'account');
+      a.send({ type: 'enroll', token: t.body.token });
+      await a.next('enrolled');
+      a.ws.close();
+    }
+    for (const e of ['sh1@example.com', 'sh2@example.com', 'sh3@example.com']) {
+      assert.equal((await api('POST', `/api/workspaces/${team.id}/invites`, { email: e, role: 'member' }, cookie)).status, 200);
+    }
+    for (let i = 0; i < 4; i++) {
+      assert.equal((await api('POST', '/api/devices/selfhostdev01/shares', { label: `s${i}`, hours: 1 }, cookie)).status, 200);
+    }
+    const { usage } = (await api('GET', `/api/workspaces/${team.id}/usage`, null, cookie)).body;
+    assert.equal(usage.planLimits, false);
+    assert.deepEqual(usage.limits, { devices: null, members: null, sharesPerDevice: null, relay: true, relayBytesPerMonth: null });
+    assert.deepEqual(usage.usage, { devices: 3, members: 4, relayBytes: 0 });
+
+    // RELAY_POLICY=plan: no allowance to use up, but the workspace's switch still counts.
+    await db.relayUsage.create({ data: { workspaceId: team.id, month: monthStart(), bytes: 500n * 1024n ** 3n } });
+    const c = connect('/ws/client?id=selfhostdev01', { cookie });
+    assert.equal(turn(await c.next('config')), true);
+    c.ws.close();
+    await api('PUT', `/api/workspaces/${team.id}/relay`, { on: false }, cookie);
+    const c2 = connect('/ws/client?id=selfhostdev01', { cookie });
+    assert.equal(turn(await c2.next('config')), false);
+    c2.ws.close();
+    agent.ws.close();
+  } finally {
+    cfg.planLimits = true;
     cfg.relayPolicy = 'all';
   }
 });

@@ -1,9 +1,13 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { Navigate } from 'react-router';
 import { api } from '@/lib/api';
+import '@/lib/hosted';
 import Dashboard from './Dashboard';
-import Landing from './Landing';
 
-/** `/`: the dashboard when logged in, the landing page otherwise. */
+// Only a hosted build has a landing page; the open-source build leaves it out of the bundle.
+export const Landing = __RDESK_HOSTED__ ? lazy(() => import('./Landing')) : null;
+
+/** `/`: the dashboard when logged in; otherwise the landing page (hosted build) or the login page. */
 export default function Home() {
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
   useEffect(() => {
@@ -13,5 +17,11 @@ export default function Home() {
     );
   }, []);
   if (signedIn === null) return <div className="min-h-svh bg-background" />;
-  return signedIn ? <Dashboard /> : <Landing />;
+  if (signedIn) return <Dashboard />;
+  if (!Landing) return <Navigate to="/login" replace />;
+  return (
+    <Suspense fallback={<div className="min-h-svh bg-background" />}>
+      <Landing />
+    </Suspense>
+  );
 }

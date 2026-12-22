@@ -5,12 +5,13 @@ import { parseConnectLocation } from '@rdesk/protocol';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { api } from '@/lib/api';
+import { api, type RelayChoices } from '@/lib/api';
 import { useMedia } from '@/lib/media';
 import { ConnectionItems, ConnectionMenu, QualityDot } from '@/remote/ConnectionMenu';
 import { plainFiles } from '@/remote/files';
 import { loadPrefs, type Prefs } from '@/remote/prefs';
 import type { Quality } from '@/remote/quality';
+import { stunRtt } from '@/remote/relay';
 import { RemoteController, type Features, type Room, type Status } from '@/remote/session';
 import { attachSoftKeyboard, tap } from '@/remote/softkeys';
 import { makeDraggable } from '@/remote/toolbar';
@@ -150,7 +151,40 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
     setPrefs((p) => ({ ...p, ...change }));
     if (ctlRef.current) apply(ctlRef.current);
   };
+  // The account's relays, to pick one in the connection menu (signed in only:
+  // a share link or connect link may be opened without an account).
+  const [relays, setRelays] = useState<RelayChoices | null>(null);
+  const [relayRtt, setRelayRtt] = useState<Record<string, number | null>>({});
+  useEffect(() => {
+    if (shareToken) return;
+    let gone = false;
+    api<RelayChoices>('GET', '/api/me/relay').then(
+      (r) => {
+        if (gone) return;
+        setRelays(r);
+        if (r.relays.length < 2) return;
+        for (const { id, stun } of r.relays) {
+          if (stun) void stunRtt(stun).then((ms) => !gone && setRelayRtt((m) => ({ ...m, [id]: ms })));
+        }
+      },
+      () => {},
+    );
+    return () => {
+      gone = true;
+    };
+  }, [shareToken]);
+  const chooseRelay = async (choice: string | null) => {
+    try {
+      setRelays(await api<RelayChoices>('POST', '/api/me/relay', { choice }));
+      ctlRef.current?.relayChanged();
+    } catch (e) {
+      console.warn('relay choice', e);
+    }
+  };
   const connection = {
+    relays,
+    relayRtt,
+    onRelay: (choice: string | null) => void chooseRelay(choice),
     quality,
     prefs,
     features,

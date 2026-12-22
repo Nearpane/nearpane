@@ -13,6 +13,10 @@ on:
     paths: ['agent/**', 'packaging/windows/**', 'deploy/windows/**', '.github/workflows/windows.yml']
   workflow_dispatch:
 
+# Read-only unless a job asks for more (publishing, releases).
+permissions:
+  contents: read
+
 jobs:
   agent:
     runs-on: windows-latest

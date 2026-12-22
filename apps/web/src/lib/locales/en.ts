@@ -262,16 +262,22 @@ export const EN = {
   'plan.relayDesc': 'When a direct connection fails, route the session through our relay. Slower, but it connects.',
   'plan.relayTraffic': 'Relay traffic this month',
   'plan.title': 'Plan',
+  'plan.usage': 'Usage',
+  'plan.unlimited': 'This server sets no limits.',
   'plan.shares': 'Up to {n} live share links per desktop.',
   'plan.free': ' Free while we grow.',
   'plan.desktops': 'Desktops',
   'plan.people': 'People (with pending invites)',
   'relay.saved': 'Saved. It applies from your next connection.',
   'relay.saveFailed': 'Could not save',
-  'relay.title': 'Relay',
+  'relay.title': 'Relays',
   'relay.desc':
     'Used when a desktop can’t be reached directly, or when you choose the relay route. Nearest is measured by your browser each time you connect.',
   'relay.nearest': 'Nearest (automatic)',
+  'relay.auto': 'Your browser measures the relays and uses the fastest',
+  'relay.measuring': 'Measuring…',
+  'relay.latency': '{ms} ms',
+  'relay.noLatency': 'Latency unknown',
 
   // Team
   'team.back': 'Back to desktops',
