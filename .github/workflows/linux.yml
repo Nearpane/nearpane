@@ -28,7 +28,7 @@ jobs:
       - name: Install build tools and GStreamer
         run: |
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends ca-certificates curl git build-essential pkg-config \
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git zstd build-essential pkg-config \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
             gstreamer1.0-x gstreamer1.0-nice gstreamer1.0-pulseaudio gstreamer1.0-tools >/dev/null
@@ -66,8 +66,23 @@ jobs:
           if [ -z "$RDESK_UPDATE_KEY" ]; then echo "No RDESK_UPDATE_KEY secret: no update manifest"; exit 0; fi
           dist/rdesk-agent-linux-x86_64 release-manifest --platform linux-x86_64 --file dist/rdesk-agent-linux-x86_64 --out-dir dist
 
-      - uses: actions/upload-artifact@v4
+      # Hands the build to the jobs below: the cache has its own quota, so this
+      # works when artifact storage is full. Paths, and zstd being installed,
+      # must match where it's restored, or it isn't found.
+      - uses: actions/cache/save@v4
         with:
+          path: |
+            dist/rdesk-agent-linux-x86_64
+            dist/linux-x86_64.json
+            dist/linux-x86_64.json.sig
+          key: rdesk-agent-linux-x86_64-${{ github.run_id }}
+
+      # Only a convenience (the build of a branch): when the account's artifact
+      # storage is full, publishing goes on without it.
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          retention-days: 7
           name: rdesk-agent-linux-x86_64
           path: |
             dist/rdesk-agent-linux-x86_64
@@ -82,16 +97,20 @@ jobs:
       fail-fast: false
       matrix:
         image: ['debian:12', 'ubuntu:24.04', 'fedora:41']
-    container: ${{ matrix.image }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/cache/restore@v4
         with:
-          name: rdesk-agent-linux-x86_64
+          path: |
+            dist/rdesk-agent-linux-x86_64
+            dist/linux-x86_64.json
+            dist/linux-x86_64.json.sig
+          key: rdesk-agent-linux-x86_64-${{ github.run_id }}
+          fail-on-cache-miss: true
       - name: rdesk-agent check
         run: |
-          chmod +x rdesk-agent-linux-x86_64
-          ./rdesk-agent-linux-x86_64 --version
-          ./rdesk-agent-linux-x86_64 check
+          chmod +x dist/rdesk-agent-linux-x86_64
+          docker run --rm -v "$PWD/dist:/dist:ro" -w /tmp ${{ matrix.image }} \
+            sh -ec '/dist/rdesk-agent-linux-x86_64 --version; /dist/rdesk-agent-linux-x86_64 check'
 
   # Latest main build at a fixed address: the "nightly" release
   # (gh release download nightly -R <repo> -p rdesk-agent-linux-x86_64).
@@ -102,10 +121,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/cache/restore@v4
         with:
-          name: rdesk-agent-linux-x86_64
+          path: |
+            dist/rdesk-agent-linux-x86_64
+            dist/linux-x86_64.json
+            dist/linux-x86_64.json.sig
+          key: rdesk-agent-linux-x86_64-${{ github.run_id }}
+          fail-on-cache-miss: true
       - name: Upload to the nightly release
+        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
