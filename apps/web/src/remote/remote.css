@@ -31,6 +31,40 @@
   image-rendering: pixelated;
 }
 
+/* The other people's pointers, each in their colour (pointers.ts). */
+.remote .pointers {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 4;
+}
+.remote .pointers .person {
+  position: absolute;
+  top: 0;
+  left: 0;
+  color: var(--person);
+  transition: opacity 0.4s;
+}
+.remote .pointers .person.still { opacity: 0; }
+.remote .pointers svg { display: block; width: 18px; height: 22px; filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.5)); }
+.remote .pointers .name {
+  position: absolute;
+  top: 18px;
+  left: 12px;
+  max-width: 160px;
+  padding: 1px 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--person);
+  color: #0b0b0c;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .remote .toolbar {
   position: fixed;
   top: 8px;
