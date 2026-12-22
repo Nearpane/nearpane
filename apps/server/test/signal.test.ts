@@ -17,7 +17,7 @@ import { type Config, loadConfig } from '../src/config.js';
 import { MailService } from '../src/mail/mail.service.js';
 import { PrismaService } from '../src/prisma.service.js';
 import { parseRelays, relayNames, relayUrls, stunUrl } from '../src/relays/relays.js';
-import { monthStart } from '../src/plans/plans.js';
+import { currentPlan, monthStart, offerOpen } from '../src/plans/plans.js';
 import { PassService } from '../src/signaling/passes.js';
 import { DeviceRegistry } from '../src/signaling/registry.js';
 import { iceServersFor } from '../src/signaling/signaling.service.js';
@@ -53,6 +53,7 @@ const cfg: Config = {
   relayToken: 'relaytok',
   relayTtl: 90,
   planLimits: true,
+  plansFreeUntil: '2999-12-31',
   updatesDir: UPDATES,
   caFile: join(UPDATES, '.ca.crt'),
 };
@@ -1123,6 +1124,69 @@ test('plans: off by default, nothing is limited', async () => {
   } finally {
     cfg.planLimits = true;
     cfg.relayPolicy = 'all';
+  }
+});
+
+test('plans: owners pick one for nothing until the offer ends', async () => {
+  assert.equal(loadConfig({}).plansFreeUntil, '2027-03-31');
+  assert.equal(loadConfig({ PLANS_FREE_UNTIL: '' }).plansFreeUntil, '');
+  assert.throws(() => loadConfig({ PLANS_FREE_UNTIL: '2027-02-31' }));
+  assert.throws(() => loadConfig({ PLANS_FREE_UNTIL: 'March 31' }));
+  assert.equal(offerOpen('2027-03-31', Date.parse('2027-03-31T23:59:59Z')), true);
+  assert.equal(offerOpen('2027-03-31', Date.parse('2027-04-01T00:00:00Z')), false);
+  assert.equal(offerOpen(''), false);
+  assert.equal(currentPlan({ plan: 'team', planOffer: false }, ''), 'team', 'given by an operator');
+
+  const until = cfg.plansFreeUntil;
+  const { cookie, team, agent } = await teamDesktop('offerowner@example.com', 'planpickdev01');
+  agent.ws.close();
+  const usage = async () => (await api('GET', `/api/workspaces/${team.id}/usage`, null, cookie)).body.usage;
+  const pick = (plan: unknown, c = cookie) => api('PUT', `/api/workspaces/${team.id}/plan`, { plan }, c);
+  try {
+    assert.equal((await usage()).offer.until, until);
+    assert.deepEqual((await usage()).offer.plans.map((p: any) => [p.id, p.price]), [['free', 0], ['pro', 4], ['team', 16]]);
+    assert.equal((await pick('gold')).status, 400);
+    assert.equal((await pick('pro', await signup('stranger-pick@example.com'))).status, 404);
+
+    // Only owners: not even an admin.
+    const inv = (await api('POST', `/api/workspaces/${team.id}/invites`, { email: 'pickadmin@example.com', role: 'admin' }, cookie)).body;
+    const admin = await signup('pickadmin@example.com');
+    assert.equal((await api('POST', `/api/invites/${inv.token}/accept`, {}, admin)).status, 200);
+    assert.equal((await pick('pro', admin)).status, 403);
+
+    const pro = await pick('pro');
+    assert.equal(pro.status, 200, JSON.stringify(pro.body));
+    assert.deepEqual([pro.body.usage.plan, pro.body.usage.planOffer, pro.body.usage.limits.devices], ['pro', true, 10]);
+    assert.equal((await pick('team')).body.usage.plan, 'team');
+    const log = (await api('GET', `/api/workspaces/${team.id}/activity`, null, cookie)).body.activity;
+    assert.deepEqual([log[0].kind, log[0].data], ['workspace.plan', { from: 'pro', to: 'team' }]);
+
+    // The offer over: the free plan's limits again, and nothing to pick.
+    cfg.plansFreeUntil = '2020-01-01';
+    const over = await usage();
+    assert.deepEqual([over.plan, over.planOffer, over.offer, over.limits.devices], ['free', false, null, 2]);
+    const listed = (await api('GET', '/api/workspaces', null, cookie)).body.workspaces.find((w: any) => w.id === team.id);
+    assert.equal(listed.plan, 'free');
+    assert.equal(listed.devices, 1, 'desktops stay');
+    assert.equal((await pick('pro')).status, 403);
+
+    // Back to free by choice.
+    cfg.plansFreeUntil = until;
+    assert.deepEqual([(await pick('free')).body.usage.plan, (await usage()).planOffer], ['free', false]);
+
+    // A plan an operator gave stays, and isn't swapped for one that ends.
+    await db.workspace.update({ where: { id: team.id }, data: { plan: 'pro', planOffer: false } });
+    assert.equal((await usage()).offer, null);
+    assert.equal((await pick('team')).status, 403);
+
+    // A server without plan limits has no plans to pick.
+    await db.workspace.update({ where: { id: team.id }, data: { plan: 'free' } });
+    cfg.planLimits = false;
+    assert.equal((await usage()).offer, null);
+    assert.equal((await pick('pro')).status, 403);
+  } finally {
+    cfg.plansFreeUntil = until;
+    cfg.planLimits = true;
   }
 });
 

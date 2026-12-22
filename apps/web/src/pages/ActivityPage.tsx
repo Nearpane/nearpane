@@ -15,6 +15,8 @@ export const lifetime = (hours: number) =>
 
 const role = (r: string) => (r === 'owner' || r === 'admin' || r === 'member' ? tr(`role.${r}`) : r);
 
+const planName = (p: string) => (p === 'free' || p === 'pro' || p === 'team' ? p[0].toUpperCase() + p.slice(1) : p);
+
 /** One line per event: "alice@… renamed Build box". */
 export function describe(a: Activity) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- shape depends on the kind
@@ -65,6 +67,8 @@ export function describe(a: Activity) {
       return tr('act.inviteRevoked', { email: d.email });
     case 'workspace.renamed':
       return tr('act.wsRenamed', { name: d.name });
+    case 'workspace.plan':
+      return tr('act.plan', { from: planName(d.from), to: planName(d.to) });
     default:
       return a.kind;
   }

@@ -1,6 +1,6 @@
 import { LogOut } from 'lucide-react';
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import AppShell from '@/components/AppShell';
@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label';
 import { ApiError, api, type User, type Workspace } from '@/lib/api';
 import { ago, browser } from '@/lib/format';
 import { fmt, setLang, useCurrentLang } from '@/lib/i18n';
+import { planLink } from '@/lib/offer';
 import { tr, useT } from '@/lib/t';
 
 interface LoginSession {
@@ -40,6 +41,10 @@ export default function Account() {
   const t = useT();
   const lang = useCurrentLang();
   const navigate = useNavigate();
+  // "Get Pro" on the pricing page leads here, by way of signing up.
+  const [params, setParams] = useSearchParams();
+  const wanted = params.get('plan');
+  const plan = wanted === 'pro' || wanted === 'team' ? wanted : null;
   const [user, setUser] = useState<User | null>(null);
   const [personal, setPersonal] = useState<Workspace | null>(null);
   /** The server sends email (else addresses can't be confirmed, and that isn't asked for). */
@@ -54,9 +59,9 @@ export default function Account() {
       setMail((await api<{ mail: boolean }>('GET', '/api/auth-options')).mail);
       setSessions((await api<{ sessions: LoginSession[] }>('GET', '/api/me/sessions')).sessions);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) navigate('/login?next=%2Faccount', { replace: true });
+      if (e instanceof ApiError && e.status === 401) navigate(plan ? `/signup?next=${encodeURIComponent(planLink(plan))}` : '/login?next=%2Faccount', { replace: true });
     }
-  }, [navigate]);
+  }, [navigate, plan]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -90,7 +95,7 @@ export default function Account() {
           <p className="text-sm text-muted-foreground">{user.email}</p>
         </div>
 
-        {personal && <PlanCard workspaceId={personal.id} manage personal />}
+        {personal && <PlanCard workspaceId={personal.id} manage owner personal suggested={plan} onSuggestedDone={() => setParams({}, { replace: true })} />}
 
         <Card>
           <CardHeader className="flex flex-wrap items-center justify-between gap-3">

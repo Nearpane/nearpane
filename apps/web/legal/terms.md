@@ -1,7 +1,7 @@
 ---
 title: Terms of Service
 description: The terms for using the hosted rdesk service.
-updated: 2026-12-21
+updated: 2026-12-22
 ---
 
 These terms apply when you use the rdesk service hosted at {{site}} (the
@@ -55,6 +55,10 @@ the agent and your browser; we can't read them. The
 - The Free plan costs nothing. Pro and Team are subscriptions, billed
   monthly in advance. The current prices and limits are on our
   [pricing page](/pricing/).
+- Until the end of March 31, 2027 (UTC), you can use Pro and Team without
+  paying, and we don't ask for payment details. After that day a workspace on
+  such a plan moves to the Free plan, unless you subscribe. We don't charge
+  you for a plan you took this way.
 - Our order process is conducted by our online reseller Paddle.com. Paddle.com
   is the Merchant of Record for all our orders. Paddle provides all customer
   service inquiries and handles returns.

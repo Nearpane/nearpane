@@ -25,6 +25,9 @@
 .plan li::before { content: '✓'; position: absolute; left: 0; top: 1px; width: 18px; height: 18px; border-radius: 50%; background: var(--yellow); display: grid; place-items: center; font-size: 11px; font-weight: 800; line-height: 1; }
 .plan .btn { margin-top: auto; height: 44px; }
 .plan.hot { border: 2px solid var(--ink); box-shadow: 8px 8px 0 var(--yellow); }
+div.offer { padding-top: 40px; text-align: center; }
+div.offer p { display: inline-block; padding: 12px 20px; border: 2px solid var(--ink); border-radius: 14px; background: var(--yellow); color: #0B0B0C; font-weight: 700; }
+.price .offer { align-self: center; padding: 2px 9px; border-radius: 99px; background: var(--yellow); color: #0B0B0C; font-size: 12.5px; font-style: normal; font-weight: 700; }
 .fine { padding-top: 26px; color: var(--muted); font-size: 13.5px; line-height: 1.6; text-align: center; }
 
 .block { padding-top: 110px; }

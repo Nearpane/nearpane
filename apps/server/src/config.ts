@@ -36,6 +36,12 @@ export interface Config {
    * self-hosted server has no limits.
    */
   planLimits: boolean;
+  /**
+   * With PLAN_LIMITS=on: the last day (UTC, YYYY-MM-DD) on which owners may
+   * put a workspace on a paid plan themselves, for nothing. Plans taken this
+   * way end with that day (plans/plans.ts). '': there is no such offer.
+   */
+  plansFreeUntil: string;
   /** Which proxies' X-Forwarded-* headers to trust (Express "trust proxy"):
    * TRUST_PROXY=1 means Caddy on this machine; "uniquelocal" a proxy on a
    * private network (Docker). false: none. */
@@ -73,6 +79,13 @@ export const CONFIG = Symbol('CONFIG');
 
 const list = (v?: string) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
+/** A mistyped date would quietly end (or never end) everyone's plan: refuse to start instead. */
+function day(v: string) {
+  const d = v.trim();
+  if (d && new Date(`${d}T00:00:00Z`).toJSON()?.slice(0, 10) !== d) throw new Error(`PLANS_FREE_UNTIL must be a date like 2027-03-31, not "${v}"`);
+  return d;
+}
+
 function relaySettings(env: NodeJS.ProcessEnv) {
   const turnRelays = parseRelays(env.TURN_RELAYS, env.TURN_URLS);
   return { turnRelays, turnUrls: turnRelays.flatMap((r) => r.urls) };
@@ -91,6 +104,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     relayTtl: Number(env.RELAY_TTL ?? 90),
     relayPolicy: env.RELAY_POLICY === 'plan' || env.RELAY_POLICY === 'off' ? env.RELAY_POLICY : 'all',
     planLimits: env.PLAN_LIMITS === 'on',
+    plansFreeUntil: day(env.PLANS_FREE_UNTIL ?? '2027-03-31'),
     trustProxy: !env.TRUST_PROXY || env.TRUST_PROXY === '0' ? false : env.TRUST_PROXY === '1' ? 'loopback' : env.TRUST_PROXY,
     databaseUrl: env.DATABASE_URL ?? '',
     signup: env.SIGNUP === 'closed' ? 'closed' : 'open',

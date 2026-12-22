@@ -8,6 +8,7 @@
 // legal/refunds.md.
 
 import type { Scene } from './art.ts';
+import { OFFER_END, offerDay, planLink } from '../src/lib/offer.ts';
 import { helpPath, type Lang, picture, REPO, ru2 } from './shared.ts';
 
 type PlanId = 'free' | 'pro' | 'team';
@@ -45,6 +46,7 @@ const UI = {
       every: 'On every plan', e2e: 'End-to-end encryption', ports: 'No open ports, no client to install', io: 'Clipboard and file transfer', watch: 'Several people on one desktop', roles: 'Teams, roles and activity log', updates: 'Automatic agent updates',
     },
     faqA: 'Questions', faqB: 'about paying.', faqMore: 'Something else?', faqHelp: 'Go to the help center',
+    offer: 'Pro and Team are free until {date}. No card needed.', offerTag: 'Free for now', offerFaq: ['Is Pro or Team really free right now?', 'Yes, until {date}. Sign up, choose Pro or Team, and it’s on at once: no card, nothing to pay. After that day your workspace goes back to the Free plan unless you subscribe. Nothing is charged by itself, and nothing you have is deleted.'],
     faq: [
       ['Is that per person?', 'No. A plan belongs to a workspace, which is either your personal one or a team, and the price is the same however many people are in it. Pro covers teams of up to 5, Team up to 50.'],
       ['What is the relay, and do I need it?', 'Usually your browser and your server connect directly, and nothing passes through us. Some networks block that. The relay is the way around: it carries the connection, still end-to-end encrypted, so it can’t see your screen. If the Free plan connects for you, you don’t need it.'],
@@ -80,6 +82,7 @@ const UI = {
       every: '每个套餐都有', e2e: '端到端加密', ports: '不开端口，不装客户端', io: '剪贴板和文件传输', watch: '多人同看一台桌面', roles: '团队、角色和动态记录', updates: 'agent 自动更新',
     },
     faqA: '关于付费的', faqB: '几个问题。', faqMore: '还有别的问题？', faqHelp: '去帮助中心看看',
+    offer: '{date}（含当天）前，Pro 和 Team 都可以免费使用，不用绑卡。', offerTag: '限时免费', offerFaq: ['Pro 和 Team 现在真的免费吗？', '是的，免费到 {date}（含当天）。注册后选择 Pro 或 Team，马上生效，不用绑卡，也不用付款。到期后如果没有订阅，工作区会回到免费版。不会自动扣费，已有的内容也不会删除。'],
     faq: [
       ['是按人数收费吗？', '不是。套餐属于一个工作区，也就是你的个人工作区或某个团队，里面有几个人价格都一样。Pro 的团队最多 5 人，Team 最多 50 人。'],
       ['中继是什么，我需要吗？', '通常你的浏览器和服务器会直接相连，数据不经过我们。但有些网络会拦住直连，这时可以走中继：由它转发连接，全程仍然端到端加密，它看不到你的画面。如果免费版已经能连上，就用不着它。'],
@@ -115,6 +118,7 @@ const UI = {
       every: 'На каждом тарифе', e2e: 'Сквозное шифрование', ports: 'Без открытых портов и клиента', io: 'Буфер обмена и передача файлов', watch: 'Несколько человек на одном столе', roles: 'Команды, роли и журнал', updates: 'Автообновление агента',
     },
     faqA: 'Вопросы', faqB: 'об оплате.', faqMore: 'Другой вопрос?', faqHelp: 'Откройте справочный центр',
+    offer: 'До {date} включительно Pro и Team бесплатны. Карта не нужна.', offerTag: 'Пока бесплатно', offerFaq: ['Pro и Team сейчас правда бесплатны?', 'Да, до {date} включительно. Зарегистрируйтесь и выберите Pro или Team: тариф включится сразу, без карты и оплаты. Потом пространство вернётся на Free, если вы не оформите подписку. Автоматических списаний нет, и ничего из вашего не удаляется.'],
     faq: [
       ['Это цена за человека?', 'Нет. Тариф относится к рабочему пространству, личному или командному, и цена не зависит от числа людей в нём. В Pro команда до 5 человек, в Team — до 50.'],
       ['Что такое ретранслятор и нужен ли он мне?', 'Обычно браузер и сервер соединяются напрямую, и через нас ничего не проходит. Некоторые сети это блокируют. Тогда соединение идёт через ретранслятор, по-прежнему со сквозным шифрованием: ваш экран ему не виден. Если на тарифе Free всё подключается, он вам не нужен.'],
@@ -132,6 +136,10 @@ export const pricingMeta = (lang: Lang) => ({ title: UI[lang].title, description
 export function pricingBody(lang: Lang) {
   const ui = UI[lang];
   const s = (text: string) => (lang === 'ru' ? ru2(text) : text);
+  // Gone from the page once the offer is over, also from a build made before that.
+  const offer = Date.now() < OFFER_END;
+  const day = offerDay({ en: 'en', zh: 'zh-CN', ru: 'ru' }[lang]);
+  const dated = (text: string) => s(text.replace('{date}', day));
   const list = (items: string[]) => `<ul>${items.map((i) => `<li>${s(i)}</li>`).join('')}</ul>`;
 
   const card = (id: PlanId) => {
@@ -140,9 +148,9 @@ export function pricingBody(lang: Lang) {
     const note = [p.price > 0 && ui.month, id === 'free' && ui.forever, id === 'team' && ui.whole].filter(Boolean).join(' · ');
     return `<div class="card plan${hot ? ' hot' : ''}">${picture(ART[id], 'card', hot ? ui.recommended : '')}<div class="text">
 <h2 class="h">${ui.name[id]}</h2><p>${s(ui.who[id])}</p>
-<div class="price"><b class="h">$${p.price}</b><span>${note}</span></div>
+<div class="price"><b class="h">$${p.price}</b>${p.price && offer ? `<em class="offer">${ui.offerTag}</em>` : ''}<span>${note}</span></div>
 ${list([ui.desktops(p.desktops), ui.people(p.people), ui.shares(p.shares), p.relayGb ? ui.relay(p.relayGb) : ui.direct])}
-<a class="btn${hot ? ' go' : ''}" href="/signup">${ui.cta[id]}</a></div></div>`;
+<a class="btn${hot ? ' go' : ''}" href="${p.price ? planLink(id) : '/signup'}">${ui.cta[id]}</a></div></div>`;
   };
   const self = `<div class="card plan">${picture(ART.self, 'card')}<div class="text">
 <h2 class="h">${ui.name.self}</h2><p>${s(ui.who.self)}</p>
@@ -169,6 +177,7 @@ ${list([...ui.self])}
   </div>
   ${picture('pricing', 'lead')}
 </section>
+${offer ? `<div class="wrap offer"><p>${dated(ui.offer)}</p></div>` : ''}
 <section class="wrap plans">
 ${IDS.map(card).join('\n')}
 ${self}
@@ -180,10 +189,10 @@ ${self}
 </section>
 <section class="wrap block faq">
   <div><h2 class="h big">${s(ui.faqA)}<br>${s(ui.faqB)}</h2><p>${ui.faqMore} <a href="${helpPath(lang)}">${ui.faqHelp}</a></p></div>
-  <div>${ui.faq.map(([q, a], i) => `<details${i ? '' : ' open'}><summary>${s(q)}</summary><p>${lang === 'ru' ? a.split(/(<[^>]+>)/).map((x, j) => (j % 2 ? x : ru2(x))).join('') : a}</p></details>`).join('')}</div>
+  <div>${offer ? `<details class="offer"><summary>${s(ui.offerFaq[0])}</summary><p>${dated(ui.offerFaq[1])}</p></details>` : ''}${ui.faq.map(([q, a], i) => `<details${i ? '' : ' open'}><summary>${s(q)}</summary><p>${lang === 'ru' ? a.split(/(<[^>]+>)/).map((x, j) => (j % 2 ? x : ru2(x))).join('') : a}</p></details>`).join('')}</div>
 </section>
 <section class="wrap">
   <div class="final"><span class="ring" aria-hidden="true"></span><h2 class="h">${s(ui.finalA)}<br>${s(ui.finalB)}</h2><div><a class="btn ink big" href="/signup">${ui.start}</a><a class="btn outline big" href="${REPO}">${ui.github}</a></div></div>
 </section>
-</main>`;
+</main>${offer ? `<script>if(Date.now()>=${OFFER_END})document.querySelectorAll('.offer').forEach((e)=>e.remove())</script>` : ''}`;
 }
