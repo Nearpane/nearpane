@@ -56,18 +56,24 @@ fn this_file() -> Result<PathBuf> {
 }
 
 pub fn install(o: Opts) -> Result<()> {
-    run(false, o)
+    run(None, o)
 }
 
-pub fn uninstall(user: Option<String>) -> Result<()> {
-    run(true, Opts { user, desktop: false, signal: None, ca_file: None, token: None, no_tray: false })
+/// What to remove: `run`'s first argument (None: install).
+struct Uninstall {
+    /// The device id and key too.
+    purge: bool,
+}
+
+pub fn uninstall(user: Option<String>, purge: bool) -> Result<()> {
+    run(Some(Uninstall { purge }), Opts { user, desktop: false, signal: None, ca_file: None, token: None, no_tray: false })
 }
 
 #[cfg(target_os = "linux")]
-fn run(uninstall: bool, o: Opts) -> Result<()> {
+fn run(uninstall: Option<Uninstall>, o: Opts) -> Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     if std::fs::metadata("/proc/self")?.uid() != 0 {
-        bail!("run it as root: sudo {} {}", this_file()?.display(), if uninstall { "uninstall" } else { "install" });
+        bail!("run it as root: sudo {} {}", this_file()?.display(), if uninstall.is_some() { "uninstall" } else { "install" });
     }
     let dir = std::env::temp_dir().join(format!("rdesk-install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -83,8 +89,11 @@ fn run(uninstall: bool, o: Opts) -> Result<()> {
         // System programs (apt-get, systemctl, …) must not see the bundle's libraries.
         let mut cmd = crate::platform::system_command("bash");
         cmd.arg(dir.join("install.sh"));
-        if uninstall {
+        if let Some(u) = &uninstall {
             cmd.arg("--uninstall");
+            if u.purge {
+                cmd.arg("--purge");
+            }
         } else {
             cmd.arg("--binary").arg(this_file()?);
         }
@@ -117,7 +126,7 @@ fn run(uninstall: bool, o: Opts) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn run(uninstall: bool, o: Opts) -> Result<()> {
+fn run(uninstall: Option<Uninstall>, o: Opts) -> Result<()> {
     let exe = std::env::current_exe()?;
     let script = exe.with_file_name("install.ps1");
     if !script.exists() {
@@ -128,8 +137,11 @@ fn run(uninstall: bool, o: Opts) -> Result<()> {
     }
     let mut cmd = std::process::Command::new("powershell");
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script);
-    if uninstall {
+    if let Some(u) = &uninstall {
         cmd.arg("-Uninstall");
+        if u.purge {
+            cmd.arg("-Purge");
+        }
     }
     if let Some(s) = &o.signal {
         cmd.args(["-SignalUrl", s]);
@@ -151,10 +163,10 @@ fn run(uninstall: bool, o: Opts) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-const LABEL: &str = "com.rdesk.agent";
+pub const LABEL: &str = "com.rdesk.agent";
 
 #[cfg(target_os = "macos")]
-fn run(uninstall: bool, o: Opts) -> Result<()> {
+fn run(uninstall: Option<Uninstall>, o: Opts) -> Result<()> {
     use std::process::Command;
     if std::env::var("USER").as_deref() == Ok("root") {
         bail!("run it as the user whose screen is shared, without sudo");
@@ -173,10 +185,19 @@ fn run(uninstall: bool, o: Opts) -> Result<()> {
     // Stop a running copy (fine if there is none).
     let _ = Command::new("launchctl").args(["bootout", &format!("{domain}/{LABEL}")]).output();
 
-    if uninstall {
+    if let Some(u) = uninstall {
         let _ = std::fs::remove_file(&plist);
         let _ = std::fs::remove_dir_all(&dir);
-        println!("Removed. The device id and key are kept in {} (delete it to forget them).", crate::config::Config::path_for("prod")?.display());
+        let _ = std::fs::remove_dir_all(home.join("Library/Caches/rdesk"));
+        let _ = std::fs::remove_dir_all(&logs);
+        let config = crate::config::Config::path_for("prod")?;
+        if u.purge {
+            let _ = std::fs::remove_file(&config);
+            println!("Removed, with the device id and key.");
+        } else {
+            println!("Removed. The device id and key are kept in {}, for installing again (uninstall --purge deletes them).", config.display());
+        }
+        println!("The desktop stays in your dashboard, offline, until you remove it there.");
         return Ok(());
     }
 
@@ -295,6 +316,6 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
 }
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-fn run(_uninstall: bool, _o: Opts) -> Result<()> {
+fn run(_uninstall: Option<Uninstall>, _o: Opts) -> Result<()> {
     bail!("install isn't supported on this OS yet")
 }

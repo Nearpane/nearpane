@@ -11,6 +11,7 @@ description: 各种提示是什么意思，桌面离线、卡顿或没反应时�
 |---|---|
 | Agent is offline（离线） | 机器没有连上。确认它开着机、有网络，然后[检查安装](/zh/help/install/#check) |
 | Key mismatch、Wrong key（密钥不对） | 链接是旧的。用 `rdesk-agent link` 获取当前的链接 |
+| Too many failed attempts（失败次数过多） | 错误的密钥用了 5 次。等 5 分钟，再用当前的链接 |
 | No access（没有权限） | 这台桌面不在你的工作区里，或者它[只接受连接链接](/zh/help/security/#access) |
 | Too many people are watching（人太多） | 已经有 5 个浏览器连着了，等有人离开再试 |
 | Opened somewhere else（在别处打开） | 旧版 agent 一次只能给一个浏览器看。点 **Reconnect here** 拿回来，并更新 agent |
@@ -22,7 +23,7 @@ description: 各种提示是什么意思，桌面离线、卡顿或没反应时�
 
 ## 桌面一直不上线 {#never-online}
 
-- 在机器上运行 `rdesk-agent check`，它会列出缺少的组件。
+- 在机器上运行 `rdesk-agent status`，它会告诉你 agent 是否在运行、为什么连不上。详见[检查安装](/zh/help/install/#check)。
 - 机器必须能访问 {{host}} 的 443 端口。拦截 WebSocket 的代理会让它连不上。
 - **添加桌面**里的令牌只能用一次，一小时后过期。需要时重新生成一个。
 - Linux 上出现 `GLIBC` 错误，说明系统太旧，需要 Debian 12+ 或 Ubuntu 24.04+。

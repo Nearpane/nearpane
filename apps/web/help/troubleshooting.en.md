@@ -9,6 +9,7 @@ description: What the messages mean, and what to do when a desktop is offline, s
 |---|---|
 | Agent is offline | The machine isn't connected. Check that it is on and online, then [check the install](/help/install/#check) |
 | Key mismatch, Wrong key | The link is old. Get the current one with `rdesk-agent link` |
+| Too many failed attempts | A wrong key was used 5 times. Wait 5 minutes, then use a current link |
 | No access | The desktop isn't in a workspace of yours, or it accepts [only its connect link](/help/security/#access) |
 | Too many people are watching | Five browsers are connected already. Try again once someone leaves |
 | Opened somewhere else | An older agent shows one browser at a time. Click **Reconnect here** to take it back, and update the agent |
@@ -20,7 +21,7 @@ description: What the messages mean, and what to do when a desktop is offline, s
 
 ## The desktop never comes online {#never-online}
 
-- Run `rdesk-agent check` on the machine. It names any missing component.
+- Run `rdesk-agent status` on the machine. It says whether the agent is running and why it can't connect. More under [Check an install](/help/install/#check).
 - The machine must reach {{host}} on port 443. A proxy that blocks WebSockets stops it.
 - The token from **Add desktop** works once and expires after an hour. Make a new one if needed.
 - A `GLIBC` error on Linux means the system is too old: it needs Debian 12+ or Ubuntu 24.04+.

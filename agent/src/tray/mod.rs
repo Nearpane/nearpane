@@ -197,6 +197,17 @@ pub fn watch(profile: String, on_change: impl Fn(View) + Send + 'static) {
     });
 }
 
+/// The running agent's status right now, for `rdesk-agent status`.
+pub fn query(profile: &str) -> std::io::Result<Status> {
+    let stream = connect(profile)?;
+    // It answers at once; don't hang on one that's stuck.
+    #[cfg(unix)]
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line)?;
+    Ok(serde_json::from_str(&line)?)
+}
+
 /// Sends a command on a connection of its own (see src/ipc.rs).
 pub fn send(profile: &str, cmd: Command) {
     let r = (|| -> std::io::Result<()> {

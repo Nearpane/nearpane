@@ -23,6 +23,7 @@ mod machine;
 mod media;
 mod platform;
 mod rate;
+mod status;
 mod tls;
 mod tray;
 mod update;
@@ -99,6 +100,17 @@ enum Cmd {
         #[arg(long, conflicts_with = "file")]
         none: bool,
     },
+    /// Show how the agent on this machine is doing: online or not and why,
+    /// who is connected, and how to restart or uninstall it. Exits with 0
+    /// only if it's online.
+    Status {
+        /// Linux, with sudo: whose agent (default: the installed one).
+        #[arg(long)]
+        user: Option<String>,
+        /// For scripts.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print the connect link.
     Link,
     /// Generate a new key (old links stop working).
@@ -107,11 +119,17 @@ enum Cmd {
     /// systemd, run with sudo; Windows: a logon task), create the device id
     /// and key, and print the connect link.
     Install(install::Opts),
-    /// Remove the service (the device id and key are kept).
+    /// Remove the agent from this machine. The device id and key are kept, so
+    /// installing again brings the same desktop back; --purge deletes them.
     Uninstall {
-        /// Linux: the user it was installed for (default: the one running sudo).
+        /// Linux: the user it was installed for (default: the one running
+        /// sudo, or the only one it's installed for).
         #[arg(long)]
         user: Option<String>,
+        /// Also delete the device id, key and account link: old connect links
+        /// never work again.
+        #[arg(long)]
+        purge: bool,
     },
     /// Windows: install the Virtual Display Driver from this package, or remove
     /// it if rdesk installed it (the "virtual display" setting does this itself).
@@ -310,6 +328,8 @@ fn main() -> Result<()> {
             let file = std::fs::OpenOptions::new().create(true).append(true).open(path).with_context(|| format!("open log file {}", path.display()))?;
             tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(Mutex::new(file)).init();
         }
+        // Its output is read by people and scripts; warnings go beside it.
+        None if matches!(cli.cmd, Cmd::Status { .. }) => tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init(),
         None => tracing_subscriber::fmt().with_env_filter(filter).init(),
     }
     let path = match cli.config {
@@ -359,7 +379,8 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Install(o) => install::install(o)?,
-        Cmd::Uninstall { user } => install::uninstall(user)?,
+        Cmd::Uninstall { user, purge } => install::uninstall(user, purge)?,
+        Cmd::Status { user, json } => status::run(&cli.profile, &path, user, json)?,
         Cmd::VirtualDisplay { action } => {
             #[cfg(windows)]
             platform::windows::virtual_display_driver(action == "install")?;
@@ -575,7 +596,7 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str,
             tray.set(|s| {
                 s.state = ipc::State::Paused;
                 s.error = None;
-                s.viewer = None;
+                s.set_viewers(vec![]);
             });
             tracing::info!("sharing is paused (from the tray icon); not connecting until it resumes");
             loop {
@@ -666,7 +687,7 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str,
                             sessions.clear();
                             room.clear();
                             shared.viewer_left();
-                            tray.set(|s| s.viewer = None);
+                            tray.set(|s| s.set_viewers(vec![]));
                             tracing::info!("desktop session ended; sessions ended");
                         }
                         continue;
@@ -691,7 +712,7 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str,
                     }
                     if sessions.is_empty() {
                         shared.viewer_left();
-                        tray.set(|s| s.viewer = None);
+                        tray.set(|s| s.set_viewers(vec![]));
                     }
                 },
                 Some(c) = tray_rx.recv() => if c == ipc::Command::Pause {
@@ -969,15 +990,12 @@ impl Agent<'_> {
                 self.links.room.leave(sid);
                 drop(s); // its peer leaves the stream (the last one stops it)
                 tracing::info!("[{sid}] session ended");
-                match self.active().map(|(_, s)| s.viewer.clone()).last() {
-                    Some(v) => self.tray.set(|s| s.viewer = Some(v)),
-                    None => {
-                        self.send(json!({ "type": "status", "active": false }));
-                        self.shared.viewer_left();
-                        self.tray.set(|s| s.viewer = None);
-                        self.restart_if_ready();
-                        self.recycle_when_idle(true);
-                    }
+                self.publish_viewers();
+                if self.active().next().is_none() {
+                    self.send(json!({ "type": "status", "active": false }));
+                    self.shared.viewer_left();
+                    self.restart_if_ready();
+                    self.recycle_when_idle(true);
                 }
             }
         }
@@ -1162,6 +1180,11 @@ impl Agent<'_> {
         }
     }
 
+    fn publish_viewers(&self) {
+        let viewers = self.active().map(|(_, s)| s.viewer.clone()).collect();
+        self.tray.set(|s| s.set_viewers(viewers));
+    }
+
     fn end_all(&mut self) {
         let sids: Vec<String> = self.sessions.keys().cloned().collect();
         for sid in sids {
@@ -1187,8 +1210,7 @@ impl Agent<'_> {
                     who: sess.who.clone(),
                     since: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
                 };
-                let viewer = sess.viewer.clone();
-                self.tray.set(|s| s.viewer = Some(viewer));
+                self.publish_viewers();
                 if first {
                     self.send(json!({ "type": "status", "active": true }));
                 }

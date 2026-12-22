@@ -36,18 +36,21 @@ agent 会自动更新：下载新版本，校验签名，等没有人连接时�
 
 ## 检查安装 {#check}
 
-机器一直不上线时，先运行这个。它会加载所有视频组件，并列出缺少的部分：
+第一行会告诉你 agent 是否在线，不在线时会说明原因。下面还有谁连着、属于哪个账号，以及重启、查看日志和卸载的命令。在 Linux 上：
 
 ```
-rdesk-agent check
+rdesk-agent status
 ```
 
-在 Linux 上，下面的命令能看到服务是否在运行、为什么停了：
+在 Windows 上，用 PowerShell：
 
 ```
-systemctl status 'rdesk-agent@*'
-journalctl -u 'rdesk-agent@*'
+& "$env:ProgramFiles\rdesk\rdesk-agent.exe" status
 ```
+
+- 在 Linux 上，用安装 agent 的那个用户运行，或者加 `sudo`。
+- 如果 agent 没在运行，先看它提示的日志，再运行 `rdesk-agent check`。它会加载所有视频组件，并列出缺少的部分。
+- 如果提示没有这个命令，说明 agent 版本较旧。重新运行一次安装命令即可，桌面不会变。
 
 ## 重启 agent {#restart}
 
@@ -65,14 +68,34 @@ sudo systemctl restart rdesk-agent@alice
 Restart-Service rdesk-agent
 ```
 
+## 卸载 {#uninstall}
+
+在 Linux 上：
+
+```
+sudo rdesk-agent uninstall
+```
+
+在 Windows 上，用管理员 PowerShell：
+
+```
+& "$env:ProgramFiles\rdesk\rdesk-agent.exe" uninstall
+```
+
+- 会移除服务、程序、托盘图标和已下载的更新。
+- 设备 ID 和密钥会保留，重装后还是同一台桌面，链接也不变。加上 `--purge` 会把它们一起删除，旧链接从此失效。
+- 桌面会以离线状态留在控制台里，直到你在那里移除它。
+- 在 Linux 上，`--desktop` 安装的桌面软件包会保留。
+
 ## agent 命令 {#commands}
 
-在 Linux 上，用安装 agent 的那个用户运行；`install` 和 `uninstall` 要加 `sudo`。在 Windows 上，用管理员 PowerShell。
+在 Linux 上，用安装 agent 的那个用户运行；`install` 和 `uninstall` 要加 `sudo`。在 Windows 上，用管理员 PowerShell，并使用程序的完整路径：`& "$env:ProgramFiles\rdesk\rdesk-agent.exe"`。
 
 | 命令 | 作用 |
 |---|---|
 | `rdesk-agent install` | 安装服务，生成设备 ID 和密钥，打印连接链接 |
-| `rdesk-agent uninstall` | 卸载服务。设备 ID 和密钥会保留，重装后链接不变 |
+| `rdesk-agent status` | 显示 agent 是否在线、不在线的原因，以及谁连着。脚本可以加 `--json` |
+| `rdesk-agent uninstall` | 卸载 agent。设备 ID 和密钥会保留，加 `--purge` 会一起删除 |
 | `rdesk-agent link` | 打印连接链接 |
 | `rdesk-agent reset-key` | 换一个新密钥，旧链接全部失效（之后需重启） |
 | `rdesk-agent enroll <token>` | 把这台桌面加入账号（之后需重启） |

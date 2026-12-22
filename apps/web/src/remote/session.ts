@@ -4,6 +4,7 @@
 
 import { importDeviceKey, mac, randomNonce, verifyMac } from '@rdesk/protocol';
 import { createRemoteCursor, type RemoteCursor } from './cursor';
+import { createPeoplePointers, type PeoplePointers } from './pointers';
 import { attachFiles, createTransferUi, type FileChannel, type TransferUi } from './files';
 import { attachInput, type Channels } from './input';
 import { loadPrefs, savePrefs, type Prefs } from './prefs';
@@ -35,6 +36,8 @@ const CONNECT_TIMEOUT_MS = 20_000;
 /** Who is watching this desktop, and who of them controls it (agent's `{t:'room'}`). */
 export interface Room {
   people: string[];
+  /** Each one's colour number (pointers.ts), theirs while they are here. */
+  colors: number[];
   /** This browser, in `people`. */
   me: number;
   /** Who controls it; null: nobody (the next click or key takes it). */
@@ -54,6 +57,8 @@ export interface Status {
 export interface RemoteView {
   video: HTMLVideoElement;
   cursorImg: HTMLImageElement;
+  /** Holds the other people's pointers. */
+  pointers: HTMLElement;
   transfers: HTMLElement;
   /** null: connected (hide the overlay). */
   onStatus(s: Status | null): void;
@@ -117,6 +122,7 @@ export class RemoteController {
   keepSize = false;
   room: Room | null = null;
   readonly cursor: RemoteCursor;
+  readonly pointers: PeoplePointers;
   prefs: Prefs = loadPrefs();
   /** Plays the remote sound, apart from the video so it can stay muted. */
   readonly audio = new Audio();
@@ -141,6 +147,7 @@ export class RemoteController {
     readonly shareToken: string | null = null,
   ) {
     this.cursor = createRemoteCursor(view.video, view.cursorImg);
+    this.pointers = createPeoplePointers(view.video, view.pointers);
     this.transfers = createTransferUi(view.transfers);
     window.addEventListener('focus', this.onFocus);
     window.addEventListener('pagehide', this.onPageHide);
@@ -217,6 +224,7 @@ export class RemoteController {
     clearTimeout(this.retryTimer);
     this.session?.close();
     this.cursor.dispose();
+    this.pointers.dispose();
     window.removeEventListener('focus', this.onFocus);
   }
 
@@ -245,7 +253,8 @@ export class RemoteController {
   /** The agent said who is here. */
   setRoom(room: Room | null) {
     this.room = room;
-    this.cursor.follow(room !== null && room.people.length > 1 && room.holder !== room.me);
+    this.cursor.watch(room !== null && room.people.length > 1 && room.holder !== room.me);
+    this.pointers.setRoom(room);
     this.view.onRoom?.(room);
   }
 
@@ -729,8 +738,10 @@ class Session {
           // match its clock to ours (frame capture times, latency.ts).
           if (msg.t === 'ping' && e.channel.readyState === 'open')
             e.channel.send(JSON.stringify({ t: 'pong', ts: msg.ts, at: Math.round(performance.now() * 1000) / 1000 }));
-          // Where the pointer of whoever controls the desktop is.
-          else if (msg.t === 'pointer') this.ctl.cursor.followTo(msg.x, msg.y);
+          // Where someone else's pointer is: whoever controls the desktop
+          // ('pointer'; older agents send only theirs, unnumbered), or watches.
+          else if (msg.t === 'pointer' || msg.t === 'peer')
+            this.ctl.pointers.move(typeof msg.c === 'number' ? msg.c : null, Number(msg.x), Number(msg.y));
         };
       }
     };
@@ -776,7 +787,13 @@ class Session {
     } else if (msg.t === 'cursor') {
       this.ctl.cursor.set(msg);
     } else if (msg.t === 'room' && Array.isArray(msg.people)) {
-      this.ctl.setRoom({ people: msg.people.map(String), me: Number(msg.me), holder: typeof msg.holder === 'number' ? msg.holder : null });
+      const people: string[] = msg.people.map(String);
+      this.ctl.setRoom({
+        people,
+        colors: people.map((_, i) => (Array.isArray(msg.colors) && typeof msg.colors[i] === 'number' ? msg.colors[i] : i)),
+        me: Number(msg.me),
+        holder: typeof msg.holder === 'number' ? msg.holder : null,
+      });
     } else if (msg.t === 'busy') {
       this.ctl.view.onBusy?.(String(msg.holder ?? ''));
     } else if (msg.t === 'clock') {

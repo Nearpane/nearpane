@@ -36,18 +36,21 @@ The agent updates itself. It downloads a new version, checks its signature, and 
 
 ## Check an install {#check}
 
-Use this first when a machine never comes online. It loads every video component and names anything missing:
+This says in its first line whether the agent is online, and if not, why. Below that: who is connected, the account, and the commands to restart it, read its logs and uninstall it. On Linux:
 
 ```
-rdesk-agent check
+rdesk-agent status
 ```
 
-On Linux, this shows whether the service is running and why it stopped:
+On Windows, in PowerShell:
 
 ```
-systemctl status 'rdesk-agent@*'
-journalctl -u 'rdesk-agent@*'
+& "$env:ProgramFiles\rdesk\rdesk-agent.exe" status
 ```
+
+- On Linux, run it as the user the agent was installed for, or with `sudo`.
+- If the agent isn't running, look at the logs it names, then run `rdesk-agent check`. That loads every video component and names anything missing.
+- If the command is unknown, the agent is an older one. Run the install command again; the desktop stays the same.
 
 ## Restart the agent {#restart}
 
@@ -65,14 +68,34 @@ On Windows, in an Administrator PowerShell:
 Restart-Service rdesk-agent
 ```
 
+## Uninstall {#uninstall}
+
+On Linux:
+
+```
+sudo rdesk-agent uninstall
+```
+
+On Windows, in an Administrator PowerShell:
+
+```
+& "$env:ProgramFiles\rdesk\rdesk-agent.exe" uninstall
+```
+
+- This removes the service, the program, the tray icon and downloaded updates.
+- The device id and key are kept, so installing again brings back the same desktop with the same links. Add `--purge` to delete them too; the old links then never work again.
+- The desktop stays in your dashboard, offline, until you remove it there.
+- On Linux, the desktop packages that `--desktop` installed stay.
+
 ## Agent commands {#commands}
 
-On Linux, run these as the user the agent was installed for, and `install` and `uninstall` with `sudo`. On Windows, use an Administrator PowerShell.
+On Linux, run these as the user the agent was installed for, and `install` and `uninstall` with `sudo`. On Windows, use an Administrator PowerShell. There, use the program's full path: `& "$env:ProgramFiles\rdesk\rdesk-agent.exe"`.
 
 | Command | What it does |
 |---|---|
 | `rdesk-agent install` | Install the service, create the device id and key, print the connect link |
-| `rdesk-agent uninstall` | Remove the service. The device id and key are kept, so a reinstall has the same links |
+| `rdesk-agent status` | Show whether the agent is online, why not, and who is connected. `--json` for scripts |
+| `rdesk-agent uninstall` | Remove the agent. The device id and key are kept; `--purge` deletes them too |
 | `rdesk-agent link` | Print the connect link |
 | `rdesk-agent reset-key` | Make a new key; old links stop working (restart afterwards) |
 | `rdesk-agent enroll <token>` | Add this desktop to an account (restart afterwards) |

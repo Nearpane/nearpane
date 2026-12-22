@@ -36,7 +36,7 @@ The key after `#` is never sent to our servers, and the page removes it from the
 Up to five browsers can watch one desktop. One of them is in control at a time:
 
 - Whoever is typing or clicking keeps control. Once they pause for about two seconds, the next click or key from someone else takes over.
-- Moving the mouse never takes control. Everyone sees the pointer of whoever has it.
+- Moving the mouse never takes control. Everyone sees the others' pointers, each in its own colour.
 - The people button in the toolbar shows who is watching. There you can take control or let others take it.
 - The clipboard and file transfers go to whoever is in control.
 
