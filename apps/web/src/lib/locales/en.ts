@@ -278,6 +278,7 @@ export const EN = {
   'relay.measuring': 'Measuring…',
   'relay.latency': '{ms} ms',
   'relay.noLatency': 'Latency unknown',
+  'relay.nodes': '{n} relays',
 
   // Team
   'team.back': 'Back to desktops',

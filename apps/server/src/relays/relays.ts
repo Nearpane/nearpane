@@ -1,5 +1,10 @@
 // TURN relays, each with a name people pick it by (account setting "relay").
 //
+// People pick a region, not a relay: relays that announce the same region
+// (eu-frankfurt) are one choice, shown by its first relay's name, and a
+// session in it gets all of them (the browser uses the nearest that answers).
+// A relay without a region (TURN_RELAYS, TURN_URLS) is a region of its own.
+//
 //   TURN_RELAYS=Singapore=turn:sg.example.com:3478?transport=udp,turn:sg.example.com:3478?transport=tcp;Frankfurt=turn:fra.example.com:3478?transport=udp
 //
 // Relays are separated by ";", a relay's addresses by ",". TURN_URLS (the
@@ -57,10 +62,51 @@ export function parseRelays(turnRelays = '', turnUrls = ''): Relay[] {
   });
 }
 
-/** The addresses a session gets: the chosen relay's, or every relay's (the browser then uses the nearest). */
+/** The region a relay counts under: the one it announced, else its own id. */
+export const areaOf = (r: Relay) => r.region || r.id;
+
+/** The regions people pick from, in the order their first relay comes. */
+export interface RelayArea {
+  /** The region (eu-frankfurt), or a lone relay's id: what the account setting stores. */
+  id: string;
+  name: string;
+  /** As announced; null for relays from the configuration. */
+  region: string | null;
+  relays: Relay[];
+}
+
+export function relayAreas(relays: Relay[]): RelayArea[] {
+  const areas = new Map<string, RelayArea>();
+  for (const r of relays) {
+    const id = areaOf(r);
+    const a = areas.get(id);
+    if (a) a.relays.push(r);
+    else areas.set(id, { id, name: r.name, region: r.region || null, relays: [r] });
+  }
+  return [...areas.values()];
+}
+
+/**
+ * A stored choice as a region: the region itself, or (as stored before
+ * regions) a relay's id, which counts as its region. null when neither is on
+ * offer now.
+ */
+export function choiceArea(relays: Relay[], choice: string | null | undefined): string | null {
+  if (!choice) return null;
+  if (relays.some((r) => areaOf(r) === choice)) return choice;
+  const r = relays.find((x) => x.id === choice);
+  return r ? areaOf(r) : null;
+}
+
+/** The relays a session gets: the chosen region's, or every relay (the browser then uses the nearest). */
+function offered(relays: Relay[], choice: string | null | undefined): Relay[] {
+  const area = choiceArea(relays, choice);
+  return area ? relays.filter((r) => areaOf(r) === area) : relays;
+}
+
+/** The addresses a session gets. */
 export function relayUrls(relays: Relay[], choice: string | null | undefined): string[] {
-  const chosen = choice ? relays.find((r) => r.id === choice) : undefined;
-  return (chosen ? [chosen] : relays).flatMap((r) => r.urls);
+  return offered(relays, choice).flatMap((r) => r.urls);
 }
 
 /**
@@ -78,9 +124,9 @@ export function stunUrl(urls: string[]): string | null {
  * addresses: the viewer shows a relay by its name, never by its address.
  */
 export function relayNames(relays: Relay[], choice: string | null | undefined): Record<string, string> {
-  const chosen = choice ? relays.find((r) => r.id === choice) : undefined;
+  const area = new Map(relayAreas(relays).map((a) => [a.id, a.name]));
   const names: Record<string, string> = {};
-  for (const r of chosen ? [chosen] : relays) for (const u of r.urls) names[relayHost(u)] = r.name;
+  for (const r of offered(relays, choice)) for (const u of r.urls) names[relayHost(u)] = area.get(areaOf(r)) ?? r.name;
   return names;
 }
 

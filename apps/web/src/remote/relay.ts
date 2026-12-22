@@ -111,6 +111,12 @@ export async function stunRtt(url: string): Promise<number | null> {
   return Math.min(first, (await stunOnce(url)) ?? first);
 }
 
+/** A region's round trip: its nearest relay's, measured all at once. null if none answers. */
+export async function regionRtt(urls: string[]): Promise<number | null> {
+  const all = (await Promise.all(urls.map(stunRtt))).filter((ms): ms is number => ms !== null);
+  return all.length ? Math.min(...all) : null;
+}
+
 /**
  * Keep only the nearest relay, measured once and then remembered for a while.
  * Host names are grouped by the relay address they lead to, as one relay is

@@ -1,14 +1,15 @@
-// The TURN relays this service has now, with where they run and how far they
-// are from this browser, and which one this account's sessions use when they
-// go through one: the nearest (measured on connect), or one picked here.
-// Hidden when the service has no relay; with a single one there's no choice.
+// The regions this service has TURN relays in now, with how far they are from
+// this browser, and which one this account's sessions use when they go
+// through a relay: the nearest (measured on connect), or one picked here. A
+// region may have several relays: sessions there use the nearest that
+// answers. Hidden with no relay; with a single region there's no choice.
 
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { api, type RelayChoices as Relays } from '@/lib/api';
 import { tr, useT } from '@/lib/t';
-import { stunRtt } from '@/remote/relay';
+import { regionRtt } from '@/remote/relay';
 
 type Relay = Relays['relays'][number];
 
@@ -40,7 +41,7 @@ export default function RelayCard() {
         if (gone) return;
         setR(got);
         for (const { id, stun } of got.relays) {
-          if (stun) void stunRtt(stun).then((ms) => !gone && setRtt((m) => ({ ...m, [id]: ms })));
+          if (stun.length) void regionRtt(stun).then((ms) => !gone && setRtt((m) => ({ ...m, [id]: ms })));
         }
       })
       .catch(() => {});
@@ -61,7 +62,7 @@ export default function RelayCard() {
   };
 
   const latency = ({ id, stun }: Relay) => {
-    const ms = stun ? rtt[id] : null;
+    const ms = stun.length ? rtt[id] : null;
     if (ms === undefined) return t('relay.measuring');
     return ms === null ? t('relay.noLatency') : t('relay.latency', { ms });
   };
@@ -77,7 +78,13 @@ export default function RelayCard() {
         <ul className="divide-y" aria-label={t('relay.title')}>
           {r.relays.length > 1 && <Row name={t('relay.nearest')} detail={t('relay.auto')} radio={radio(null)} />}
           {r.relays.map((x) => (
-            <Row key={x.id} name={x.name} detail={x.region} latency={latency(x)} radio={radio(x.id)} />
+            <Row
+              key={x.id}
+              name={x.name}
+              detail={[x.region, x.nodes > 1 ? t('relay.nodes', { n: x.nodes }) : null].filter(Boolean).join(' · ') || null}
+              latency={latency(x)}
+              radio={radio(x.id)}
+            />
           ))}
         </ul>
       </CardContent>

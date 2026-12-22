@@ -3,7 +3,7 @@
 
 import { BadRequestException, ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service.js';
-import { stunUrl } from '../relays/relays.js';
+import { choiceArea, relayAreas, stunUrl } from '../relays/relays.js';
 import { RelaysService } from '../relays/relays.service.js';
 import { AgentHub } from '../signaling/agent-hub.js';
 import { checkNewPassword, EMAIL_RE, sha256, type SessionUser } from './auth.service.js';
@@ -19,17 +19,28 @@ export class AccountService {
     private readonly relays: RelaysService,
   ) {}
 
-  /** The relays this service has, and the one this person chose (null: the nearest). */
+  /**
+   * The regions this service has relays in, and the one this person chose
+   * (null: the nearest). Each region lists where to time its relays from the
+   * browser (stun), and how many relays it has.
+   */
   async relay(userId: string) {
     const u = await this.db.user.findUniqueOrThrow({ where: { id: userId }, select: { relay: true } });
-    const relays = (await this.relays.list()).map(({ id, name, region, urls }) => ({ id, name, region: region || null, stun: stunUrl(urls) }));
-    // A relay since removed (or not heard from lately) counts as no choice.
-    return { choice: relays.some((r) => r.id === u.relay) ? u.relay : null, relays };
+    const all = await this.relays.list();
+    const relays = relayAreas(all).map((a) => ({
+      id: a.id,
+      name: a.name,
+      region: a.region,
+      stun: a.relays.map((r) => stunUrl(r.urls)).filter((s): s is string => !!s),
+      nodes: a.relays.length,
+    }));
+    // A region with no relay left (or none heard from lately) counts as no choice.
+    return { choice: choiceArea(all, u.relay), relays };
   }
 
   async setRelay(userId: string, choice: unknown) {
-    if (choice !== null && !(typeof choice === 'string' && (await this.relays.list()).some((r) => r.id === choice))) {
-      throw new BadRequestException('No such relay');
+    if (choice !== null && !(typeof choice === 'string' && relayAreas(await this.relays.list()).some((a) => a.id === choice))) {
+      throw new BadRequestException('No such relay region');
     }
     await this.db.user.update({ where: { id: userId }, data: { relay: choice } });
     return this.relay(userId);
