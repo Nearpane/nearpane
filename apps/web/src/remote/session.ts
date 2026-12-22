@@ -32,6 +32,15 @@ const AUTO_RELAY_SETTLE_S = 5;
 /** A connection not up by then is given up on (and retried). */
 const CONNECT_TIMEOUT_MS = 20_000;
 
+/** Who is watching this desktop, and who of them controls it (agent's `{t:'room'}`). */
+export interface Room {
+  people: string[];
+  /** This browser, in `people`. */
+  me: number;
+  /** Who controls it; null: nobody (the next click or key takes it). */
+  holder: number | null;
+}
+
 export interface Status {
   text: string;
   detail?: string;
@@ -58,6 +67,10 @@ export interface RemoteView {
   onQuality?(q: Quality | null): void;
   /** What this session offers: a TURN relay to choose, remote sound. */
   onFeatures?(f: Features): void;
+  /** Who is watching and who controls the desktop; null when not connected. */
+  onRoom?(r: Room | null): void;
+  /** Input from here was ignored: `holder` is still using the desktop. */
+  onBusy?(holder: string): void;
   /** No key and no pass, and not logged in: send them to the login page. */
   onLoginNeeded(): void;
   /** The remembered key failed: stop using it. */
@@ -98,6 +111,11 @@ export class RemoteController {
   private stopped = false;
   private retryTimer?: ReturnType<typeof setTimeout>;
   resizedThisSession = false;
+  /** When this browser last asked for its size with the fit button. */
+  private fitAskedAt = 0;
+  /** Reconnecting after someone else resized the screen: don't resize it back. */
+  keepSize = false;
+  room: Room | null = null;
   readonly cursor: RemoteCursor;
   prefs: Prefs = loadPrefs();
   /** Plays the remote sound, apart from the video so it can stay muted. */
@@ -209,7 +227,26 @@ export class RemoteController {
 
   fit() {
     this.resizedThisSession = false;
+    this.fitAskedAt = performance.now();
     this.session?.maybeFit(true);
+  }
+
+  /** Take control of the desktop (others watching; see collab.rs in the agent). */
+  takeControl() {
+    this.session?.sendInput({ t: 'control', take: true });
+    this.view.video.focus();
+  }
+
+  /** Let the others take control at once. */
+  releaseControl() {
+    this.session?.sendInput({ t: 'control', release: true });
+  }
+
+  /** The agent said who is here. */
+  setRoom(room: Room | null) {
+    this.room = room;
+    this.cursor.follow(room !== null && room.people.length > 1 && room.holder !== room.me);
+    this.view.onRoom?.(room);
   }
 
   /** Ctrl+Alt+Del on the remote (browsers can't send it as keys). */
@@ -260,6 +297,10 @@ export class RemoteController {
       } catch {
         return this.view.onStatus({ text: 'Invalid link', detail: 'The key in this link is malformed.', error: true });
       }
+      // Stopped while the key was imported (React runs effects twice in
+      // development): don't open a session nobody will close. The agent
+      // keeps every viewer now, so it would linger as a second person.
+      if (this.stopped) return;
     }
     this.session?.close();
     const s = (this.session = new Session(this, key));
@@ -298,6 +339,15 @@ export class RemoteController {
       this.view.onKeyRejected();
       return this.view.onStatus({ text: s.fatal, error: true });
     }
+    if (s.reason === 'too many people are viewing this desktop') {
+      this.view.onToolbar(false);
+      return this.view.onStatus({
+        text: 'Too many people are watching',
+        detail: 'This desktop is shown to a few browsers at most. Try again once someone leaves.',
+        idle: true,
+        action: 'Try again',
+      });
+    }
     if (s.reason === 'another browser connected') {
       // Don't reconnect on our own: two open tabs would keep kicking each other off.
       this.view.onToolbar(false);
@@ -327,6 +377,12 @@ export class RemoteController {
         idle: true,
         action: 'Try again',
       });
+    }
+    // Someone else resized the screen (the agent restarts for it on Windows):
+    // keep their size rather than fit it back to this window.
+    if (s.reason === 'resize' && performance.now() - this.fitAskedAt > 30_000) {
+      this.keepSize = true;
+      this.resizedThisSession = true;
     }
     const delay = s.reason === 'resize' ? 200 : Math.min(30_000, 1000 * 2 ** Math.min(this.attempt++, 5));
     this.view.onStatus({
@@ -478,6 +534,7 @@ class Session {
   close() {
     this.closed = true;
     this.ctl.view.onQuality?.(null);
+    if (this.ctl.room) this.ctl.setRoom(null);
     this.detachInput?.();
     clearInterval(this.statsTimer);
     this.latency?.stop();
@@ -562,7 +619,8 @@ class Session {
         }
         // The window's size comes along, so the agent can size the screen
         // before the stream starts (no picture at the old size, no reconnect).
-        const fit = this.wantedSize();
+        const fit = this.ctl.keepSize ? null : this.wantedSize();
+        this.ctl.keepSize = false;
         this.send({ type: 'auth', mac: await mac(this.key!, 'client', this.sid, msg.nonce), ...(fit ? { fit } : {}) });
         this.ctl.view.onStatus({ text: 'Starting stream…' });
         break;
@@ -585,7 +643,7 @@ class Session {
           this.fatal = `${msg.reason[0].toUpperCase()}${msg.reason.slice(1)}. Open it with its full connect link (\`rdesk-agent link\` on that machine).`;
         }
         if (msg.reason === 'authentication failed') this.fatal = 'Wrong key. Get a fresh link with `rdesk-agent link`.';
-        if (msg.reason?.startsWith('too many')) this.fatal = msg.reason;
+        if (msg.reason?.startsWith('too many failed')) this.fatal = msg.reason;
         // Ended from the dashboard: don't reconnect on our own.
         if (msg.reason?.startsWith('disconnected by ')) this.fatal = `${msg.reason[0].toUpperCase()}${msg.reason.slice(1)}.`;
         if (msg.reason === 'the share link was revoked') this.fatal = 'The share link was revoked.';
@@ -671,6 +729,8 @@ class Session {
           // match its clock to ours (frame capture times, latency.ts).
           if (msg.t === 'ping' && e.channel.readyState === 'open')
             e.channel.send(JSON.stringify({ t: 'pong', ts: msg.ts, at: Math.round(performance.now() * 1000) / 1000 }));
+          // Where the pointer of whoever controls the desktop is.
+          else if (msg.t === 'pointer') this.ctl.cursor.followTo(msg.x, msg.y);
         };
       }
     };
@@ -715,6 +775,10 @@ class Session {
       this.applyView();
     } else if (msg.t === 'cursor') {
       this.ctl.cursor.set(msg);
+    } else if (msg.t === 'room' && Array.isArray(msg.people)) {
+      this.ctl.setRoom({ people: msg.people.map(String), me: Number(msg.me), holder: typeof msg.holder === 'number' ? msg.holder : null });
+    } else if (msg.t === 'busy') {
+      this.ctl.view.onBusy?.(String(msg.holder ?? ''));
     } else if (msg.t === 'clock') {
       this.latency?.setClock(msg);
     } else if (msg.t === 'rate') {
@@ -770,7 +834,9 @@ class Session {
     const off = Math.abs(video.videoWidth - w) > 32 || Math.abs(video.videoHeight - h) > 32;
     if (force || (off && !this.ctl.resizedThisSession)) {
       this.ctl.resizedThisSession = true;
-      dc.send(JSON.stringify({ t: 'resize', w, h }));
+      // `manual`: asked for with the fit button. With others watching, the
+      // agent resizes only for that, not for a window resize.
+      dc.send(JSON.stringify({ t: 'resize', w, h, manual: force }));
     }
   }
 
