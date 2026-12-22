@@ -4,7 +4,7 @@ import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { CONFIG, type Config } from '../config.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma.service.js';
-import { type Limits, monthStart, PLANS, type PlanId, planOf } from './plans.js';
+import { type Limits, monthStart, over, PLANS, type PlanId, planOf, UNLIMITED } from './plans.js';
 
 /** A transaction client or the service itself. */
 type Db = Pick<PrismaClient, 'workspace' | 'device' | 'membership' | 'invite' | 'share' | 'relayUsage'>;
@@ -19,6 +19,8 @@ export class PlanLimitException extends HttpException {
 export interface Usage {
   plan: PlanId;
   planName: string;
+  /** PLAN_LIMITS: whether this server holds workspaces to their plan. */
+  planLimits: boolean;
   limits: Limits;
   /** The workspace has relay switched on (it still needs a plan that includes it). */
   relayOn: boolean;
@@ -37,7 +39,8 @@ export class PlansService {
   async plan(workspaceId: string, db: Db = this.db) {
     const w = await db.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { plan: true, relay: true, personal: true } });
     const id = planOf(w.plan);
-    return { id, ...PLANS[id], relayOn: w.relay, personal: w.personal };
+    const limits = this.cfg.planLimits ? PLANS[id].limits : UNLIMITED;
+    return { id, name: PLANS[id].name, limits, relayOn: w.relay, personal: w.personal };
   }
 
   async relayBytes(workspaceId: string, db: Db = this.db) {
@@ -56,6 +59,7 @@ export class PlansService {
     return {
       plan: p.id,
       planName: p.name,
+      planLimits: this.cfg.planLimits,
       limits: p.limits,
       relayOn: p.relayOn,
       relayPolicy: this.cfg.relayPolicy,
@@ -67,7 +71,7 @@ export class PlansService {
   async checkDevices(workspaceId: string, adding = 1, db: Db = this.db) {
     const p = await this.plan(workspaceId, db);
     const n = await db.device.count({ where: { workspaceId } });
-    if (n + adding > p.limits.devices) {
+    if (over(n + adding, p.limits.devices)) {
       throw new PlanLimitException(
         `The ${p.name} plan allows ${p.limits.devices} desktop${p.limits.devices === 1 ? '' : 's'} per workspace; remove one first`,
       );
@@ -81,7 +85,7 @@ export class PlansService {
       db.membership.count({ where: { workspaceId } }),
       db.invite.count({ where: { workspaceId, acceptedAt: null, expiresAt: { gt: new Date() } } }),
     ]);
-    if (members + invites + 1 > p.limits.members) {
+    if (over(members + invites + 1, p.limits.members)) {
       throw new PlanLimitException(`The ${p.name} plan allows ${p.limits.members} people per team, pending invites included`);
     }
   }
@@ -90,7 +94,7 @@ export class PlansService {
   async checkShares(workspaceId: string, deviceId: string) {
     const p = await this.plan(workspaceId);
     const live = await this.db.share.count({ where: { deviceId, revokedAt: null, expiresAt: { gt: new Date() } } });
-    if (live + 1 > p.limits.sharesPerDevice) {
+    if (over(live + 1, p.limits.sharesPerDevice)) {
       throw new PlanLimitException(`The ${p.name} plan allows ${p.limits.sharesPerDevice} live share links per desktop; revoke one first`);
     }
   }
@@ -107,7 +111,8 @@ export class PlansService {
     if (this.cfg.relayPolicy === 'off' || !workspaceId) return { ok: false, workspaceId };
     const p = await this.plan(workspaceId);
     if (!p.limits.relay || !p.relayOn) return { ok: false, workspaceId };
-    return { ok: (await this.relayBytes(workspaceId)) < p.limits.relayBytesPerMonth, workspaceId };
+    const max = p.limits.relayBytesPerMonth;
+    return { ok: max === null || (await this.relayBytes(workspaceId)) < max, workspaceId };
   }
 
   /** Count relay traffic against this month. */

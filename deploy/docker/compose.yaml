@@ -48,7 +48,9 @@ services:
       TURN_URLS: ${TURN_URLS:-}
       TURN_RELAYS: ${TURN_RELAYS:-}
       TURN_SECRET: ${TURN_SECRET:-}
+      RELAY_TOKEN: ${RELAY_TOKEN:-}
       RELAY_POLICY: ${RELAY_POLICY:-all}
+      PLAN_LIMITS: ${PLAN_LIMITS:-off}
       PUBLIC_URL: https://${DOMAIN}
       SMTP_URL: ${SMTP_URL:-}
       MAIL_FROM: ${MAIL_FROM:-rdesk <no-reply@${DOMAIN}>}

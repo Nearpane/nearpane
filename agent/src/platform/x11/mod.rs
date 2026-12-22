@@ -87,6 +87,11 @@ impl Desktop for X11Desktop {
         format!("X11 display {}", self.display)
     }
 
+    // A second ximagesrc is just more XGetImage/XShm requests.
+    fn previews_while_streaming(&self) -> bool {
+        true
+    }
+
     fn capture_source(&self) -> String {
         // The pointer is drawn by the browser (see cursor.rs), not into the video.
         format!("ximagesrc name=src display-name=\"{}\" use-damage=false show-pointer=false", self.display)

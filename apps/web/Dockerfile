@@ -17,7 +17,32 @@ COPY packages/protocol/package.json packages/protocol/
 RUN CI=1 pnpm install --frozen-lockfile --filter "@rdesk/web..." --reporter=silent
 COPY apps/web apps/web
 COPY packages packages
-RUN pnpm --filter @rdesk/web build
+# The public address, e.g. https://rdesk.example.com: with it the blog gets
+# canonical links, a sitemap.xml and robots.txt (apps/web/blog/plugin.ts).
+ARG RDESK_SITE_URL=
+# Optional search engine tokens (deploy/SEO.md): verification meta tags, and
+# the IndexNow key file.
+ARG RDESK_GOOGLE_SITE_VERIFICATION=
+ARG RDESK_BING_SITE_VERIFICATION=
+ARG RDESK_INDEXNOW_KEY=
+# A hosted service's operator. With the first three set, this is a hosted
+# build: the landing page with prices, the blog, and terms, privacy and
+# refund pages under /legal/. Without them, the plain open-source build:
+# `/` opens the login page, with no plans or prices anywhere
+# (apps/web/blog/plugin.ts, apps/web/src/lib/hosted.ts).
+ARG RDESK_OPERATOR_NAME=
+ARG RDESK_OPERATOR_EMAIL=
+ARG RDESK_OPERATOR_COUNTRY=
+ARG RDESK_OPERATOR_ADDRESS=
+RUN RDESK_SITE_URL="$RDESK_SITE_URL" \
+    RDESK_OPERATOR_NAME="$RDESK_OPERATOR_NAME" \
+    RDESK_OPERATOR_EMAIL="$RDESK_OPERATOR_EMAIL" \
+    RDESK_OPERATOR_COUNTRY="$RDESK_OPERATOR_COUNTRY" \
+    RDESK_OPERATOR_ADDRESS="$RDESK_OPERATOR_ADDRESS" \
+    RDESK_GOOGLE_SITE_VERIFICATION="$RDESK_GOOGLE_SITE_VERIFICATION" \
+    RDESK_BING_SITE_VERIFICATION="$RDESK_BING_SITE_VERIFICATION" \
+    RDESK_INDEXNOW_KEY="$RDESK_INDEXNOW_KEY" \
+    pnpm --filter @rdesk/web build
 
 # nginx as an unprivileged user (uid 101), listening on 8080.
 FROM nginxinc/nginx-unprivileged:1.27-alpine

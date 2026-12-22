@@ -11,6 +11,8 @@ export interface Relay {
   /** Stable id stored in the account setting (from the name). */
   id: string;
   name: string;
+  /** Where it runs (eu-frankfurt), if it announced that. */
+  region?: string;
   urls: string[];
 }
 
@@ -59,4 +61,50 @@ export function parseRelays(turnRelays = '', turnUrls = ''): Relay[] {
 export function relayUrls(relays: Relay[], choice: string | null | undefined): string[] {
   const chosen = choice ? relays.find((r) => r.id === choice) : undefined;
   return (chosen ? [chosen] : relays).flatMap((r) => r.urls);
+}
+
+/**
+ * Where a browser can time the round trip to a relay: TURN servers answer STUN
+ * requests on the same port without credentials. null when the relay has no
+ * plain UDP address.
+ */
+export function stunUrl(urls: string[]): string | null {
+  const udp = urls.find((u) => u.startsWith('turn:') && !/transport=tcp/i.test(u));
+  return udp ? `stun:${udp.slice('turn:'.length).split('?')[0]}` : null;
+}
+
+/**
+ * The names of the relays a session is offered, by the host in their
+ * addresses: the viewer shows a relay by its name, never by its address.
+ */
+export function relayNames(relays: Relay[], choice: string | null | undefined): Record<string, string> {
+  const chosen = choice ? relays.find((r) => r.id === choice) : undefined;
+  const names: Record<string, string> = {};
+  for (const r of chosen ? [chosen] : relays) for (const u of r.urls) names[relayHost(u)] = r.name;
+  return names;
+}
+
+/** What a relay announces about itself (POST /api/relays/heartbeat). */
+export interface Heartbeat {
+  id: string;
+  name: string;
+  region: string;
+  urls: string[];
+}
+
+const RELAY_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const TURN_URL_RE = /^turns?:[^\s,;]{1,200}$/;
+
+/** A heartbeat's body, checked; null when malformed. `leaving` needs only the id. */
+export function parseHeartbeat(body: unknown): (Heartbeat & { leaving: boolean }) | null {
+  if (!body || typeof body !== 'object') return null;
+  const b = body as Record<string, unknown>;
+  if (typeof b.id !== 'string' || !RELAY_ID_RE.test(b.id)) return null;
+  if (b.leaving === true) return { id: b.id, name: '', region: '', urls: [], leaving: true };
+  const name = typeof b.name === 'string' ? b.name.trim() : '';
+  const region = b.region === undefined ? '' : typeof b.region === 'string' ? b.region.trim() : null;
+  if (!name || name.length > 64 || region === null || region.length > 64) return null;
+  if (!Array.isArray(b.urls) || b.urls.length < 1 || b.urls.length > 8) return null;
+  if (!b.urls.every((u) => typeof u === 'string' && TURN_URL_RE.test(u))) return null;
+  return { id: b.id, name, region, urls: b.urls as string[], leaving: false };
 }

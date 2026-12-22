@@ -1,6 +1,6 @@
 // Operator commands, run where the service runs (same DATABASE_URL):
 //
-//   node dist/cli.js plans                                 the plans and their limits
+//   node dist/cli.js plans                                 the plans and their limits (enforced with PLAN_LIMITS=on)
 //   node dist/cli.js workspaces <email>                    an account's workspaces, with plans
 //   node dist/cli.js set-plan <workspace-id|email> <plan>  (an email: that account's personal workspace)
 //
@@ -24,9 +24,10 @@ if (cmd === 'plans') {
   for (const id of PLAN_IDS) {
     const l = PLANS[id].limits;
     console.log(
-      `${id.padEnd(6)} ${l.devices} desktops, ${l.members} people, ${l.sharesPerDevice} share links per desktop, relay ${l.relay ? `${l.relayBytesPerMonth / GB} GB/month` : 'no'}`,
+      `${id.padEnd(6)} ${l.devices} desktops, ${l.members} people, ${l.sharesPerDevice} share links per desktop, relay ${l.relay ? `${(l.relayBytesPerMonth ?? 0) / GB} GB/month` : 'no'}`,
     );
   }
+  if (!loadConfig().planLimits) console.log('Not enforced: this server runs without PLAN_LIMITS=on.');
   process.exit(0);
 }
 if (!cmd || (cmd === 'workspaces' && args.length !== 1) || (cmd === 'set-plan' && args.length !== 2)) usage();

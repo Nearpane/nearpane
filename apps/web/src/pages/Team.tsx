@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ApiError, api, canManage, type Role, type User, type Workspace } from '@/lib/api';
+import { tr, useT } from '@/lib/t';
 
 interface Members {
   role: Role;
@@ -18,6 +19,7 @@ interface Members {
 }
 
 function CopyLink({ url }: { url: string }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex items-start gap-2 rounded-xl bg-surface-sunken p-3">
@@ -25,7 +27,7 @@ function CopyLink({ url }: { url: string }) {
       <Button
         variant="ghost"
         size="icon-xs"
-        aria-label="Copy"
+        aria-label={t('common.copy')}
         onClick={async () => {
           await navigator.clipboard.writeText(url).catch(() => {});
           setCopied(true);
@@ -39,6 +41,7 @@ function CopyLink({ url }: { url: string }) {
 }
 
 export default function Team() {
+  const t = useT();
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const [me, setMe] = useState<User | null>(null);
@@ -103,7 +106,7 @@ export default function Team() {
           {error}
         </p>
         <Button variant="link" asChild className="px-0">
-          <Link to="/">Back to desktops</Link>
+          <Link to="/">{t('team.back')}</Link>
         </Button>
       </main>
     );
@@ -121,14 +124,13 @@ export default function Team() {
         <div>
           <h1 className="display text-[30px] sm:text-[34px]">{ws.name}</h1>
           <p className="text-sm text-muted-foreground">
-            Team · you are {data.role}. Owners manage everything; admins manage members and desktops; members see and connect to the
-            desktops.
+            {t('team.intro', { role: tr(`role.${data.role}`) })}
           </p>
         </div>
 
         <Card>
           <CardHeader>
-            <CardTitle>Members</CardTitle>
+            <CardTitle>{t('nav.members')}</CardTitle>
           </CardHeader>
           <CardContent className="grid gap-2">
             {data.members.map((m) => {
@@ -137,23 +139,23 @@ export default function Team() {
               return (
                 <div key={m.userId} className="flex flex-wrap items-center gap-3 border-b py-2 last:border-0">
                   <span className="min-w-0 flex-1 truncate">
-                    {m.email} {self && <span className="text-muted-foreground">(you)</span>}
+                    {m.email} {self && <span className="text-muted-foreground">{t('team.you')}</span>}
                   </span>
                   {canEdit ? (
-                    <Select value={m.role} onValueChange={(r) => void act(() => api('PATCH', `/api/workspaces/${id}/members/${m.userId}`, { role: r }), 'Role changed')()}>
+                    <Select value={m.role} onValueChange={(r) => void act(() => api('PATCH', `/api/workspaces/${id}/members/${m.userId}`, { role: r }), tr('team.roleChanged'))()}>
                       <SelectTrigger size="sm" className="w-28">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
                         {assignable.map((r) => (
                           <SelectItem key={r} value={r}>
-                            {r}
+                            {t(`role.${r}`)}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                   ) : (
-                    <Badge variant="outline">{m.role}</Badge>
+                    <Badge variant="outline">{t(`role.${m.role}`)}</Badge>
                   )}
                   {(canEdit || self) && (
                     <Button
@@ -163,9 +165,9 @@ export default function Team() {
                       onClick={act(async () => {
                         await api('DELETE', `/api/workspaces/${id}/members/${m.userId}`, {});
                         if (self) navigate('/', { replace: true });
-                      }, self ? undefined : 'Removed')}
+                      }, self ? undefined : tr('team.removed'))}
                     >
-                      <UserMinus /> {self ? 'Leave' : 'Remove'}
+                      <UserMinus /> {t(self ? 'team.leave' : 'common.remove')}
                     </Button>
                   )}
                 </div>
@@ -177,37 +179,35 @@ export default function Team() {
         {admin && (
           <Card>
             <CardHeader>
-              <CardTitle>Invite someone</CardTitle>
-              <CardDescription>
-                You get a link to send them. Only an account with that email can use it, once, within 7 days.
-              </CardDescription>
+              <CardTitle>{t('team.invite')}</CardTitle>
+              <CardDescription>{t('team.inviteDesc')}</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3">
               <form onSubmit={invite} className="flex flex-wrap gap-2">
-                <Input type="email" placeholder="name@example.com" required value={email} onChange={(e) => setEmail(e.target.value)} className="min-w-52 flex-1" />
+                <Input type="email" placeholder={t('team.emailPh')} required value={email} onChange={(e) => setEmail(e.target.value)} className="min-w-52 flex-1" />
                 <Select value={role} onValueChange={(r) => setRole(r as 'member' | 'admin')}>
                   <SelectTrigger className="w-28">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="member">member</SelectItem>
-                    <SelectItem value="admin">admin</SelectItem>
+                    <SelectItem value="member">{t('role.member')}</SelectItem>
+                    <SelectItem value="admin">{t('role.admin')}</SelectItem>
                   </SelectContent>
                 </Select>
                 <Button type="submit" disabled={!email}>
-                  Create link
+                  {t('common.createLink')}
                 </Button>
               </form>
               {link && <CopyLink url={link} />}
               {data.invites.length > 0 && (
                 <div className="grid gap-1">
-                  <p className="text-xs text-muted-foreground">Waiting to be accepted</p>
+                  <p className="text-xs text-muted-foreground">{t('team.waiting')}</p>
                   {data.invites.map((i) => (
                     <div key={i.id} className="flex items-center gap-3 text-sm">
                       <span className="flex-1 truncate">{i.email}</span>
-                      <Badge variant="outline">{i.role}</Badge>
-                      <Button variant="ghost" size="sm" onClick={act(() => api('DELETE', `/api/workspaces/${id}/invites/${i.id}`, {}), 'Invite revoked')}>
-                        Revoke
+                      <Badge variant="outline">{t(`role.${i.role}`)}</Badge>
+                      <Button variant="ghost" size="sm" onClick={act(() => api('DELETE', `/api/workspaces/${id}/invites/${i.id}`, {}), tr('team.inviteRevoked'))}>
+                        {t('common.revoke')}
                       </Button>
                     </div>
                   ))}
@@ -222,25 +222,25 @@ export default function Team() {
         {admin && (
           <Card>
             <CardHeader>
-              <CardTitle>Team</CardTitle>
+              <CardTitle>{t('team.title')}</CardTitle>
             </CardHeader>
             <CardContent className="grid gap-4">
               <form
                 className="flex gap-2"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void act(() => api('PATCH', `/api/workspaces/${id}`, { name }), 'Renamed')();
+                  void act(() => api('PATCH', `/api/workspaces/${id}`, { name }), tr('team.renamed'))();
                 }}
               >
                 <Input maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
                 <Button type="submit" variant="outline" disabled={!name.trim() || name === ws.name}>
-                  Rename
+                  {t('team.rename')}
                 </Button>
               </form>
               {owner &&
                 (confirmDelete ? (
                   <div className="flex flex-wrap items-center gap-2 text-sm">
-                    Delete {ws.name}? Its desktops leave the account (their connect links keep working).
+                    {t('team.deleteConfirm', { name: ws.name })}
                     <Button
                       variant="destructive"
                       size="sm"
@@ -249,15 +249,15 @@ export default function Team() {
                         navigate('/', { replace: true });
                       })}
                     >
-                      Delete team
+                      {t('team.delete')}
                     </Button>
                     <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(false)}>
-                      Cancel
+                      {t('common.cancel')}
                     </Button>
                   </div>
                 ) : (
                   <Button variant="ghost" className="w-fit text-destructive" onClick={() => setConfirmDelete(true)}>
-                    Delete team…
+                    {t('team.deleteDots')}
                   </Button>
                 ))}
             </CardContent>

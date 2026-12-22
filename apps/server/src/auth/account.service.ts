@@ -1,9 +1,10 @@
 // The account page: sign-in sessions, password and email changes, the TURN
 // relay to use, deleting the account.
 
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
-import { CONFIG, type Config } from '../config.js';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service.js';
+import { stunUrl } from '../relays/relays.js';
+import { RelaysService } from '../relays/relays.service.js';
 import { AgentHub } from '../signaling/agent-hub.js';
 import { checkNewPassword, EMAIL_RE, sha256, type SessionUser } from './auth.service.js';
 import { hashPassword, verifyPassword } from './passwords.js';
@@ -15,19 +16,19 @@ export class AccountService {
   constructor(
     private readonly db: PrismaService,
     private readonly hub: AgentHub,
-    @Inject(CONFIG) private readonly cfg: Config,
+    private readonly relays: RelaysService,
   ) {}
 
   /** The relays this service has, and the one this person chose (null: the nearest). */
   async relay(userId: string) {
     const u = await this.db.user.findUniqueOrThrow({ where: { id: userId }, select: { relay: true } });
-    const relays = this.cfg.turnRelays.map(({ id, name }) => ({ id, name }));
-    // A relay since removed from the configuration counts as no choice.
+    const relays = (await this.relays.list()).map(({ id, name, region, urls }) => ({ id, name, region: region || null, stun: stunUrl(urls) }));
+    // A relay since removed (or not heard from lately) counts as no choice.
     return { choice: relays.some((r) => r.id === u.relay) ? u.relay : null, relays };
   }
 
   async setRelay(userId: string, choice: unknown) {
-    if (choice !== null && !(typeof choice === 'string' && this.cfg.turnRelays.some((r) => r.id === choice))) {
+    if (choice !== null && !(typeof choice === 'string' && (await this.relays.list()).some((r) => r.id === choice))) {
       throw new BadRequestException('No such relay');
     }
     await this.db.user.update({ where: { id: userId }, data: { relay: choice } });
