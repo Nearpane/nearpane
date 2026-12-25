@@ -50,6 +50,18 @@ export const planOf = (p: string): PlanId => (isPlan(p) ? p : 'free');
 /** Whether the free offer still runs: through the whole of its last day (UTC). */
 export const offerOpen = (until: string, now = Date.now()) => !!until && now < Date.parse(`${until}T00:00:00Z`) + 86_400_000;
 
+/** Owners are told this many days before the free offer ends. */
+export const REMIND_DAYS = [14, 3] as const;
+
+/** Days (UTC) until the offer's last day: 0 on that day, null when there's no offer (any more). */
+export const daysLeft = (until: string, now = Date.now()) => (offerOpen(until, now) ? Math.max(0, Math.ceil((Date.parse(`${until}T00:00:00Z`) - now) / 86_400_000)) : null);
+
+/** Which reminder is due now: the latest one reached, or null (too early, or over). */
+export function reminderDue(until: string, now = Date.now()): (typeof REMIND_DAYS)[number] | null {
+  const left = daysLeft(until, now);
+  return left === null ? null : (REMIND_DAYS.findLast((d) => left <= d) ?? null);
+}
+
 /** The plan a workspace is on now: one taken under the free offer ends with it. */
 export const currentPlan = (w: { plan: string; planOffer: boolean }, until: string, now = Date.now()): PlanId =>
   w.planOffer && !offerOpen(until, now) ? 'free' : planOf(w.plan);

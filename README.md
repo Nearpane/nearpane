@@ -414,7 +414,8 @@ There is no billing yet. Until `PLANS_FREE_UNTIL` (a day, UTC, that day
 included; `2027-03-31` unless set, empty for no offer) the owner of a
 workspace can pick any plan there for nothing. Those plans end with that day:
 the workspace is on `free` again and keeps what it has. Moving the date moves
-it for everyone; the public pages have it in `apps/web/src/lib/offer.ts`. An
+it for everyone. With `SMTP_URL` set, owners get an email 14 and 3 days
+before. The public pages have the date in `apps/web/src/lib/offer.ts`. An
 operator can also set a plan, which then stays, where the service runs:
 
 ```bash

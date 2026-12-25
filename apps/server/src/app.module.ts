@@ -14,6 +14,7 @@ import { ActivityService } from './activity/activity.service.js';
 import { DevicesController, SharesController } from './devices/devices.controller.js';
 import { SharesService } from './devices/shares.service.js';
 import { DevicesService } from './devices/devices.service.js';
+import { PlanReminderService } from './plans/plan-reminder.service.js';
 import { PlansService } from './plans/plans.service.js';
 import { PrismaService } from './prisma.service.js';
 import { RelaysController } from './relays/relays.controller.js';
@@ -53,6 +54,7 @@ export class AppModule {
         { provide: CONFIG, useValue: cfg },
         PrismaService,
         PlansService,
+        PlanReminderService,
         RelaysService,
         MailService,
         EmailService,
