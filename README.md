@@ -303,7 +303,8 @@ kubectl apply -k .
   ```
   The account can only change and watch Deployments in `rdesk`. A push then
   updates whatever changed (the API only when its sources did, since restarting
-  it drops sessions) and undoes a rollout that doesn't come up. Manifest changes
+  it drops sessions) and undoes a rollout that doesn't come up. A build older
+  than what runs is skipped; to go back, revert the commit. Manifest changes
   still need `kubectl apply -k`, which puts the images back to `:latest`.
   The cluster's API must be reachable from GitHub; delete the `deployer-token`
   Secret to revoke.
