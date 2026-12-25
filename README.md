@@ -388,7 +388,8 @@ as before (link only).
 
 **Email.** With `SMTP_URL` (`smtp://user:password@host:587` or `smtps://…:465`),
 `MAIL_FROM` and `PUBLIC_URL` (the address links point to) set, the server
-emails a confirmation link after sign-up and email changes (the old address is
+sends mail in the language each person uses the app in (English, Chinese or
+Russian; `apps/server/src/mail/templates.ts`). It emails a confirmation link after sign-up and email changes (the old address is
 told about the change), and "Can't log in?" offers a password reset link
 (valid an hour, single use; it signs out every browser). Links carry their
 token after `#`, like connect links. Without `SMTP_URL`, emails are only

@@ -184,7 +184,7 @@ export function ForgotPassword() {
     setBusy(true);
     setError('');
     try {
-      await api('POST', '/api/password-reset', { email });
+      await api('POST', '/api/password-reset', { email, lang });
       setSent(email.trim());
     } catch (err) {
       setError((err as Error).message);

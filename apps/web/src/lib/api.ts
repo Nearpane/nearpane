@@ -25,6 +25,8 @@ export interface User {
   email: string;
   /** Proved by a link sent there (GET /api/me only). */
   emailVerified?: boolean;
+  /** The language of their emails; null: not known yet (GET /api/me only). */
+  lang?: string | null;
 }
 
 export interface DeviceInfo {
