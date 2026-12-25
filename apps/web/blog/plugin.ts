@@ -15,7 +15,7 @@
 //   description: …   (the lede, search snippet and link preview; ~150 characters)
 //   date: 2026-12-10
 //   category: launch | guide | story
-//   cover: launch | vps | compare | team | agent   (an illustration from art.ts)
+//   cover: launch | vps | compare | team | agent | speed   (an illustration from art.ts)
 //   ---
 //
 // In the text, `## headings` make the table of contents, a numbered list is
