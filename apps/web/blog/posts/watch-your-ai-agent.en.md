@@ -44,13 +44,13 @@ An agent's screen is full of things you wouldn't want on someone else's server: 
 
 ## Sharing with your team
 
-Put the agent's machine in a team workspace and teammates can open it from their own dashboard: handy when the person who knows the tricky step isn't you. One person views a desktop at a time, so it works like passing the keyboard: opening it takes it over, and the other tab offers a button to take it back.
+Put the agent's machine in a team workspace and teammates can open it from their own dashboard: handy when the person who knows the tricky step isn't you. Up to five browsers can watch at once and one is in control, so it works like passing the keyboard: when one person pauses, the next can take over with a click.
 
 ## Good things to know
 
 - **Use a server near you** for the snappiest feel. The pointer is always instant, because it's drawn in your browser; everything else takes a round trip to the server.
 - **Keep the agent's machine for the agent.** A fresh VM with only the accounts it needs is easier to reason about, and easy to rebuild.
-- **During the beta**, the server needs a public IP or IPv6 address, and there's no audio yet.
+- **If the network blocks direct connections**, rdesk tells you what to change. The paid plans include a relay for those networks.
 
 ## Try it
 

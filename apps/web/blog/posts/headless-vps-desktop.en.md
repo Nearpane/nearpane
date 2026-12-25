@@ -15,7 +15,7 @@ Here's the short way.
 ## What you need
 
 - A Linux VPS: Debian 12 or newer, or Ubuntu 24.04 or newer, on x86_64.
-- During the beta, a public IP or IPv6 address on it. Almost every VPS has one.
+- A network that allows direct connections. A public IP or IPv6 address is enough, and almost every VPS has one.
 - A browser. Any current Chrome, Edge, Firefox or Safari.
 
 No monitor, no desktop environment, no open ports, no VPN.
@@ -40,7 +40,7 @@ That's it. The agent only connects *out*, so you don't add a firewall rule or to
 
 - **Pick a server near you** if you'll use it for hours. The pointer is always instant, because it's drawn in your browser; everything else takes a trip to the server and back.
 - **Small servers are fine.** The desktop is light, and the agent is a single file of about 20 MB.
-- **During the beta** there's no audio yet, and one person views a desktop at a time.
+- **Sound and company.** You can turn on the server's sound, and up to five browsers can watch one desktop at once.
 
 ## Try it
 
