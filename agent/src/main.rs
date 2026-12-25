@@ -751,6 +751,9 @@ async fn connection(
     if let Some(token) = agent.cfg.enroll_token.clone() {
         agent.send(json!({ "type": "enroll", "token": token }));
     }
+    // The last session may have ended while the server was away, where nothing
+    // switched to a staged build.
+    agent.restart_if_ready();
     let mut keepalive = tokio::time::interval(Duration::from_secs(25));
     // Memory, disk and uptime change; report them now and then.
     let mut system = tokio::time::interval(Duration::from_secs(300));
@@ -869,8 +872,10 @@ impl Updates {
     }
 }
 
-/// Checks for updates 2 minutes after start, then every 6-7 hours (if the
-/// setting allows), and whenever asked.
+/// Checks for updates 2 minutes after start, then every 30-45 minutes (if the
+/// setting allows), and whenever asked. A check with nothing new fetches only
+/// the small manifest and its signature. (On Windows the agent also starts
+/// afresh after most sessions, so there it checks soon after each one.)
 fn spawn_updater(
     cfg: Config,
     tx: mpsc::UnboundedSender<Result<update::Outcome, String>>,
@@ -885,7 +890,7 @@ fn spawn_updater(
                 _ = now.notified() => true,
             };
             if !asked {
-                wait = Duration::from_secs(6 * 3600 + rand::random::<u64>() % 3600);
+                wait = Duration::from_secs(30 * 60 + rand::random::<u64>() % (15 * 60));
                 if update::build() == 0 || !auto.load(Relaxed) {
                     continue;
                 }

@@ -678,7 +678,7 @@ Agents update themselves from builds CI signed:
   at `/updates/`. `install-server.sh --updates-from owner/repo` fills it from
   that repository's `nightly` release every 15 minutes (`rdesk-updates-sync`;
   for a private repository, set `GITHUB_TOKEN` in `/etc/rdesk/updates.env`).
-- **Agents** check 2 minutes after starting and then every 6–7 hours, unless
+- **Agents** check 2 minutes after starting and then every 30–45 minutes, unless
   "Install updates automatically" is off in the desktop's settings.
   "Update now" (dashboard, desktop settings) checks right away. A newer build
   is downloaded, checked and staged:
