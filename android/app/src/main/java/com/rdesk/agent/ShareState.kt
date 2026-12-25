@@ -9,6 +9,9 @@ object ShareState {
     @Volatile var server = "Not sharing"
     @Volatile var viewing = false
 
+    /** Who is viewing: a pass's user (email, share link), or "link". */
+    @Volatile var viewer: String? = null
+
     /** Real screen size in pixels (for gestures). */
     @Volatile var screenSize = 0 to 0
 

@@ -76,7 +76,7 @@ class Signaling(private val url: String, private val onState: (String) -> Unit) 
         if (socket !== ws) return@post
         ws = null
         timers.forEach { it.cancel(false) }
-        core.endAll()
+        core.endUnconnected()
         if (stopped) return@post
         if (System.currentTimeMillis() - connectedAt > 60_000) backoffS = 1
         onState("Disconnected ($why); retrying in ${backoffS}s")

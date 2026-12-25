@@ -19,6 +19,7 @@ import java.io.File
 /** The signaling side of the agent, driven the way the browser and server drive the Rust agent. */
 class AgentCoreTest {
     private class FakePeer : Peer {
+        override var connected = false
         var gotAnswer: String? = null
         val ice = ArrayList<Pair<Int, String>>()
         var closed = false
@@ -58,7 +59,10 @@ class AgentCoreTest {
         override fun applySettings(settings: JsonObject) {}
         override val actions = listOf("message")
         override fun runAction(action: String, text: String, from: String, done: (String?) -> Unit) = done(null)
-        override fun viewing(active: Boolean) {}
+        val viewers = ArrayList<Pair<Boolean, String>>()
+        override fun viewing(active: Boolean, who: String) {
+            viewers.add(active to who)
+        }
         override fun nowMs() = now
         override fun log(msg: String) {}
 
@@ -160,6 +164,7 @@ class AgentCoreTest {
         val inAccount = base.copy(serverKey = v("serverKey"), workspace = "w")
         assertTrue(handshake(AgentCore(inAccount, io), io, v("sid"), sessionKey, v("pass")))
         assertTrue(io.peerKeys[v("sid")]!!.contentEquals(sessionKey))
+        assertEquals(listOf(true to v("user")), io.viewers)
 
         // Link only: refused again.
         io = FakeIo().apply { now = vector["now"]!!.jsonPrimitive.long * 1000 }
@@ -169,6 +174,40 @@ class AgentCoreTest {
         io = FakeIo().apply { now = (vector["now"]!!.jsonPrimitive.long + 3600) * 1000 }
         assertTrue(!handshake(AgentCore(inAccount, io), io, v("sid"), sessionKey, v("pass")))
         assertEquals("connect pass rejected", io.last("bye")["reason"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun connectedSessionsOutliveTheServer() {
+        val io = FakeIo()
+        val core = AgentCore(cfg, io)
+        assertTrue(handshake(core, io, "up", cfg.keyBytes))
+        io.peers["up"]!!.connected = true
+        core.handle(msg("type" to "client-joined", "sid" to "setting-up"))
+        // The browser lost the server: a connected session doesn't care.
+        core.handle(msg("type" to "client-left", "sid" to "up"))
+        assertEquals(setOf("up", "setting-up"), core.sessionIds())
+        // We lost the server: only sessions still being set up end.
+        core.endUnconnected()
+        assertEquals(setOf("up"), core.sessionIds())
+        assertTrue(!io.peers["up"]!!.closed)
+        // Back online: the server hears we're still streaming.
+        assertEquals(listOf("register", "status", "status"), core.greeting().map { it["type"]!!.jsonPrimitive.content })
+        // Not connected (yet): client-left ends it.
+        io.peers["up"]!!.connected = false
+        core.handle(msg("type" to "client-left", "sid" to "up"))
+        assertTrue(io.peers["up"]!!.closed)
+    }
+
+    @Test
+    fun personAtThePhoneDisconnects() {
+        val io = FakeIo()
+        val core = AgentCore(cfg, io)
+        assertTrue(handshake(core, io, "v", cfg.keyBytes))
+        assertEquals("link", core.viewer)
+        core.endViewing("disconnected by the person at the phone")
+        assertEquals("disconnected by the person at the phone", io.last("bye")["reason"]!!.jsonPrimitive.content)
+        assertEquals(listOf(true to "link", false to "link"), io.viewers)
+        assertNull(core.viewer)
     }
 
     @Test

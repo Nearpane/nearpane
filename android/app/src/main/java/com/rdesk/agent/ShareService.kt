@@ -11,7 +11,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
-import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.Environment
 import android.os.IBinder
@@ -34,11 +33,12 @@ import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
 import org.webrtc.PeerConnectionFactory
-import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.AudioDeviceModule
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import org.webrtc.audio.JavaAudioDeviceModule
 
 /**
@@ -57,14 +57,18 @@ class ShareService : Service() {
     private var egl: EglBase? = null
     private var factory: PeerConnectionFactory? = null
     private var adm: AudioDeviceModule? = null
-    private var capturer: ScreenCapturerAndroid? = null
+    private var capturer: ScreenCapture? = null
     private var helper: SurfaceTextureHelper? = null
     private var source: VideoSource? = null
     private var track: VideoTrack? = null
+    private var repeater: FrameRepeater? = null
 
     @Volatile private var map = ScreenMap(0, 0, 0, 0)
     @Volatile private var opts = StreamOpts()
     private val interp = InputInterpreter { map }
+
+    /** RTT probes and link reports for every peer. */
+    private var ticker: ScheduledExecutorService? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -77,6 +81,11 @@ class ShareService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 shutdown()
+                return START_NOT_STICKY
+            }
+            // From the notification: the person holding the phone ends the viewing.
+            ACTION_DISCONNECT -> {
+                signaling?.let { sig -> sig.post { core?.endViewing(DISCONNECT_REASON) } }
                 return START_NOT_STICKY
             }
             ACTION_START -> {
@@ -113,19 +122,19 @@ class ShareService : Service() {
             .createPeerConnectionFactory()
             .also { this.factory = it }
 
-        val capturer = ScreenCapturerAndroid(projection, object : MediaProjection.Callback() {
-            override fun onStop() {
-                Log.i(TAG, "screen capture stopped by the system or the user")
-                startService(Intent(this@ShareService, ShareService::class.java).setAction(ACTION_STOP))
-            }
-        }).also { this.capturer = it }
+        val capturer = ScreenCapture(projection) {
+            Log.i(TAG, "screen capture stopped by the system or the user")
+            startService(Intent(this@ShareService, ShareService::class.java).setAction(ACTION_STOP))
+        }.also { this.capturer = it }
         val source = factory.createVideoSource(true).also { this.source = it }
         val helper = SurfaceTextureHelper.create("rdesk-capture", egl.eglBaseContext).also { this.helper = it }
-        capturer.initialize(helper, this, source.capturerObserver)
+        val repeater = FrameRepeater(source.capturerObserver) { opts.fps }.also { this.repeater = it }
+        capturer.initialize(helper, this, repeater)
         updateMap()
         capturer.startCapture(map.videoW, map.videoH, opts.fps)
         this.track = factory.createVideoTrack("screen", source)
 
+        ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "rdesk-stats") }
         val sig = Signaling(cfg.agentWsUrl) { state ->
             ShareState.server = state
             ShareState.changed()
@@ -169,14 +178,16 @@ class ShareService : Service() {
 
     private fun settings(s: JsonObject) {
         fun num(k: String, lo: Int, hi: Int, def: Int) = ((s[k] as? JsonPrimitive)?.intOrNull ?: def).coerceIn(lo, hi)
+        // Applied per session by the encoder's caps (a viewer may pick a higher frame rate).
         opts = StreamOpts(fps = num("fps", 5, 60, 30), bitrateKbps = num("bitrateKbps", 300, 50_000, 4000))
-        source?.adaptOutputFormat(map.videoW, map.videoH, opts.fps)
     }
 
     private fun shutdown() {
         signaling?.stop()
         signaling = null
         core = null
+        ticker?.shutdownNow()
+        ticker = null
         try {
             capturer?.stopCapture()
         } catch (e: Exception) {
@@ -184,6 +195,8 @@ class ShareService : Service() {
         }
         capturer?.dispose()
         capturer = null
+        repeater?.dispose()
+        repeater = null
         track?.dispose()
         track = null
         source?.dispose()
@@ -198,6 +211,7 @@ class ShareService : Service() {
         egl = null
         ShareState.sharing = false
         ShareState.viewing = false
+        ShareState.viewer = null
         ShareState.server = "Not sharing"
         ShareState.changed()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -215,14 +229,16 @@ class ShareService : Service() {
         override fun startPeer(sid: String, iceServers: JsonArray, key: ByteArray): Peer {
             val f = factory ?: error("not sharing")
             val t = track ?: error("not sharing")
+            val tick = ticker ?: error("not sharing")
             return WebRtcPeer(
-                sid, f, t, iceServers, key, opts,
+                sid, f, t, iceServers, key, opts, tick,
                 send = sig::send,
                 onInput = { v ->
                     val cmds = synchronized(interp) { interp.handle(v, SystemClock.uptimeMillis()) }
                     InputService.instance?.run(cmds)
                 },
                 onEnd = { reason -> sig.post { core?.endSession(sid, reason) } },
+                onKeyframeWanted = { repeater?.kick() },
             )
         }
 
@@ -291,8 +307,10 @@ class ShareService : Service() {
             }
         }
 
-        override fun viewing(active: Boolean) {
+        override fun viewing(active: Boolean, who: String) {
+            repeater?.viewing = active
             ShareState.viewing = active
+            ShareState.viewer = if (active) who else null
             ShareState.changed()
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
         }
@@ -310,20 +328,34 @@ class ShareService : Service() {
         nm.createNotificationChannel(NotificationChannel(CHANNEL_MESSAGES, "Messages from the dashboard", NotificationManager.IMPORTANCE_HIGH))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, ShareService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL_SHARING)
+        val viewer = ShareState.viewer
+        val b = Notification.Builder(this, CHANNEL_SHARING)
             .setSmallIcon(R.drawable.ic_share)
-            .setContentTitle(if (ShareState.viewing) "Someone is viewing this screen" else "rdesk is sharing this screen")
-            .setContentText("Viewers with the connect link can see and control it.")
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, "Stop", stop).build())
-            .build()
+        if (viewer != null) {
+            val disconnect = PendingIntent.getService(this, 2, Intent(this, ShareService::class.java).setAction(ACTION_DISCONNECT), PendingIntent.FLAG_IMMUTABLE)
+            b.setContentTitle("Being viewed: ${viewerLabel(viewer)}")
+                .setContentText("They can see and control this phone.")
+                .addAction(Notification.Action.Builder(null, "Disconnect", disconnect).build())
+        } else {
+            b.setContentTitle("rdesk is sharing this screen")
+                .setContentText("Viewers with the connect link can see and control it.")
+        }
+        return b.addAction(Notification.Action.Builder(null, "Stop sharing", stop).build()).build()
     }
 
     companion object {
         const val TAG = "rdesk"
         const val ACTION_START = "com.rdesk.agent.START"
         const val ACTION_STOP = "com.rdesk.agent.STOP"
+        const val ACTION_DISCONNECT = "com.rdesk.agent.DISCONNECT"
+
+        /** Starts with "disconnected by ": the viewer shows it and doesn't reconnect. */
+        const val DISCONNECT_REASON = "disconnected by the person at the phone"
+
+        /** "link" means whoever has the connect link. */
+        fun viewerLabel(who: String) = if (who == "link") "someone with the connect link" else who
         const val EXTRA_PROJECTION = "projection"
         const val NOTIFICATION_ID = 1
         const val MESSAGE_ID = 2

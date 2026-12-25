@@ -13,6 +13,8 @@ import kotlinx.serialization.json.Json
 
 /** A WebRTC peer for one browser session (see [WebRtcPeer]). */
 interface Peer {
+    /** Connected peer to peer: it no longer needs the signaling server. */
+    val connected: Boolean
     fun setAnswer(sdp: String)
     fun addIce(mline: Int, candidate: String)
     fun close()
@@ -39,7 +41,8 @@ interface AgentIo {
     /** Run one; null when it worked, else why not. Answers may come later via [AgentCore.actionDone]. */
     fun runAction(action: String, text: String, from: String, done: (String?) -> Unit)
 
-    fun viewing(active: Boolean)
+    /** A browser started or stopped viewing; [who] is the pass's user, or "link". */
+    fun viewing(active: Boolean, who: String)
 
     fun nowMs(): Long
 
@@ -61,7 +64,7 @@ class AgentCore(cfg: Config, private val io: AgentIo) {
         data class Active(val peer: Peer) : State
     }
 
-    private class Session(val ice: JsonArray, var state: State, var key: ByteArray)
+    private class Session(val ice: JsonArray, var state: State, var key: ByteArray, var who: String = "link")
 
     private val sessions = HashMap<String, Session>()
     private val failures = ArrayDeque<Long>()
@@ -74,6 +77,8 @@ class AgentCore(cfg: Config, private val io: AgentIo) {
         add(buildJsonObject { put("type", "register"); put("secret", cfg.registerSecret) })
         add(status())
         cfg.enrollToken?.let { t -> add(buildJsonObject { put("type", "enroll"); put("token", t) }) }
+        // A session that carried on peer to peer while we were away.
+        if (viewing) add(buildJsonObject { put("type", "status"); put("active", true) })
     }
 
     fun status(): JsonObject = buildJsonObject {
@@ -101,7 +106,7 @@ class AgentCore(cfg: Config, private val io: AgentIo) {
             st.peer.close()
             io.log("[$sid] session ended")
             io.send(buildJsonObject { put("type", "status"); put("active", false) })
-            io.viewing(false)
+            io.viewing(false, s.who)
         }
     }
 
@@ -110,10 +115,34 @@ class AgentCore(cfg: Config, private val io: AgentIo) {
         if (sessions.containsKey(sid)) bye(sid, reason)
     }
 
-    /** The signaling connection is gone: every session with it. */
+    /** Stop sharing: every session. */
     fun endAll() {
         for (sid in sessions.keys.toList()) drop(sid)
     }
+
+    /**
+     * The signaling connection is gone: end the sessions that still needed it
+     * (being set up); connected ones carry on peer to peer.
+     */
+    fun endUnconnected() {
+        for ((sid, s) in sessions.toList()) {
+            if ((s.state as? State.Active)?.peer?.connected != true) drop(sid)
+        }
+        if (sessions.isNotEmpty()) io.log("lost the server; ${sessions.size} connected session(s) carry on peer to peer")
+    }
+
+    /** End whoever is viewing (from the phone's notification). */
+    fun endViewing(reason: String) {
+        for ((sid, s) in sessions.toList()) {
+            if (s.state is State.Active) {
+                io.log("[$sid] $reason")
+                bye(sid, reason)
+            }
+        }
+    }
+
+    /** Who is viewing now, if anyone. */
+    val viewer: String? get() = sessions.values.firstOrNull { it.state is State.Active }?.who
 
     private fun locked() = io.nowMs() < lockedUntil
 
@@ -171,7 +200,16 @@ class AgentCore(cfg: Config, private val io: AgentIo) {
                 else -> io.log("server error: ${s("message")}")
             }
             "client-joined" -> sessions[sid] = Session(v["iceServers"] as? JsonArray ?: JsonArray(emptyList()), State.Joined, cfg.keyBytes)
-            "client-left", "bye" -> drop(sid)
+            // The browser's link to the server closed. A connected session
+            // doesn't need it (the browser says goodbye on the data channel,
+            // and a closed tab breaks the connection); one being set up does.
+            "client-left" -> {
+                val st = sessions[sid]?.state
+                if (st is State.Active && st.peer.connected) io.log("[$sid] the browser lost the server; the session carries on peer to peer")
+                else drop(sid)
+            }
+            // Ended by the server: the dashboard disconnected it, a share link was revoked.
+            "bye" -> drop(sid)
             "hello" -> {
                 val cnonce = s("cnonce")
                 val pass = s("pass")
@@ -183,6 +221,7 @@ class AgentCore(cfg: Config, private val io: AgentIo) {
                         val p = Auth.verifyPass(serverKey, pass, cfg.deviceId, sid, io.nowMs() / 1000)
                         io.log("[$sid] connect pass for ${p.user}")
                         sess.key = p.sessionKey
+                        sess.who = p.user.ifEmpty { "account" }
                     } catch (e: Auth.PassError) {
                         io.log("[$sid] rejected connect pass: ${e.message}")
                         return bye(sid, "connect pass rejected")
@@ -211,7 +250,7 @@ class AgentCore(cfg: Config, private val io: AgentIo) {
                     sess.state = State.Active(peer)
                     io.log("[$sid] authenticated; streaming")
                     io.send(buildJsonObject { put("type", "status"); put("active", true) })
-                    io.viewing(true)
+                    io.viewing(true, sess.who)
                 } catch (e: Exception) {
                     io.log("[$sid] could not start stream: $e")
                     bye(sid, "agent could not start the stream")
