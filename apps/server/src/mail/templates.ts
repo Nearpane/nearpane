@@ -35,7 +35,7 @@ interface Parts {
 
 const COMMON = {
   en: { tag: 'en', copy: 'If the button doesn’t work, copy this link into your browser:', footer: 'Your computers and servers, in a browser tab.' },
-  zh: { tag: 'zh-CN', copy: '如果按钮打不开，请把这个链接复制到浏览器：', footer: '你的电脑和服务器，浏览器里打开。' },
+  zh: { tag: 'zh-CN', copy: '如果按钮打不开，请把这个链接复制到浏览器：', footer: '您的电脑和服务器，浏览器里打开。' },
   ru: { tag: 'ru', copy: 'Если кнопка не работает, скопируйте ссылку в браузер:', footer: 'Ваши компьютеры и серверы во вкладке браузера.' },
 } as const;
 
@@ -116,12 +116,12 @@ export const mails = {
           note: `The link works for ${d.hours} hours. If you didn’t create an rdesk account, ignore this email.`,
         },
         zh: {
-          subject: '确认你的 rdesk 邮箱',
+          subject: '确认您的 rdesk 邮箱',
           preview: '点一下，邮箱就确认好了。',
-          title: '确认你的邮箱',
-          body: ['请确认这是你 rdesk 账户的邮箱。确认后，你就可以接受团队邀请了。'],
+          title: '确认您的邮箱',
+          body: ['请确认这是您 rdesk 账户的邮箱。确认后，您就可以接受团队邀请了。'],
           button: { label: '确认邮箱', url: d.url },
-          note: `链接 ${d.hours} 小时内有效。如果你没有注册过 rdesk，忽略这封邮件即可。`,
+          note: `链接 ${d.hours} 小时内有效。如果您没有注册过 rdesk，忽略这封邮件即可。`,
         },
         ru: {
           subject: 'Подтвердите адрес почты для rdesk',
@@ -148,12 +148,12 @@ export const mails = {
           note: `The link works for ${d.minutes} minutes and only once. If it wasn’t you, ignore this email; your password stays as it is.`,
         },
         zh: {
-          subject: '重置你的 rdesk 密码',
+          subject: '重置您的 rdesk 密码',
           preview: `链接 ${d.minutes} 分钟内有效。`,
           title: '设置新密码',
-          body: ['有人申请重置你 rdesk 账户的密码。如果是你本人，请点下面的按钮设置新密码。'],
+          body: ['有人申请重置您 rdesk 账户的密码。如果是您本人，请点下面的按钮设置新密码。'],
           button: { label: '设置新密码', url: d.url },
-          note: `链接 ${d.minutes} 分钟内有效，只能使用一次。如果不是你本人操作，忽略这封邮件即可，密码不会改变。`,
+          note: `链接 ${d.minutes} 分钟内有效，只能使用一次。如果不是您本人操作，忽略这封邮件即可，密码不会改变。`,
         },
         ru: {
           subject: 'Сброс пароля rdesk',
@@ -181,12 +181,12 @@ export const mails = {
           note: 'You get this email whenever your password is reset.',
         },
         zh: {
-          subject: '你的 rdesk 密码已更改',
+          subject: '您的 rdesk 密码已更改',
           preview: '所有浏览器都已退出登录。',
-          title: '你的密码已更改',
-          body: ['有人刚刚通过发到这个邮箱的链接重置了你 rdesk 账户的密码，所有浏览器都已退出登录。', '如果是你本人，不用做任何事。如果不是，请马上重新设置密码。'],
+          title: '您的密码已更改',
+          body: ['有人刚刚通过发到这个邮箱的链接重置了您 rdesk 账户的密码，所有浏览器都已退出登录。', '如果不是您本人，请立即重新设置密码。'],
           button: { label: '不是我，重新设置', url },
-          note: '每次重置密码，你都会收到这封邮件。',
+          note: '每次重置密码，您都会收到这封邮件。',
         },
         ru: {
           subject: 'Пароль rdesk изменён',
@@ -215,12 +215,12 @@ export const mails = {
           note: 'If that wasn’t you, contact the person who runs this rdesk service right away.',
         },
         zh: {
-          subject: '你的 rdesk 邮箱已更换',
+          subject: '您的 rdesk 邮箱已更换',
           preview: `现在是 ${d.to}。`,
-          title: '你的邮箱已更换',
-          body: ['你 rdesk 账户的邮箱已经更换，以后的邮件会发到新邮箱。'],
+          title: '您的邮箱已更换',
+          body: ['您 rdesk 账户的邮箱已经更换，以后的邮件会发到新邮箱。'],
           facts: [['原邮箱', d.from], ['新邮箱', d.to]],
-          note: '如果不是你本人操作，请马上联系这个 rdesk 服务的管理员。',
+          note: '如果不是您本人操作，请马上联系这个 rdesk 服务的管理员。',
         },
         ru: {
           subject: 'Адрес почты rdesk изменён',
@@ -262,15 +262,15 @@ export const mails = {
           note: 'You get this email because you own these workspaces on rdesk.',
         },
         zh: {
-          subject: `你的 rdesk 免费套餐将于${day}到期`,
+          subject: `您的 rdesk 免费套餐将于${day}到期`,
           preview: '不会扣费，已有的内容也不会删除。',
           title: d.left > 1 ? `免费套餐还有 ${d.left} 天到期` : d.left ? '免费套餐明天到期' : '免费套餐今天到期',
-          body: [`Pro 和 Team 免费到 ${day}（含当天，UTC 时间）。你目前有：`],
-          facts: facts('你的个人工作区'),
+          body: [`Pro 和 Team 免费到 ${day}（含当天，UTC 时间）。您目前有：`],
+          facts: facts('您的个人工作区'),
           after: ['到期后，没有订阅的工作区会回到免费版。不会扣费，已有的内容也不会删除。变化是：'],
           points: [`用量在免费版上限以内时才能再新增：${f.devices} 台桌面、团队 ${f.members} 人、每台桌面 ${f.sharesPerDevice} 个分享链接。`, '不再包含中继，无法直连的网络可能会连不上。'],
           button: { label: '查看我的套餐', url },
-          note: '你收到这封邮件，是因为你是这些 rdesk 工作区的所有者。',
+          note: '您收到这封邮件，是因为您是这些 rdesk 工作区的所有者。',
         },
         ru: {
           subject: `Бесплатный тариф rdesk действует до ${day}`,

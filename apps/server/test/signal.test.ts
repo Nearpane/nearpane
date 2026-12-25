@@ -1322,7 +1322,7 @@ test('email: in the language the account uses, as HTML and text', async () => {
     const r = await api('POST', '/api/signup', { email: 'zh@example.com', password: 'correct horse battery', lang: 'zh' });
     const cookie = r.cookie!;
     const verify = last('zh@example.com');
-    assert.equal(verify.subject, '确认你的 rdesk 邮箱');
+    assert.equal(verify.subject, '确认您的 rdesk 邮箱');
     const token = mailedToken('zh@example.com', '/verify-email');
     assert.ok(verify.html!.includes(`/verify-email#t=${token}"`), 'the same link in the HTML');
     assert.equal((await api('GET', '/api/me', null, cookie)).body.user.lang, 'zh');
@@ -1340,7 +1340,7 @@ test('email: in the language the account uses, as HTML and text', async () => {
     assert.equal((await api('GET', '/api/me', null, plain.cookie)).body.user.lang, null);
     assert.equal(last('nolang@example.com').subject, 'Confirm your email for rdesk');
     await api('POST', '/api/password-reset', { email: 'nolang@example.com', lang: 'zh' });
-    assert.equal(last('nolang@example.com').subject, '重置你的 rdesk 密码');
+    assert.equal(last('nolang@example.com').subject, '重置您的 rdesk 密码');
 
     // Names people choose can't add markup.
     const m = mails.planEnds('en', 'https://rdesk.example.com', { until: '2027-03-31', left: 1, workspaces: [{ name: '<img src=x>"&', plan: 'Pro' }], free: { devices: 2, members: 3, sharesPerDevice: 3 } });
