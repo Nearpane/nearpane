@@ -130,7 +130,8 @@ without decrypting: `turn.<domain>` goes to coturn, everything else to Caddy
 (on 8443, with the PROXY protocol so the client address survives). Caddy also
 keeps the TURN hostname's certificate, which `rdesk-turn-cert` copies to coturn daily.
 The viewer's connection menu (the coloured dot in the toolbar, "More" on phones)
-can force the relay, as can `?relay=1` on a connect link (before the `#`); the
+can force the relay, as can `?relay=1` on a connect link (before the `#`), or rule
+it out ("Direct only": neither side is given a relay); the
 stats overlay shows whether media goes direct or via the relay, and over which
 protocol. On the automatic route, a direct path that loses 6% or more for 15
 seconds is swapped for the relay, which stays only if it loses clearly fewer
@@ -638,7 +639,7 @@ Glass to glass, including the screens, still needs a camera:
 4. Compare against RDP / RustDesk under the same conditions.
 
 **Connection menu.** The dot in the toolbar is green, amber or red for the round
-trip and packet loss. The menu also picks the route (direct or relay), a smaller
+trip and packet loss. The menu also picks the route (automatic, direct only or relay), a smaller
 remote screen (75% or 50%, less data on a poor link), what to give up when
 bandwidth is short ("Sharper picture": 15 frames a second, each with more of
 the bitrate; "Less delay": 60% of the bitrate, so frames wait less), a fixed

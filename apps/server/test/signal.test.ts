@@ -871,6 +871,26 @@ test('relays: named list, TURN_URLS grouped by host, and the choice', () => {
   assert.deepEqual(parseRelays('A=turn:x;B=turn:y;a=turn:z').map((x) => x.id), ['a', 'b', 'a-2']);
 });
 
+test('relays: a direct-only viewer gets no TURN, nor does the agent', async () => {
+  const { cookie, agent } = await teamDesktop('direct@example.com', 'directdevice1');
+  const turn = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.some((s) => s.urls.some((u) => u.startsWith('turn')));
+  const auto = connect('/ws/client?id=directdevice1', { cookie });
+  const autoCfg = await auto.next('config');
+  assert.deepEqual([turn(autoCfg), autoCfg.relay], [true, true]);
+  assert.equal(turn(await agent.next('client-joined')), true);
+  auto.ws.close();
+  await agent.next('client-left');
+
+  const direct = connect('/ws/client?id=directdevice1&route=direct', { cookie });
+  const cfgMsg = await direct.next('config');
+  assert.deepEqual([turn(cfgMsg), cfgMsg.relay], [false, true], 'no TURN, but told there is a relay');
+  assert.equal(cfgMsg.iceServers.length, 1, 'STUN stays');
+  assert.equal(turn(await agent.next('client-joined')), false, 'the agent gets none either');
+  direct.ws.close();
+  await agent.next('client-left');
+  agent.ws.close();
+});
+
 test('relays: an account picks one, and its sessions get only that relay', async () => {
   const { cookie, agent } = await teamDesktop('picker@example.com', 'pickdevice001');
   const urls = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.flatMap((s) => s.urls).filter((u) => u.startsWith('turn'));

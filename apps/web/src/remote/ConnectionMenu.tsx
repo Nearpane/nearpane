@@ -15,6 +15,7 @@ import {
 import { FPS_CHOICES, type Prefs } from './prefs';
 import type { Quality } from './quality';
 import type { Features } from './session';
+import { useT } from './text';
 
 export interface ConnectionProps {
   quality: Quality | null;
@@ -33,59 +34,61 @@ export function QualityDot({ quality }: { quality: Quality | null }) {
 
 /** The menu's items, for the floating toolbar and the phone's "More" menu. */
 export function ConnectionItems({ quality, prefs, features, onRoute, onScale, onSound, onPicture, onFps }: ConnectionProps) {
+  const t = useT();
   return (
     <>
       <DropdownMenuLabel className="flex items-center gap-2 font-normal">
         <QualityDot quality={quality} />
-        {quality?.text ?? 'Measuring…'}
+        {quality?.text ?? t('measuring')}
       </DropdownMenuLabel>
       {quality?.level === 'poor' && (
         <DropdownMenuLabel className="text-muted-foreground pt-0 text-xs font-normal">
-          {quality.lossPct >= 8 && features.relay && prefs.route === 'auto'
-            ? 'Try the relay route or a smaller screen.'
-            : 'A smaller screen needs less data.'}
+          {quality.lossPct >= 8 && features.relay && prefs.route !== 'relay'
+            ? t('tryRelay')
+            : t('trySmaller')}
         </DropdownMenuLabel>
       )}
       <DropdownMenuSeparator />
-      <DropdownMenuLabel>Route</DropdownMenuLabel>
+      <DropdownMenuLabel>{t('route')}</DropdownMenuLabel>
       <DropdownMenuRadioGroup value={prefs.route} onValueChange={(v) => onRoute(v as Prefs['route'])}>
         <DropdownMenuRadioItem value="auto">
-          {features.autoRelay ? 'Automatic (now via the relay: fewer losses)' : 'Automatic (direct if possible)'}
+          {features.autoRelay ? t('routeAutoRelay') : t('routeAuto')}
         </DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="direct">{t('routeDirect')}</DropdownMenuRadioItem>
         <DropdownMenuRadioItem value="relay" disabled={!features.relay}>
-          Through the relay{features.relay ? '' : ' (none set up)'}
+          {features.relay ? t('routeRelay') : t('routeRelayNone')}
         </DropdownMenuRadioItem>
       </DropdownMenuRadioGroup>
       {features.view && (
         <>
           <DropdownMenuSeparator />
-          <DropdownMenuLabel>When bandwidth is short</DropdownMenuLabel>
+          <DropdownMenuLabel>{t('bandwidth')}</DropdownMenuLabel>
           <DropdownMenuRadioGroup value={prefs.picture} onValueChange={(v) => onPicture(v as Prefs['picture'])}>
-            <DropdownMenuRadioItem value="balanced">Balanced</DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="sharp">Sharper picture (fewer frames)</DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="smooth">Less delay (softer picture)</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="balanced">{t('balanced')}</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="sharp">{t('sharp')}</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="smooth">{t('smooth')}</DropdownMenuRadioItem>
           </DropdownMenuRadioGroup>
-          <DropdownMenuLabel>Frame rate</DropdownMenuLabel>
+          <DropdownMenuLabel>{t('frameRate')}</DropdownMenuLabel>
           <DropdownMenuRadioGroup value={String(prefs.fps ?? 'auto')} onValueChange={(v) => onFps(v === 'auto' ? null : (Number(v) as Prefs['fps']))}>
-            <DropdownMenuRadioItem value="auto">Automatic</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="auto">{t('automatic')}</DropdownMenuRadioItem>
             {FPS_CHOICES.map((f) => (
               <DropdownMenuRadioItem key={f} value={String(f)}>
-                {f} fps{f > 60 ? ' (local network)' : ''}
+                {t(f > 60 ? 'fpsLan' : 'fps', { fps: f })}
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>
         </>
       )}
       <DropdownMenuSeparator />
-      <DropdownMenuLabel>Remote screen size</DropdownMenuLabel>
+      <DropdownMenuLabel>{t('screenSize')}</DropdownMenuLabel>
       <DropdownMenuRadioGroup value={String(prefs.scale)} onValueChange={(v) => onScale(Number(v) as Prefs['scale'])}>
-        <DropdownMenuRadioItem value="1">Match this window</DropdownMenuRadioItem>
-        <DropdownMenuRadioItem value="0.75">75% (less data)</DropdownMenuRadioItem>
-        <DropdownMenuRadioItem value="0.5">50% (slow networks)</DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="1">{t('matchWindow')}</DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="0.75">{t('scale75')}</DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="0.5">{t('scale50')}</DropdownMenuRadioItem>
       </DropdownMenuRadioGroup>
       <DropdownMenuSeparator />
       <DropdownMenuCheckboxItem checked={prefs.sound && features.sound} disabled={!features.sound} onCheckedChange={(v) => onSound(v === true)}>
-        Remote sound{features.sound ? '' : ' (not available)'}
+        {features.sound ? t('sound') : t('soundNone')}
       </DropdownMenuCheckboxItem>
     </>
   );

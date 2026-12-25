@@ -13,6 +13,7 @@ import { loadPrefs, type Prefs } from '@/remote/prefs';
 import type { Quality } from '@/remote/quality';
 import { RemoteController, type Features, type Status } from '@/remote/session';
 import { attachSoftKeyboard, tap } from '@/remote/softkeys';
+import { type Key, tr, useT } from '@/remote/text';
 import { makeDraggable } from '@/remote/toolbar';
 import '@/remote/remote.css';
 
@@ -25,13 +26,13 @@ const MOD_KEYS = [
   { code: 'ShiftLeft', label: 'Shift' },
   { code: 'MetaLeft', label: 'Super' },
 ];
-const SPECIAL_KEYS: { code: string; label: string; title?: string }[] = [
+const SPECIAL_KEYS: { code: string; label: string; title?: Key }[] = [
   { code: 'Escape', label: 'Esc' },
   { code: 'Tab', label: 'Tab' },
-  { code: 'ArrowLeft', label: '←', title: 'Left' },
-  { code: 'ArrowUp', label: '↑', title: 'Up' },
-  { code: 'ArrowDown', label: '↓', title: 'Down' },
-  { code: 'ArrowRight', label: '→', title: 'Right' },
+  { code: 'ArrowLeft', label: '←', title: 'left' },
+  { code: 'ArrowUp', label: '↑', title: 'up' },
+  { code: 'ArrowDown', label: '↓', title: 'down' },
+  { code: 'ArrowRight', label: '→', title: 'right' },
   { code: 'Delete', label: 'Del' },
   { code: 'Home', label: 'Home' },
   { code: 'End', label: 'End' },
@@ -66,6 +67,7 @@ export default function Remote() {
 
 /** The remote screen. `shareToken`: opened from a share link (/s/<token>). */
 export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string; shareToken?: string | null }) {
+  const t = useT();
   const validId = /^[A-Za-z0-9_-]{8,64}$/.test(deviceId);
   const key = useMemo(() => (validId && !shareToken ? resolveKey(deviceId) : null), [deviceId, validId, shareToken]);
   const secure = window.isSecureContext && !!crypto.subtle;
@@ -79,7 +81,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
   const ctlRef = useRef<RemoteController | null>(null);
   const statsOn = useRef(false);
 
-  const [status, setStatus] = useState<Status | null>({ text: 'Starting…' });
+  const [status, setStatus] = useState<Status | null>(() => ({ text: tr('starting') }));
   const [toolbar, setToolbar] = useState(false);
   const [showStats, setShowStats] = useState(false);
   const [statsText, setStatsText] = useState('');
@@ -191,14 +193,14 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
 
   // Window resizes: refit the remote screen once the drag settles.
   useEffect(() => {
-    let t: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout>;
     const onResize = () => {
-      clearTimeout(t);
-      t = setTimeout(() => ctlRef.current?.windowResized(), 600);
+      clearTimeout(timer);
+      timer = setTimeout(() => ctlRef.current?.windowResized(), 600);
     };
     window.addEventListener('resize', onResize);
     return () => {
-      clearTimeout(t);
+      clearTimeout(timer);
       window.removeEventListener('resize', onResize);
     };
   }, []);
@@ -268,12 +270,11 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
   }
 
   const shown: Status | null = !validId
-    ? { text: 'Invalid link', detail: 'Open the full link printed by `rdesk-agent link`, including the part after #.', error: true }
+    ? { text: t('invalidLink'), detail: t('invalidLinkDetail'), error: true }
     : !secure
       ? {
-          text: 'HTTPS required',
-          detail:
-            'Browsers disable the crypto this page needs on plain http:// (except localhost). Serve rdesk over HTTPS, or tunnel it: ssh -L 8080:127.0.0.1:8080 <server> and open http://127.0.0.1:8080/c/…',
+          text: t('https'),
+          detail: t('httpsDetail'),
           error: true,
         }
       : status;
@@ -302,12 +303,12 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
               {shown.detail && <p className="text-sm text-muted-foreground">{shown.detail}</p>}
               {shown.error && (
                 <a href="/help#messages" target="_blank" rel="noopener" className="text-sm text-muted-foreground underline underline-offset-4">
-                  What does this mean?
+                  {t('whatMeans')}
                 </a>
               )}
               {shown.idle && (
-                <Button className="mx-auto mt-2" onClick={() => ctlRef.current?.resume()}>
-                  {shown.action ?? 'Reconnect here'}
+                <Button className="mx-auto mt-2" onClick={() => (shown.run ? shown.run() : ctlRef.current?.resume())}>
+                  {shown.action ?? t('reconnect')}
                 </Button>
               )}
             </CardContent>
@@ -320,7 +321,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
           <header className="touchhead">
             <button
               type="button"
-              aria-label="Leave session"
+              aria-label={t('leave')}
               onClick={() => {
                 window.close(); // opened from the dashboard in its own window
                 location.assign(shareToken ? '/' : `/desktops/${deviceId}`);
@@ -328,18 +329,18 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
             >
               <ChevronLeft />
             </button>
-            <span className="name">{name ?? 'Remote desktop'}</span>
+            <span className="name">{name ?? t('remoteDesktop')}</span>
             {rtt !== null && (
-              <span className="rtt" title="Round trip to the remote machine">
+              <span className="rtt" title={t('roundTrip')}>
                 ● <b>{rtt}</b> ms
               </span>
             )}
           </header>
-          {hint && <p className="touch-hint">Drag to move · tap to click · two fingers to scroll</p>}
+          {hint && <p className="touch-hint">{t('touchHint')}</p>}
           <textarea
             ref={keysRef}
             className="softkeys"
-            aria-label="Type on the remote"
+            aria-label={t('typeHere')}
             autoCapitalize="off"
             autoComplete="off"
             autoCorrect="off"
@@ -348,7 +349,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
             onBlur={() => setKeys(false)}
           />
           {keys && (
-            <div className="keysrow" role="toolbar" aria-label="Special keys" onPointerDown={(e) => e.preventDefault()}>
+            <div className="keysrow" role="toolbar" aria-label={t('specialKeys')} onPointerDown={(e) => e.preventDefault()}>
               {MOD_KEYS.map((m) => (
                 <button
                   key={m.code}
@@ -361,20 +362,20 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
                 </button>
               ))}
               {SPECIAL_KEYS.map((k) => (
-                <button key={k.code} type="button" aria-label={k.title ?? k.code} onClick={() => pressKey(k.code)}>
+                <button key={k.code} type="button" aria-label={k.title ? t(k.title) : k.code} onClick={() => pressKey(k.code)}>
                   {k.label}
                 </button>
               ))}
             </div>
           )}
-          <nav className="touchbar" aria-label="Session controls">
+          <nav className="touchbar" aria-label={t('controls')}>
             <button type="button" className={keys ? 'on' : ''} aria-pressed={keys} onPointerDown={(e) => e.preventDefault()} onClick={toggleKeys}>
               <Keyboard />
-              Keys
+              {t('keys')}
             </button>
             <button type="button" onClick={() => ctlRef.current?.rightClick()}>
               <MousePointerClick />
-              Right
+              {t('rightClick')}
             </button>
             <button type="button" onClick={() => ctlRef.current?.sendSas()}>
               <Power />
@@ -382,26 +383,26 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
             </button>
             <button type="button" onClick={fullscreen}>
               <Maximize />
-              Full
+              {t('full')}
             </button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button type="button">
                   <Ellipsis />
-                  More
+                  {t('more')}
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" side="top" className="dark max-h-[70dvh] w-64 overflow-y-auto">
                 <ConnectionItems {...connection} />
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => ctlRef.current?.fit()}>
-                  <Expand /> Fit remote screen to this one
+                  <Expand /> {t('fitScreen')}
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => fileRef.current?.click()}>
-                  <Upload /> Upload files
+                  <Upload /> {t('upload')}
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={toggleStats}>
-                  <BarChart3 /> {showStats ? 'Hide' : 'Show'} stats
+                  <BarChart3 /> {showStats ? t('hideStats') : t('showStats')}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -410,26 +411,26 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
       )}
 
       <div ref={toolbarRef} className="toolbar" hidden={!toolbar || touch}>
-        <span ref={gripRef} className="grip" title="Drag to move (double-click to reset)" aria-hidden>
+        <span ref={gripRef} className="grip" title={t('dragBar')} aria-hidden>
           <GripVertical className="size-4" />
         </span>
-        <Button variant="ghost" size="icon" title="Fullscreen (captures Alt-Tab, Win key)" onClick={fullscreen}>
+        <Button variant="ghost" size="icon" title={t('fullscreen')} onClick={fullscreen}>
           <Maximize />
         </Button>
-        <Button variant="ghost" size="icon" title="Resize remote screen to this window" onClick={() => ctlRef.current?.fit()}>
+        <Button variant="ghost" size="icon" title={t('fitWindow')} onClick={() => ctlRef.current?.fit()}>
           <Expand />
         </Button>
-        <Button variant="ghost" size="icon" title="Send Ctrl+Alt+Del (Windows: lock screen, sign-in, Task Manager)" onClick={() => ctlRef.current?.sendSas()}>
+        <Button variant="ghost" size="icon" title={t('sas')} onClick={() => ctlRef.current?.sendSas()}>
           <Keyboard />
         </Button>
-        <Button variant="ghost" size="icon" title="Upload files to ~/Downloads on the remote (or drop them anywhere)" onClick={() => fileRef.current?.click()}>
+        <Button variant="ghost" size="icon" title={t('uploadTo')} onClick={() => fileRef.current?.click()}>
           <Upload />
         </Button>
-        <Button variant="ghost" size="icon" title="Show stats (Ctrl+Alt+Shift+S)" onClick={toggleStats}>
+        <Button variant="ghost" size="icon" title={t('statsKey')} onClick={toggleStats}>
           <BarChart3 />
         </Button>
         <ConnectionMenu {...connection}>
-          <Button variant="ghost" size="icon" title={quality?.text ?? 'Connection'} aria-label="Connection">
+          <Button variant="ghost" size="icon" title={quality?.text ?? t('connection')} aria-label={t('connection')}>
             <QualityDot quality={quality} />
           </Button>
         </ConnectionMenu>
@@ -451,7 +452,7 @@ export function RemoteScreen({ deviceId, shareToken = null }: { deviceId: string
       />
       {dropping && (
         <div className="dropzone">
-          <div className="rounded-lg bg-card px-5 py-3.5 text-base">Drop to upload to ~/Downloads on the remote</div>
+          <div className="rounded-lg bg-card px-5 py-3.5 text-base">{t('drop')}</div>
         </div>
       )}
     </div>
