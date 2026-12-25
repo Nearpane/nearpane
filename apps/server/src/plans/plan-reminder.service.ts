@@ -6,6 +6,7 @@
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { CONFIG, type Config } from '../config.js';
 import { MailService } from '../mail/mail.service.js';
+import { mailLang, mails } from '../mail/templates.js';
 import { PrismaService } from '../prisma.service.js';
 import { currentPlan, daysLeft, PLANS, reminderDue } from './plans.js';
 
@@ -54,6 +55,7 @@ export class PlanReminderService implements OnModuleInit, OnModuleDestroy {
       select: {
         id: true,
         email: true,
+        lang: true,
         planReminded: true,
         memberships: { where: onOffer, select: { workspace: { select: { name: true, personal: true, plan: true, planOffer: true } } } },
       },
@@ -66,7 +68,8 @@ export class PlanReminderService implements OnModuleInit, OnModuleDestroy {
       const mine = await this.db.user.updateMany({ where: { id: u.id, planReminded: u.planReminded }, data: { planReminded: mark } });
       if (!mine.count) continue;
       try {
-        await this.mail.send({ to: u.email, ...this.text(u.memberships.map((m) => m.workspace), until, now) });
+        const workspaces = u.memberships.map(({ workspace: w }) => ({ name: w.personal ? null : w.name, plan: PLANS[currentPlan(w, until, now)].name }));
+        await this.mail.send({ to: u.email, ...mails.planEnds(mailLang(u.lang), this.mail.site, { until, left: daysLeft(until, now) ?? 0, workspaces, free: PLANS.free.limits }) });
         sent++;
         failures = 0;
       } catch (e) {
@@ -78,28 +81,5 @@ export class PlanReminderService implements OnModuleInit, OnModuleDestroy {
     }
     if (sent) this.log.log(`${sent} reminders sent (${mark})`);
     return sent;
-  }
-
-  private text(workspaces: { name: string; personal: boolean; plan: string; planOffer: boolean }[], until: string, now: number) {
-    const day = new Date(`${until}T00:00:00Z`).toLocaleDateString('en', { dateStyle: 'long', timeZone: 'UTC' });
-    const left = daysLeft(until, now);
-    const free = PLANS.free.limits;
-    return {
-      subject: `Your free rdesk plan ends on ${day}`,
-      text: [
-        `Pro and Team are free until the end of ${day} (UTC)${left ? `, ${left === 1 ? 'tomorrow' : `${left} days from now`}` : ', today'}. You have:`,
-        '',
-        ...workspaces.map((w) => `- ${w.personal ? 'Your personal workspace' : w.name}: ${PLANS[currentPlan(w, until, now)].name}`),
-        '',
-        'After that day, a workspace without a subscription is on the Free plan again. You are not charged, and nothing you have is deleted. What changes:',
-        '',
-        `- You can add desktops, people and share links only while you are under the Free plan's limits: ${free.devices} desktops, ${free.members} people in a team and ${free.sharesPerDevice} share links per desktop.`,
-        '- The relay is not included, so networks that block direct connections may not connect.',
-        '',
-        `Your plan and what you use: ${this.cfg.publicUrl}/account`,
-        '',
-        'You get this email because you own these workspaces on rdesk.',
-      ].join('\n'),
-    };
   }
 }

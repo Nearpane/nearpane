@@ -148,6 +148,15 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mount
   }, []);
 
+  // Emails come in the language the app is used in. Not worth an error if it fails: the next visit tries again.
+  useEffect(() => {
+    if (!user || user.lang === lang) return;
+    api('POST', '/api/me/lang', { lang }).then(
+      () => setUser((u) => u && { ...u, lang }),
+      () => {},
+    );
+  }, [user, lang]);
+
   // The phone menu closes once a link in it has taken you somewhere.
   useEffect(() => setMenu(false), [location.pathname]);
 

@@ -6,6 +6,7 @@
 //   POST   /api/me/verify-email                     send the verification email again
 //   GET    /api/me/relay                           the relays, and the one chosen
 //   POST   /api/me/relay     {choice}               a relay id, or null for the nearest
+//   POST   /api/me/lang      {lang}                 the language of your emails: en, zh or ru
 //   POST   /api/me/delete    {password}             delete the account
 
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
@@ -71,6 +72,13 @@ export class AccountController {
   @HttpCode(200)
   setRelay(@CurrentUser() u: SessionUser, @Body() body: { choice?: unknown }) {
     return this.account.setRelay(u.id, body?.choice ?? null);
+  }
+
+  @Post('lang')
+  @HttpCode(200)
+  async lang(@CurrentUser() u: SessionUser, @Body() body: { lang?: unknown }) {
+    await this.account.setLang(u.id, body?.lang);
+    return { ok: true };
   }
 
   @Post('delete')

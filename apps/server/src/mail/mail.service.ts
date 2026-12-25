@@ -11,6 +11,7 @@ export interface Mail {
   to: string;
   subject: string;
   text: string;
+  html?: string;
 }
 
 @Injectable()
@@ -26,6 +27,11 @@ export class MailService {
   /** Mail actually goes out (or, in tests, is pretended to). */
   get enabled() {
     return !!this.cfg.smtpUrl;
+  }
+
+  /** The service's public address. */
+  get site() {
+    return this.cfg.publicUrl;
   }
 
   /** A link into the web app. Tokens go in the #fragment, which browsers never send to servers. */

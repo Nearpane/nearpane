@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
 import { CONFIG, type Config } from '../config.js';
+import { isMailLang } from '../mail/templates.js';
 import { PrismaService } from '../prisma.service.js';
 import { hashPassword, verifyPassword } from './passwords.js';
 
@@ -47,7 +48,7 @@ export class AuthService {
     @Inject(CONFIG) private readonly cfg: Config,
   ) {}
 
-  async signup(emailIn: string, password: string): Promise<SessionUser> {
+  async signup(emailIn: string, password: string, lang?: unknown): Promise<SessionUser> {
     if (this.cfg.signup !== 'open') throw new ForbiddenException('Sign-up is closed on this server');
     const email = emailIn.trim().toLowerCase();
     if (!EMAIL_RE.test(email)) throw new BadRequestException('Enter a valid email address');
@@ -55,7 +56,7 @@ export class AuthService {
     const passwordHash = await hashPassword(password);
     try {
       return await this.db.$transaction(async (tx) => {
-        const user = await tx.user.create({ data: { email, passwordHash }, select: { id: true, email: true } });
+        const user = await tx.user.create({ data: { email, passwordHash, lang: isMailLang(lang) ? lang : null }, select: { id: true, email: true } });
         await tx.workspace.create({
           data: { name: email, personal: true, members: { create: { userId: user.id, role: 'owner' } } },
         });
@@ -116,9 +117,10 @@ export class AuthService {
     return s.user;
   }
 
-  async emailVerified(userId: string) {
-    const u = await this.db.user.findUnique({ where: { id: userId }, select: { emailVerifiedAt: true } });
-    return !!u?.emailVerifiedAt;
+  /** What GET /api/me adds about the account. */
+  async profile(userId: string) {
+    const u = await this.db.user.findUnique({ where: { id: userId }, select: { emailVerifiedAt: true, lang: true } });
+    return { emailVerified: !!u?.emailVerifiedAt, lang: u?.lang ?? null };
   }
 
   async workspaces(userId: string) {

@@ -2,6 +2,7 @@
 // relay to use, deleting the account.
 
 import { BadRequestException, ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { isMailLang } from '../mail/templates.js';
 import { PrismaService } from '../prisma.service.js';
 import { choiceArea, relayAreas, stunUrl } from '../relays/relays.js';
 import { RelaysService } from '../relays/relays.service.js';
@@ -76,6 +77,11 @@ export class AccountService {
   async signOutOthers(userId: string, currentToken: string) {
     const r = await this.db.session.deleteMany({ where: { userId, NOT: { tokenHash: sha256(currentToken) } } });
     return r.count;
+  }
+
+  async setLang(userId: string, lang: unknown) {
+    if (!isMailLang(lang)) throw new BadRequestException('No such language');
+    await this.db.user.update({ where: { id: userId }, data: { lang } });
   }
 
   /** New password; every other browser is signed out. */

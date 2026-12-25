@@ -236,7 +236,7 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
     setBusy(true);
     setError('');
     try {
-      await api('POST', mode === 'login' ? '/api/login' : '/api/signup', { email, password });
+      await api('POST', mode === 'login' ? '/api/login' : '/api/signup', { email, password, lang });
       const to = safeNext(next);
       // A connect page is a full page load (it reads the session cookie on its websocket).
       if (to.startsWith('/c/')) location.assign(to);

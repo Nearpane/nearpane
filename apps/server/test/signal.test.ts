@@ -15,6 +15,7 @@ import { b64urlEncode, importDeviceKey, mac, parseConnectLocation, randomNonce, 
 import { createApp } from '../src/app.js';
 import { type Config, loadConfig } from '../src/config.js';
 import { MailService } from '../src/mail/mail.service.js';
+import { mails } from '../src/mail/templates.js';
 import { PrismaService } from '../src/prisma.service.js';
 import { parseRelays, relayNames, relayUrls, stunUrl } from '../src/relays/relays.js';
 import { PlanReminderService } from '../src/plans/plan-reminder.service.js';
@@ -1231,7 +1232,8 @@ test('plans: owners are emailed before the offer ends, once per reminder', async
     assert.ok((await reminders.run(at('2027-03-20'))) >= 1);
     assert.equal(got().length, 1, 'one email for both workspaces');
     const { text } = got()[0];
-    assert.match(text, /March 31, 2027 \(UTC\), 11 days from now/);
+    assert.match(text, /March 31, 2027 \(UTC\)/);
+    assert.match(got()[0].html!, /Your free plan ends in 11 days/);
     assert.match(text, /- Your personal workspace: Pro\n- Reminded team: Team\n/);
     assert.ok(!text.includes('Given team'), 'a plan an operator gave doesn’t end');
     assert.equal(await reminders.run(at('2027-03-21')), 0, 'once');
@@ -1307,6 +1309,43 @@ test('email: verification after sign-up and email changes; invites want a verifi
     assert.equal((await api('POST', `/api/invites/${inv.token}/accept`, {}, cookie)).status, 403);
     await api('POST', '/api/verify-email', { token: mailedToken('verified2@example.com', '/verify-email') });
     assert.equal((await api('POST', `/api/invites/${inv.token}/accept`, {}, cookie)).status, 200);
+  } finally {
+    cfg.smtpUrl = '';
+  }
+});
+
+test('email: in the language the account uses, as HTML and text', async () => {
+  cfg.smtpUrl = 'memory:';
+  try {
+    const outbox = app.get(MailService).outbox;
+    const last = (to: string) => outbox.findLast((m) => m.to === to)!;
+    const r = await api('POST', '/api/signup', { email: 'zh@example.com', password: 'correct horse battery', lang: 'zh' });
+    const cookie = r.cookie!;
+    const verify = last('zh@example.com');
+    assert.equal(verify.subject, '确认你的 rdesk 邮箱');
+    const token = mailedToken('zh@example.com', '/verify-email');
+    assert.ok(verify.html!.includes(`/verify-email#t=${token}"`), 'the same link in the HTML');
+    assert.equal((await api('GET', '/api/me', null, cookie)).body.user.lang, 'zh');
+
+    assert.equal((await api('POST', '/api/me/lang', { lang: 'tlh' }, cookie)).status, 400);
+    assert.equal((await api('POST', '/api/me/lang', { lang: 'ru' })).status, 401);
+    assert.equal((await api('POST', '/api/me/lang', { lang: 'ru' }, cookie)).status, 200);
+    // The account's own language, whatever the page that asks says.
+    await api('POST', '/api/password-reset', { email: 'zh@example.com', lang: 'en' });
+    assert.equal(last('zh@example.com').subject, 'Сброс пароля rdesk');
+
+    // Not known: the page's language, else English. An unknown one doesn't stop a sign-up.
+    const plain = await api('POST', '/api/signup', { email: 'nolang@example.com', password: 'correct horse battery', lang: 'xx' });
+    assert.equal(plain.status, 200);
+    assert.equal((await api('GET', '/api/me', null, plain.cookie)).body.user.lang, null);
+    assert.equal(last('nolang@example.com').subject, 'Confirm your email for rdesk');
+    await api('POST', '/api/password-reset', { email: 'nolang@example.com', lang: 'zh' });
+    assert.equal(last('nolang@example.com').subject, '重置你的 rdesk 密码');
+
+    // Names people choose can't add markup.
+    const m = mails.planEnds('en', 'https://rdesk.example.com', { until: '2027-03-31', left: 1, workspaces: [{ name: '<img src=x>"&', plan: 'Pro' }], free: { devices: 2, members: 3, sharesPerDevice: 3 } });
+    assert.ok(m.html.includes('&lt;img src=x&gt;&quot;&amp;') && !m.html.includes('<img'));
+    assert.ok(m.text.includes('- <img src=x>"&: Pro'));
   } finally {
     cfg.smtpUrl = '';
   }
