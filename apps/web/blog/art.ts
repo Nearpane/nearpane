@@ -5,7 +5,7 @@
 // cover places and scales it.
 
 /** Scenes for blog posts. */
-export const SCENES = ['launch', 'vps', 'compare', 'team', 'agent'] as const;
+export const SCENES = ['launch', 'vps', 'compare', 'team', 'agent', 'speed'] as const;
 /** Scenes for the pricing page (its header, then one per plan) and the help center (its header, then one per topic). */
 const PAGE_SCENES = ['pricing', 'free', 'pro', 'crew', 'selfhost', 'help', 'start', 'install', 'connect', 'use', 'manage', 'secure', 'fix'] as const;
 export type Scene = (typeof SCENES)[number] | (typeof PAGE_SCENES)[number];
@@ -17,6 +17,7 @@ export const TINT: Record<Scene, string> = {
   compare: '#fff1a8',
   team: '#f3efe6',
   agent: '#fff1a8',
+  speed: '#ffd400',
   pricing: '#ffd400',
   free: '#f3efe6',
   pro: '#fff1a8',
@@ -148,6 +149,17 @@ ${lines(420, 76, [44, 30, 38])}${rect(420, 128, 48, 20, Y, 7)}
 ${person(96, 196, { look: 1, hair: 'curly', shirt: W, arms: path('M24 64c14 2 22-6 28-14') })}
 ${rect(118, 232, 32, 36, Y, 6)}${path('M150 240c12 0 12 18 0 18')}${path('M126 222c-4-8 4-10 0-18M140 222c-4-8 4-10 0-18', 'none')}
 ${spark(160, 60)}${spark(40, 110, 0.7)}${squiggle(70, 50)}`,
+
+  // A pointer racing across a browser tab, and someone timing it.
+  speed: `
+${win(190, 40, 296, 210)}
+${lines(214, 96, [70, 46], 18)}${lines(214, 206, [58, 84], 18)}
+${path('M226 142h112M250 164h94M214 186h118')}
+${pointer(362, 126, 2.3, Y)}
+${path('M446 112l14-10M452 134h18M446 156l14 10')}
+${person(92, 192, { look: 1, hair: 'short', shirt: W, arms: path('M30 62c20 0 36-12 46-28') })}
+${path('M176 176v-14M166 160h20M198 186l8-8')}${ring(176, 206, 30)}${path('M176 206l12-14')}${dot(176, 206, 3.4)}
+${spark(150, 74)}${spark(498, 278, 0.7)}${squiggle(36, 84)}`,
 
   // Three desktops, each on a taller step, and someone with a coin.
   pricing: `
