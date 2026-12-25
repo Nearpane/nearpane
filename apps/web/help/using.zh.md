@@ -36,7 +36,7 @@ description: 工具栏、快捷键、剪贴板、文件、声音、屏幕大小�
 
 ## 声音 {#sound}
 
-在连接菜单里打开 **Remote sound**。支持使用 PulseAudio 或 PipeWire 的 Linux 桌面，以及 Windows。如果选项显示不可用，说明那台机器没有可共享的声音输出。
+在连接菜单里打开**远程声音**。支持使用 PulseAudio 或 PipeWire 的 Linux 桌面，以及 Windows。如果选项显示不可用，说明那台机器没有可共享的声音输出。
 
 ## 屏幕大小 {#resolution}
 
@@ -48,4 +48,4 @@ description: 工具栏、快捷键、剪贴板、文件、声音、屏幕大小�
 
 ## 手机和平板 {#phone}
 
-拖动来移动指针，轻点为点击，双指滚动。底部的工具条有键盘、右键、Ctrl+Alt+Del 和全屏，其他功能在 **More** 里。打开键盘后，上方会多一排按键：Ctrl、Alt、Esc、方向键和 F1 到 F12。
+拖动来移动指针，轻点为点击，双指滚动。底部的工具条有键盘、右键、Ctrl+Alt+Del 和全屏，其他功能在**更多**里。打开键盘后，上方会多一排按键：Ctrl、Alt、Esc、方向键和 F1 到 F12。

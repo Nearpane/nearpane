@@ -5,21 +5,20 @@ description: 各种提示是什么意思，桌面离线、卡顿或没反应时�
 
 ## 连接页面上的提示 {#messages}
 
-连接页面目前是英文的，下面按原文列出。
-
 | 提示 | 怎么办 |
 |---|---|
-| Agent is offline（离线） | 机器没有连上。确认它开着机、有网络，然后[检查安装](/zh/help/install/#check) |
-| Key mismatch、Wrong key（密钥不对） | 链接是旧的。用 `rdesk-agent link` 获取当前的链接 |
-| Too many failed attempts（失败次数过多） | 错误的密钥用了 5 次。等 5 分钟，再用当前的链接 |
-| No access（没有权限） | 这台桌面不在你的工作区里，或者它[只接受连接链接](/zh/help/security/#access) |
-| Too many people are watching（人太多） | 已经有 5 个浏览器连着了，等有人离开再试 |
-| Opened somewhere else（在别处打开） | 旧版 agent 一次只能给一个浏览器看。点 **Reconnect here** 拿回来，并更新 agent |
-| Signed out（已注销） | 有人注销了远程桌面。点 **Start a new session** 开一个新的会话 |
-| The remote desktop didn't start（桌面没有启动） | 那台机器上的桌面一启动就退出了，请查看 [agent 的日志](/zh/help/install/#check) |
-| Invalid link（链接无效） | 链接没复制完整。请复制全部内容，包括 `#` 后面的部分 |
-| HTTPS required（需要 HTTPS） | 页面是用 `http://` 打开的，请改用 `https://` 地址 |
-| Reconnecting…（正在重连） | 连接断了，会自动重试。如果一直连不上，见[在线却连不上](#no-connection) |
+| 代理已离线 | 机器没有连上。确认它开着机、有网络，然后[检查安装](/zh/help/install/#check) |
+| 密钥不匹配、密钥错误 | 链接是旧的。用 `rdesk-agent link` 获取当前的链接 |
+| 失败次数过多 | 错误的密钥用了 5 次。等 5 分钟，再用当前的链接 |
+| 无权访问 | 这台桌面不在你的工作区里，或者它[只接受连接链接](/zh/help/security/#access) |
+| 观看的人太多 | 已经有 5 个浏览器连着了，等有人离开再试 |
+| 无法直连 | 路线设成了*仅直连*，但当前网络不允许。点**改用自动路线** |
+| 已在别处打开 | 旧版 agent 一次只能给一个浏览器看。点 **在此处重新连接** 拿回来，并更新 agent |
+| 已注销 | 有人注销了远程桌面。点 **启动新会话**重新开一个 |
+| 远程桌面未能启动 | 那台机器上的桌面一启动就退出了，请查看 [agent 的日志](/zh/help/install/#check) |
+| 链接无效 | 链接没复制完整。请复制全部内容，包括 `#` 后面的部分 |
+| 需要 HTTPS | 页面是用 `http://` 打开的，请改用 `https://` 地址 |
+| 正在重新连接… | 连接断了，会自动重试。如果一直连不上，见[在线却连不上](#no-connection) |
 
 ## 桌面一直不上线 {#never-online}
 
@@ -43,7 +42,7 @@ description: 各种提示是什么意思，桌面离线、卡顿或没反应时�
 - **延迟高或丢包多，**说明瓶颈在网络。画面会变柔和来跟上，静止的文字很快又会变清晰。
 - **换小一点的屏幕，**在同一个菜单里选 75% 或 50%。也可以选择带宽不够时更看重什么：画面更清晰，还是延迟更低。
 - **关掉 VPN。**有些 VPN，比如 Cloudflare WARP，会干扰这类流量。
-- **换条路线。**如果有中继可用，选 *Through the relay*。
+- **换条路线。**如果有中继可用，选*走中继*。如果现在走的是中继，可以试试*仅直连*，有时更快。
 
 ## 屏幕不跟着窗口变 {#resize-fails}
 

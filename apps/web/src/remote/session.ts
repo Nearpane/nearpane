@@ -12,6 +12,7 @@ import { LatencyMeter, type LatencySummary } from './latency';
 import { judge, type Quality } from './quality';
 import { PathReporter } from './usage';
 import { nearestRelay, type RelayChoice, relayHost } from './relay';
+import { reasonText, tr } from './text';
 
 export interface Features {
   /** A TURN relay is set up. */
@@ -52,6 +53,8 @@ export interface Status {
   idle?: boolean;
   /** The Reconnect button's label, if not "Reconnect here". */
   action?: string;
+  /** What that button does, if not reconnecting as before. */
+  run?: () => void;
 }
 
 export interface RemoteView {
@@ -291,9 +294,9 @@ export class RemoteController {
   }
 
   upload(files: File[], folders: number) {
-    if (folders) this.transfers.notice('Folders can’t be uploaded yet; drop the files inside them');
+    if (folders) this.transfers.notice(tr('noFolderUpload'));
     if (!files.length) return;
-    if (!this.files) return this.transfers.notice('Not connected');
+    if (!this.files) return this.transfers.notice(tr('notConnected'));
     void this.files.upload(files);
   }
 
@@ -304,7 +307,7 @@ export class RemoteController {
       try {
         key = await importDeviceKey(this.linkKey);
       } catch {
-        return this.view.onStatus({ text: 'Invalid link', detail: 'The key in this link is malformed.', error: true });
+        return this.view.onStatus({ text: tr('invalidLink'), detail: tr('malformedKey'), error: true });
       }
       // Stopped while the key was imported (React runs effects twice in
       // development): don't open a session nobody will close. The agent
@@ -327,8 +330,8 @@ export class RemoteController {
     }
     if (s.fatal === 'no access' && this.shareToken) {
       return this.view.onStatus({
-        text: 'No access',
-        detail: 'This desktop accepts only its own connect link now, so share links don’t work. Ask whoever sent it.',
+        text: tr('noAccess'),
+        detail: tr('noAccessShare'),
         error: true,
       });
     }
@@ -338,8 +341,8 @@ export class RemoteController {
       const me = await fetch('/api/me').catch(() => null);
       if (me?.status === 401) return this.view.onLoginNeeded();
       return this.view.onStatus({
-        text: 'No access',
-        detail: "Your account can't open this desktop from the dashboard (it isn't in your account, or it's set to link only). Use its full connect link.",
+        text: tr('noAccess'),
+        detail: tr('noAccessAccount'),
         error: true,
       });
     }
@@ -351,18 +354,18 @@ export class RemoteController {
     if (s.reason === 'too many people are viewing this desktop') {
       this.view.onToolbar(false);
       return this.view.onStatus({
-        text: 'Too many people are watching',
-        detail: 'This desktop is shown to a few browsers at most. Try again once someone leaves.',
+        text: tr('tooManyPeople'),
+        detail: tr('tooManyPeopleDetail'),
         idle: true,
-        action: 'Try again',
+        action: tr('tryAgain'),
       });
     }
     if (s.reason === 'another browser connected') {
       // Don't reconnect on our own: two open tabs would keep kicking each other off.
       this.view.onToolbar(false);
       return this.view.onStatus({
-        text: 'Opened somewhere else',
-        detail: 'This desktop is now being viewed in another tab or on another device.',
+        text: tr('elsewhere'),
+        detail: tr('elsewhereDetail'),
         idle: true,
       });
     }
@@ -371,20 +374,32 @@ export class RemoteController {
       // session there, so only when asked.
       this.view.onToolbar(false);
       return this.view.onStatus({
-        text: 'Signed out',
-        detail: 'The remote desktop session was logged out. Connecting again starts a new one.',
+        text: tr('signedOut'),
+        detail: tr('signedOutDetail'),
         idle: true,
-        action: 'Start a new session',
+        action: tr('newSession'),
       });
     }
     if (s.reason === 'the desktop session ended as it started') {
       this.view.onToolbar(false);
       return this.view.onStatus({
-        text: "The remote desktop didn't start",
-        detail: 'Its session command ended right away. Check the agent log on that computer.',
+        text: tr('didntStart'),
+        detail: tr('didntStartDetail'),
         error: true,
         idle: true,
-        action: 'Try again',
+        action: tr('tryAgain'),
+      });
+    }
+    if (s.noPath && this.directOnly && s.relayOffered) {
+      // Direct only, and there is no direct path: retrying alone won't help.
+      this.view.onToolbar(false);
+      return this.view.onStatus({
+        text: tr('noDirect'),
+        detail: tr('noDirectDetail'),
+        error: true,
+        idle: true,
+        action: tr('useAuto'),
+        run: () => this.setRoute('auto'),
       });
     }
     // Someone else resized the screen (the agent restarts for it on Windows):
@@ -395,8 +410,8 @@ export class RemoteController {
     }
     const delay = s.reason === 'resize' ? 200 : Math.min(30_000, 1000 * 2 ** Math.min(this.attempt++, 5));
     this.view.onStatus({
-      text: s.reason === 'resize' ? 'Resizing…' : 'Reconnecting…',
-      detail: s.reason && s.reason !== 'resize' ? s.reason : '',
+      text: s.reason === 'resize' ? tr('resizing') : tr('reconnecting'),
+      detail: s.reason && s.reason !== 'resize' ? reasonText(s.reason) : '',
     });
     this.retryTimer = setTimeout(() => void this.connect(), delay);
   }
@@ -409,6 +424,11 @@ export class RemoteController {
       this.autoRelay === 'on' ||
       new URLSearchParams(location.search).get('relay') === '1'
     );
+  }
+
+  /** Whether this connection must not use the relay (?relay=1 wins over the menu). */
+  get directOnly() {
+    return this.prefs.route === 'direct' && !this.relayOnly;
   }
 
   /**
@@ -475,6 +495,10 @@ class Session {
   reason = '';
   wasConnected = false;
   fatal = '';
+  /** ICE found no working path to the agent. */
+  noPath = false;
+  /** The server has a relay for this desktop, even if this connection goes without it. */
+  relayOffered = false;
   closed = false;
   files: FileChannel | null = null;
   /** What the agent said it understands beyond keys and clicks. */
@@ -537,7 +561,7 @@ class Session {
 
   features() {
     const autoRelay = this.ctl.prefs.route === 'auto' && (this.ctl.autoRelay === 'trying' || this.ctl.autoRelay === 'on');
-    this.ctl.view.onFeatures?.({ relay: this.hasRelay, autoRelay, sound: this.caps.audio, view: this.caps.view });
+    this.ctl.view.onFeatures?.({ relay: this.relayOffered, autoRelay, sound: this.caps.audio, view: this.caps.view });
   }
 
   close() {
@@ -571,10 +595,13 @@ class Session {
         this.close();
         resolve();
       };
-      this.ctl.view.onStatus({ text: 'Connecting…' });
+      this.ctl.view.onStatus({ text: tr('connecting') });
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const share = this.ctl.shareToken ? `&share=${encodeURIComponent(this.ctl.shareToken)}` : '';
-      this.ws = new WebSocket(`${proto}://${location.host}/ws/client?id=${encodeURIComponent(this.ctl.deviceId)}${share}`);
+      // Direct only: the server then gives neither side a relay. Leaving it out
+      // here alone wouldn't do, as the agent could still come in through its own.
+      const route = this.ctl.directOnly ? '&route=direct' : '';
+      this.ws = new WebSocket(`${proto}://${location.host}/ws/client?id=${encodeURIComponent(this.ctl.deviceId)}${share}${route}`);
       this.ws.onmessage = (ev) => this.onSignal(JSON.parse(ev.data)).catch((e) => this.done(String(e)));
       // Once connected, the session is peer to peer and doesn't need the
       // server: it carries on if the server restarts or the link to it drops.
@@ -601,6 +628,7 @@ class Session {
       case 'config': {
         this.sid = msg.sid;
         this.iceServers = msg.iceServers;
+        this.relayOffered = msg.relay ?? this.hasRelay;
         this.relayNames = msg.relayNames && typeof msg.relayNames === 'object' ? msg.relayNames : {};
         this.relay = nearestRelay(this.iceServers).catch(() => ({ servers: this.iceServers, host: null, rttMs: null }));
         this.features();
@@ -616,14 +644,14 @@ class Session {
           this.key = await importDeviceKey(msg.sessionKey);
           pass = msg.pass;
         }
-        this.ctl.view.onStatus({ text: 'Authenticating…' });
+        this.ctl.view.onStatus({ text: tr('authenticating') });
         this.send({ type: 'hello', cnonce: this.cnonce, ...(pass ? { pass } : {}) });
         break;
       }
       case 'challenge': {
         // The agent must prove it holds the key before we reveal anything.
         if (!(await verifyMac(this.key!, 'agent', this.sid, this.cnonce, msg.proof))) {
-          this.fatal = "Key mismatch: this link's key doesn't match the agent. It's probably an old link (run `rdesk-agent link` for the current one).";
+          this.fatal = tr('keyMismatch');
           return this.done('agent auth failed');
         }
         // The window's size comes along, so the agent can size the screen
@@ -631,12 +659,12 @@ class Session {
         const fit = this.ctl.keepSize ? null : this.wantedSize();
         this.ctl.keepSize = false;
         this.send({ type: 'auth', mac: await mac(this.key!, 'client', this.sid, msg.nonce), ...(fit ? { fit } : {}) });
-        this.ctl.view.onStatus({ text: 'Starting stream…' });
+        this.ctl.view.onStatus({ text: tr('startingStream') });
         break;
       }
       case 'offer': {
         if (!(await verifyMac(this.key!, 'offer', this.sid, msg.sdp, msg.mac))) {
-          this.fatal = 'Connection tampered with (offer failed integrity check).';
+          this.fatal = tr('tampered');
           return this.done('bad offer mac');
         }
         await this.answer(msg.sdp);
@@ -648,19 +676,18 @@ class Session {
         }
         break;
       case 'bye':
-        if (msg.reason === 'this desktop accepts only its connect link' || msg.reason === 'connect pass rejected') {
-          this.fatal = `${msg.reason[0].toUpperCase()}${msg.reason.slice(1)}. Open it with its full connect link (\`rdesk-agent link\` on that machine).`;
-        }
-        if (msg.reason === 'authentication failed') this.fatal = 'Wrong key. Get a fresh link with `rdesk-agent link`.';
-        if (msg.reason?.startsWith('too many failed')) this.fatal = msg.reason;
+        if (msg.reason === 'this desktop accepts only its connect link') this.fatal = tr('linkOnly');
+        if (msg.reason === 'connect pass rejected') this.fatal = tr('passRejected');
+        if (msg.reason === 'authentication failed') this.fatal = tr('wrongKey');
+        if (msg.reason?.startsWith('too many failed')) this.fatal = tr('tooMany');
         // Ended from the dashboard: don't reconnect on our own.
-        if (msg.reason?.startsWith('disconnected by ')) this.fatal = `${msg.reason[0].toUpperCase()}${msg.reason.slice(1)}.`;
-        if (msg.reason === 'the share link was revoked') this.fatal = 'The share link was revoked.';
+        if (msg.reason?.startsWith('disconnected by ')) this.fatal = tr('disconnectedBy', { who: msg.reason.slice('disconnected by '.length) });
+        if (msg.reason === 'the share link was revoked') this.fatal = tr('shareRevoked');
         return this.done(msg.reason || 'agent ended the session');
       case 'error':
         if (msg.code === 'offline') return this.done('Agent is offline. Is rdesk-agent running?');
         if (msg.code === 'share') {
-          this.fatal = 'This share link has expired or was revoked. Ask for a new one.';
+          this.fatal = tr('shareExpired');
           return this.done('share link');
         }
         return this.done(msg.message || 'server error');
@@ -751,12 +778,17 @@ class Session {
     // A path that never comes up (an unreachable relay gathers no candidates,
     // so the connection never even fails): give up and start over.
     const connectTimer = setTimeout(() => {
-      if (pc.connectionState !== 'connected') this.done(relayOnly ? 'the relay did not answer' : 'network path timed out');
+      if (pc.connectionState === 'connected') return;
+      this.noPath = true;
+      this.done(relayOnly ? 'the relay did not answer' : 'network path timed out');
     }, CONNECT_TIMEOUT_MS);
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') clearTimeout(connectTimer);
       if (pc.connectionState === 'connected') this.ctl.connected();
-      else if (pc.connectionState === 'failed') this.done('network path failed (is a TURN relay configured?)');
+      else if (pc.connectionState === 'failed') {
+        this.noPath = !this.wasConnected; // a path that worked and dropped is worth retrying
+        this.done('network path failed (is a TURN relay configured?)');
+      }
     };
     video.onloadedmetadata = () => this.maybeFit(false);
 

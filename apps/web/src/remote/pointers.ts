@@ -3,6 +3,8 @@
 // colour number comes from the agent (collab.rs) and stays theirs while they
 // are here, so everyone sees the same person in the same colour.
 
+import { personName } from './text';
+
 /** Bright enough for the dark name on them, and on light or dark desktops. */
 const COLORS = ['#ff7a70', '#4fb3ff', '#4ed67a', '#c69aff', '#ffa63d'];
 
@@ -42,7 +44,7 @@ export function createPeoplePointers(video: HTMLVideoElement, layer: HTMLElement
   /** "ann@example.com" → "ann": enough beside a pointer (the menu has it all). */
   const nameOf = (c: number) => {
     const i = room?.colors.indexOf(c) ?? -1;
-    return i < 0 ? '' : room!.people[i].replace(/(.)@.*$/, '$1');
+    return i < 0 ? '' : personName(room!.people[i]).replace(/(.)@.*$/, '$1');
   };
 
   function place(p: Pointer) {

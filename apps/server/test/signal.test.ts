@@ -913,6 +913,22 @@ test('relays: an account picks one, and its sessions get only that relay', async
   one.ws.close();
   await agent.next('client-left');
 
+  // "Direct only" in the viewer: neither side gets a relay (either one's would
+  // do), but the browser hears that there is one. From an address of its own,
+  // as the whole suite's connections are close to the limit for one.
+  cfg.trustProxy = 'loopback';
+  try {
+    const direct = connect('/ws/client?id=pickdevice001&route=direct', { cookie, 'x-forwarded-for': '203.0.113.7' });
+    const directCfg = await direct.next('config');
+    assert.deepEqual([urls(directCfg), directCfg.relay], [[], true]);
+    assert.equal(directCfg.iceServers.length, 1, 'STUN stays');
+    assert.deepEqual(urls(await agent.next('client-joined')), [], 'the agent gets none either');
+    direct.ws.close();
+    await agent.next('client-left');
+  } finally {
+    cfg.trustProxy = false;
+  }
+
   assert.equal((await api('POST', '/api/me/relay', { choice: null }, cookie)).body.choice, null);
   assert.equal((await api('GET', '/api/me/relay')).status, 401);
   agent.ws.close();

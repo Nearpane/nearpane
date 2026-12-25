@@ -2,6 +2,8 @@
 // agent/src/files.rs). Uploads go to ~/Downloads on the remote, pasted files
 // to the remote clipboard; files copied on the remote are offered for download.
 
+import { reasonText, tr } from './text';
+
 const CHUNK = 16 * 1024;
 const HIGH_WATER = 1 << 20;
 const LOW_WATER = 256 * 1024;
@@ -41,19 +43,20 @@ export function createTransferUi(list: HTMLElement): TransferUi {
     const el = document.createElement('div');
     el.className = 'xfer';
     el.innerHTML =
-      '<div class="xfer-top"><span class="xfer-name"></span><span class="xfer-status"></span><button class="xfer-x" title="Cancel">×</button></div><div class="xfer-bar"><div></div></div>';
+      '<div class="xfer-top"><span class="xfer-name"></span><span class="xfer-status"></span><button class="xfer-x" >×</button></div><div class="xfer-bar"><div></div></div>';
     el.querySelector('.xfer-name')!.textContent = label;
     const status = el.querySelector<HTMLElement>('.xfer-status')!;
     const bar = el.querySelector<HTMLElement>('.xfer-bar > div')!;
     const x = el.querySelector<HTMLButtonElement>('.xfer-x')!;
     const close = () => el.remove();
+    x.title = tr('cancel');
     x.onclick = () => (onCancel && !el.classList.contains('ended') ? onCancel() : close());
     status.textContent = fmtSize(size);
     list.append(el);
     const end = (cls: string, text: string, ms: number) => {
       el.classList.add('ended', cls);
       status.textContent = text;
-      x.title = 'Close';
+      x.title = tr('close');
       if (ms) setTimeout(close, ms);
     };
     return {
@@ -67,7 +70,7 @@ export function createTransferUi(list: HTMLElement): TransferUi {
         end('ok', text, 6000);
       },
       fail(text) {
-        end('err', text, 15000);
+        end('err', reasonText(text), 15000);
       },
     };
   }
@@ -77,19 +80,23 @@ export function createTransferUi(list: HTMLElement): TransferUi {
     offerEl?.remove();
     const files = msg.files ?? [];
     if (!files.length) {
-      if (msg.skipped) notice('Copying folders to this computer isn’t supported yet');
+      if (msg.skipped) notice(tr('noFolderDownload'));
       return;
     }
     const total = files.reduce((a, f) => a + f.size, 0);
-    const what = files.length === 1 ? files[0].name : `${files.length} files`;
+    const what = files.length === 1 ? files[0].name : tr('nFiles', { n: files.length });
     const el = (offerEl = document.createElement('div'));
     el.className = 'xfer offer';
     el.innerHTML =
-      '<div class="xfer-top"><span class="xfer-name"></span><button class="xfer-x" title="Dismiss">×</button></div><div class="offer-actions"><button class="primary">Download</button><span class="muted"></span></div>';
-    el.querySelector('.xfer-name')!.textContent = `Copied on remote: ${what}`;
-    el.querySelector('.muted')!.textContent = fmtSize(total) + (msg.skipped ? ` · ${msg.skipped} folder(s) skipped` : '');
-    el.querySelector<HTMLButtonElement>('.xfer-x')!.onclick = () => el.remove();
-    el.querySelector<HTMLButtonElement>('.primary')!.onclick = () => {
+      '<div class="xfer-top"><span class="xfer-name"></span><button class="xfer-x" >×</button></div><div class="offer-actions"><button class="primary"></button><span class="muted"></span></div>';
+    el.querySelector('.xfer-name')!.textContent = tr('copied', { what });
+    el.querySelector('.muted')!.textContent = fmtSize(total) + (msg.skipped ? ` · ${tr('skipped', { n: msg.skipped })}` : '');
+    const x = el.querySelector<HTMLButtonElement>('.xfer-x')!;
+    x.title = tr('dismiss');
+    x.onclick = () => el.remove();
+    const get = el.querySelector<HTMLButtonElement>('.primary')!;
+    get.textContent = tr('download');
+    get.onclick = () => {
       el.remove();
       onDownload();
     };
@@ -176,9 +183,9 @@ export function attachFiles(dc: RTCDataChannel, ui: TransferUi): FileChannel {
         if (f && f.id === msg.id) {
           if (f.got === f.size) {
             save(new Blob(f.parts), f.name);
-            f.row.done('downloaded');
+            f.row.done(tr('downloaded'));
           } else {
-            f.row.fail('incomplete');
+            f.row.fail(tr('incomplete'));
           }
           incoming = null;
         }
@@ -186,7 +193,7 @@ export function attachFiles(dc: RTCDataChannel, ui: TransferUi): FileChannel {
       }
       case 'file-err':
         if (incoming && (incoming.id === msg.id || msg.id === 0)) incoming.row.fail(msg.error);
-        else ui.notice(`Download failed: ${msg.error}`);
+        else ui.notice(tr('downloadFailed', { error: reasonText(msg.error) }));
         incoming = null;
         break;
     }
@@ -204,7 +211,7 @@ export function attachFiles(dc: RTCDataChannel, ui: TransferUi): FileChannel {
     let cancelled = false;
     const row = ui.row(`↑ ${file.name}`, file.size, () => (cancelled = true));
     try {
-      if (dc.readyState !== 'open') throw new Error('not connected');
+      if (dc.readyState !== 'open') throw new Error(tr('notConnected'));
       send({ t: 'put', id, name: file.name, size: file.size, paste });
       const answer = reply(id);
       const reader = file.stream().getReader();
@@ -230,7 +237,7 @@ export function attachFiles(dc: RTCDataChannel, ui: TransferUi): FileChannel {
       send({ t: 'put-end', id });
       const res = await answer;
       if (res.t !== 'put-ok') throw new Error(res.error);
-      row.done(paste ? 'ready to paste' : `→ ${res.path!.replace(/\/[^/]*$/, '')}`, res.path);
+      row.done(paste ? tr('readyToPaste') : `→ ${res.path!.replace(/\/[^/]*$/, '')}`, res.path);
       return res;
     } catch (e) {
       row.fail((e as Error).message);

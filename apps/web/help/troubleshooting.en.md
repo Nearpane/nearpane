@@ -12,6 +12,7 @@ description: What the messages mean, and what to do when a desktop is offline, s
 | Too many failed attempts | A wrong key was used 5 times. Wait 5 minutes, then use a current link |
 | No access | The desktop isn't in a workspace of yours, or it accepts [only its connect link](/help/security/#access) |
 | Too many people are watching | Five browsers are connected already. Try again once someone leaves |
+| Couldn't connect directly | The route is set to *Direct only*, and this network doesn't allow that. Click **Use the automatic route** |
 | Opened somewhere else | An older agent shows one browser at a time. Click **Reconnect here** to take it back, and update the agent |
 | Signed out | Someone logged out of the remote desktop. **Start a new session** opens a fresh one |
 | The remote desktop didn't start | The desktop on that machine ended right away. Look in the [agent's log](/help/install/#check) |
@@ -41,7 +42,7 @@ Click the coloured dot in the toolbar to see how good the connection is.
 - **High delay or loss** means the network is the limit. The picture gets softer to keep up, and still text sharpens again within a moment.
 - **Try a smaller screen,** 75% or 50%, in the same menu. Or choose what matters more when bandwidth is short: a sharper picture or less delay.
 - **Turn off your VPN.** Some of them, such as Cloudflare WARP, damage this kind of traffic.
-- **Try the other route.** With a relay available, choose *Through the relay*.
+- **Try the other route.** With a relay available, choose *Through the relay*. If you are on the relay, try *Direct only*: it is sometimes faster.
 
 ## The screen doesn't follow my window {#resize-fails}
 
