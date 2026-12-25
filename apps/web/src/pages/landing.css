@@ -93,7 +93,7 @@
   & .hero { position: relative; padding-top: clamp(48px, 7vw, 84px); text-align: center; }
   & .kick { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--muted); padding: 6px 12px 6px 8px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); }
   & .hero h1 { font-size: clamp(2.7rem, 7.4vw, 6rem); line-height: 1.02; margin: 28px auto 0; letter-spacing: -0.035em; }
-  &:lang(zh) .hero h1 { letter-spacing: -0.01em; line-height: 1.12; }
+  &:lang(zh) .hero h1 { font-size: clamp(2rem, 10vw, max(2.35rem, min(6vw, 4.5rem))); letter-spacing: -0.01em; line-height: 1.2; word-break: keep-all; }
   &:lang(ru) .hero h1 { font-size: clamp(2.3rem, 6.2vw, 5rem); }
   & .hero h1 .hl { padding: 0 0.1em; }
   & .lede { font-size: clamp(1.05rem, 1.5vw, 1.19rem); color: var(--muted); max-width: 680px; margin: 28px auto 0; line-height: 1.6; }

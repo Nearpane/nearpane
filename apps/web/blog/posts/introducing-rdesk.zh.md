@@ -1,5 +1,5 @@
 ---
-title: rdesk 上线：你的服务器，浏览器里打开
+title: rdesk 上线：在浏览器中，像本地一样使用你的服务器桌面
 description: rdesk 给任何一台 Linux 服务器一块完整的桌面，在浏览器标签页里打开。不开端口，不装客户端，端到端加密，测试期间免费。
 date: 2026-12-10
 category: launch
