@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { wsLabel } from '@/components/AppShell';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -56,6 +57,8 @@ export default function SettingsDialog({
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [target, setTarget] = useState('');
 
+  // Fill the form when the dialog opens, not on every new `device`: the desktop
+  // page polls, and each refresh would undo what was changed but not saved yet.
   useEffect(() => {
     if (!device) return;
     const s = device.settings;
@@ -78,9 +81,14 @@ export default function SettingsDialog({
     setError('');
     setConfirmRemove(false);
     setTarget(device.workspace.id);
-  }, [device]);
+  }, [device?.id]);
 
   if (!device) return null;
+
+  const manage = canManage(device.role);
+  const moveTo = workspaces.filter((w) => canManage(w.role));
+  /** The other workspace picked, if any: saving moves the desktop there. */
+  const moving = moveTo.find((w) => w.id === target && w.id !== device.workspace.id);
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -94,7 +102,10 @@ export default function SettingsDialog({
     }
     try {
       await api('PATCH', `/api/devices/${device!.id}`, { name, settings, clear, tags: tags.split(',') });
-      if (target && target !== device!.workspace.id) await api('POST', `/api/devices/${device!.id}/move`, { workspaceId: target });
+      if (moving) {
+        await api('POST', `/api/devices/${device!.id}/move`, { workspaceId: target });
+        toast.success(tr('set.moved', { name: name.trim() || device!.name, to: wsLabel(moving) }));
+      }
       onSaved();
     } catch (err) {
       setError((err as Error).message);
@@ -120,8 +131,6 @@ export default function SettingsDialog({
   }
 
   const linkOnly = device.info.access === 'link';
-  const manage = canManage(device.role);
-  const moveTo = workspaces.filter((w) => canManage(w.role));
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -147,21 +156,24 @@ export default function SettingsDialog({
             <Input id="s-tags" placeholder={t('set.tagsPh')} value={tags} onChange={(e) => setTags(e.target.value)} />
           </div>
 
-          {manage && moveTo.length > 1 && (
+          {manage && moveTo.length > 0 && (
             <div className="grid gap-2">
-              <Label>{t('set.workspace')}</Label>
-              <Select value={target} onValueChange={setTarget}>
-                <SelectTrigger className="w-full">
+              <Label htmlFor="s-workspace">{t('set.workspace')}</Label>
+              <Select value={target} onValueChange={setTarget} disabled={moveTo.length < 2}>
+                <SelectTrigger id="s-workspace" className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {moveTo.map((w) => (
                     <SelectItem key={w.id} value={w.id}>
-                      {w.personal ? t('common.personal') : w.name}
+                      {wsLabel(w)}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+              <p className="text-xs text-muted-foreground">
+                {moving ? t('set.moveOnSave', { to: wsLabel(moving) }) : t(moveTo.length < 2 ? 'set.moveNowhere' : 'set.moveHint')}
+              </p>
             </div>
           )}
 

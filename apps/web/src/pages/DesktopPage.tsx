@@ -173,11 +173,16 @@ export default function DesktopPage() {
         </Tabs>
 
         {/* On a phone the two main actions sit at the bottom, in reach of a thumb. */}
-        <div className="sticky bottom-0 z-10 -mx-4 mt-6 grid grid-cols-[auto_1fr] gap-2.5 border-t border-line bg-canvas/90 px-4 backdrop-blur-md pt-3 pb-[max(16px,env(safe-area-inset-bottom))] sm:hidden">
+        <div className="sticky bottom-0 z-10 -mx-4 mt-6 flex gap-2.5 border-t border-line bg-canvas/90 px-4 backdrop-blur-md pt-3 pb-[max(16px,env(safe-area-inset-bottom))] sm:hidden">
           {manage ? (
-            <Button variant="outline" className="h-[52px] px-5" onClick={() => setTab('sharing')}>
-              <Link2 /> {t('desk.share')}
-            </Button>
+            <>
+              <Button variant="outline" className="h-[52px] w-[52px]" aria-label={t('common.settings')} onClick={() => setEditing(true)}>
+                <Settings2 />
+              </Button>
+              <Button variant="outline" className="h-[52px] px-5" onClick={() => setTab('sharing')}>
+                <Link2 /> {t('desk.share')}
+              </Button>
+            </>
           ) : (
             <Button variant="outline" className="h-[52px] px-5" onClick={() => setEditing(true)}>
               <Settings2 /> {t('common.details')}
@@ -185,7 +190,7 @@ export default function DesktopPage() {
           )}
           <Button
             variant="live"
-            className="h-[52px] text-base"
+            className="h-[52px] flex-1 text-base"
             disabled={!device.online || linkOnly}
             onClick={() => window.open(`/c/${device.id}`, `rdesk-${device.id}`)}
           >

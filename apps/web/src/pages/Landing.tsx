@@ -72,7 +72,8 @@ const ZH: Partial<Record<Key, string>> = {
   'nav.features': '功能', 'nav.speed': '速度', 'nav.pricing': '价格', 'nav.help': '帮助', 'nav.blog': '博客',
   'auth.login': '登录', 'auth.signup': '注册',
   'hero.badge': 'Beta', 'hero.kicker': '开源 · 有免费版',
-  'hero.t1': '你的服务器，', 'hero.t2': '浏览器里打开。',
+  // \u200b: where the headline may wrap on a phone (landing.css keeps the rest together).
+  'hero.t1': '在浏览器中，', 'hero.t2': '像本地一样使用\u200b你的服务器桌面。',
   'hero.lede': '通过 WebRTC 给服务器一块完整的桌面。不开端口，不用 VPN，不装客户端；端到端加密，连我们的服务器也看不到你的画面。',
   'cta.start': '一条命令开始', 'cta.gh': '在 GitHub 上查看',
   'p.port': '不开端口', 'p.e2e': '端到端加密', 'p.net': '烂网也流畅',
@@ -116,7 +117,7 @@ const ZH: Partial<Record<Key, string>> = {
   'final.title': '给你的服务器一块屏幕。',
   footer: '以 AGPLv3 开源',
   'legal.terms': '服务条款', 'legal.privacy': '隐私政策', 'legal.refunds': '退款政策',
-  'doc.title': 'rdesk · 你的服务器，浏览器里打开', 'a.lang': '语言', 'a.sections': '页面导航', 'a.footer': '页脚链接',
+  'doc.title': 'rdesk · 在浏览器中，像本地一样使用你的服务器桌面', 'a.lang': '语言', 'a.sections': '页面导航', 'a.footer': '页脚链接',
 };
 
 /**
