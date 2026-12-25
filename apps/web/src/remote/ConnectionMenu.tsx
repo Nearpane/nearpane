@@ -1,5 +1,5 @@
 // The connection choices in the viewer's menus: how good the link is, the
-// route, the remote screen size and remote sound.
+// route and the relay region, the remote screen size and remote sound.
 
 import type { ReactNode } from 'react';
 import {
@@ -12,6 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import type { RelayChoices } from '@/lib/api';
 import { FPS_CHOICES, type Prefs } from './prefs';
 import type { Quality } from './quality';
 import type { Features } from './session';
@@ -26,15 +27,23 @@ export interface ConnectionProps {
   onSound(sound: boolean): void;
   onPicture(picture: Prefs['picture']): void;
   onFps(fps: Prefs['fps']): void;
+  /** The relays this account can pick from (null: not signed in, or not loaded). */
+  relays: RelayChoices | null;
+  /** Round trips to them from here, in ms, by id (null: no answer). */
+  relayRtt: Record<string, number | null>;
+  onRelay(choice: string | null): void;
 }
+
+const NEAREST = 'nearest';
 
 export function QualityDot({ quality }: { quality: Quality | null }) {
   return <span className={`quality-dot ${quality?.level ?? 'unknown'}`} aria-hidden />;
 }
 
 /** The menu's items, for the floating toolbar and the phone's "More" menu. */
-export function ConnectionItems({ quality, prefs, features, onRoute, onScale, onSound, onPicture, onFps }: ConnectionProps) {
+export function ConnectionItems({ quality, prefs, features, onRoute, onScale, onSound, onPicture, onFps, relays, relayRtt, onRelay }: ConnectionProps) {
   const t = useT();
+  const rtt = (id: string) => (typeof relayRtt[id] === 'number' ? ` · ${t('ms', { ms: relayRtt[id]! })}` : '');
   return (
     <>
       <DropdownMenuLabel className="flex items-center gap-2 font-normal">
@@ -59,6 +68,20 @@ export function ConnectionItems({ quality, prefs, features, onRoute, onScale, on
           {features.relay ? t('routeRelay') : t('routeRelayNone')}
         </DropdownMenuRadioItem>
       </DropdownMenuRadioGroup>
+      {features.relay && relays && relays.relays.length > 1 && (
+        <>
+          <DropdownMenuLabel>{t('relayRegion')}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup value={relays.choice ?? NEAREST} onValueChange={(v) => onRelay(v === NEAREST ? null : v)}>
+            <DropdownMenuRadioItem value={NEAREST}>{t('nearest')}</DropdownMenuRadioItem>
+            {relays.relays.map((r) => (
+              <DropdownMenuRadioItem key={r.id} value={r.id}>
+                {r.name}
+                {rtt(r.id)}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </>
+      )}
       {features.view && (
         <>
           <DropdownMenuSeparator />

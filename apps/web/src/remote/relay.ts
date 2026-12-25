@@ -76,6 +76,47 @@ async function probe(server: RTCIceServer): Promise<{ ip: string; rttMs: number 
   }
 }
 
+/** One STUN round trip in ms; null if there's no answer. */
+async function stunOnce(url: string): Promise<number | null> {
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: url }] });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    pc.createDataChannel('probe');
+    const offer = await pc.createOffer();
+    return await new Promise<number | null>((resolve) => {
+      timer = setTimeout(() => resolve(null), PROBE_TIMEOUT_MS);
+      const start = performance.now();
+      pc.onicecandidate = (e) => {
+        if (e.candidate?.type === 'srflx') resolve(Math.round(performance.now() - start));
+      };
+      pc.setLocalDescription(offer).catch(() => resolve(null));
+    });
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    pc.close();
+  }
+}
+
+/**
+ * The round trip to a relay in ms, without credentials: the better of two, as
+ * the first one includes looking up its name. null if it can't be measured
+ * (no answer, UDP blocked, or a browser that isn't behind NAT: it reports no
+ * address of its own then).
+ */
+export async function stunRtt(url: string): Promise<number | null> {
+  const first = await stunOnce(url);
+  if (first === null) return null;
+  return Math.min(first, (await stunOnce(url)) ?? first);
+}
+
+/** A region's round trip: its nearest relay's, measured all at once. null if none answers. */
+export async function regionRtt(urls: string[]): Promise<number | null> {
+  const all = (await Promise.all(urls.map(stunRtt))).filter((ms): ms is number => ms !== null);
+  return all.length ? Math.min(...all) : null;
+}
+
 /**
  * Keep only the nearest relay, measured once and then remembered for a while.
  * Host names are grouped by the relay address they lead to, as one relay is

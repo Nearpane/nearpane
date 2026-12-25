@@ -25,7 +25,7 @@ spec:
         runAsUser: 1000 # "node" in the image; a number, so Kubernetes can check it isn't root
         runAsGroup: 1000
         seccompProfile: { type: RuntimeDefault }
-      # Pulling the images from ghcr.io (a private repository); see the README.
+      # Only needed while the ghcr.io packages are private; see the README.
       imagePullSecrets: [{ name: ghcr }]
       containers:
         - name: api
@@ -42,6 +42,8 @@ spec:
               value: postgresql://rdesk:$(DB_PASSWORD)@postgres:5432/rdesk
             - name: TURN_SECRET
               valueFrom: { secretKeyRef: { name: rdesk-secrets, key: TURN_SECRET, optional: true } }
+            - name: RELAY_TOKEN
+              valueFrom: { secretKeyRef: { name: rdesk-secrets, key: RELAY_TOKEN, optional: true } }
             - name: SMTP_URL
               valueFrom: { secretKeyRef: { name: rdesk-secrets, key: SMTP_URL, optional: true } }
             - name: UPDATES_DIR

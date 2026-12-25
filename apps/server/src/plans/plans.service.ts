@@ -1,10 +1,10 @@
 // Plan limits and usage per workspace (plans.ts), and relay accounting.
 
-import { HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { CONFIG, type Config } from '../config.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma.service.js';
-import { type Limits, monthStart, PLANS, type PlanId, planOf } from './plans.js';
+import { currentPlan, isPlan, type Limits, monthStart, offerOpen, over, PLAN_IDS, PLANS, type PlanId, UNLIMITED } from './plans.js';
 
 /** A transaction client or the service itself. */
 type Db = Pick<PrismaClient, 'workspace' | 'device' | 'membership' | 'invite' | 'share' | 'relayUsage'>;
@@ -19,7 +19,16 @@ export class PlanLimitException extends HttpException {
 export interface Usage {
   plan: PlanId;
   planName: string;
+  /** PLAN_LIMITS: whether this server holds workspaces to their plan. */
+  planLimits: boolean;
   limits: Limits;
+  /**
+   * The free offer, while an owner may use it here: its last day (UTC) and the
+   * plans to pick from. null: it's over, off, or an operator gave this plan.
+   */
+  offer: { until: string; plans: { id: PlanId; name: string; price: number; limits: Limits }[] } | null;
+  /** The plan was picked under the offer, and ends with it. */
+  planOffer: boolean;
   /** The workspace has relay switched on (it still needs a plan that includes it). */
   relayOn: boolean;
   /** RELAY_POLICY: whether the plan decides about relay on this server. */
@@ -35,9 +44,10 @@ export class PlansService {
   ) {}
 
   async plan(workspaceId: string, db: Db = this.db) {
-    const w = await db.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { plan: true, relay: true, personal: true } });
-    const id = planOf(w.plan);
-    return { id, ...PLANS[id], relayOn: w.relay, personal: w.personal };
+    const w = await db.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { plan: true, planOffer: true, relay: true, personal: true } });
+    const id = currentPlan(w, this.cfg.plansFreeUntil);
+    const limits = this.cfg.planLimits ? PLANS[id].limits : UNLIMITED;
+    return { id, name: PLANS[id].name, limits, relayOn: w.relay, personal: w.personal, offer: w.planOffer && id !== 'free' };
   }
 
   async relayBytes(workspaceId: string, db: Db = this.db) {
@@ -56,7 +66,10 @@ export class PlansService {
     return {
       plan: p.id,
       planName: p.name,
+      planLimits: this.cfg.planLimits,
       limits: p.limits,
+      offer: this.mayPick(p) ? { until: this.cfg.plansFreeUntil, plans: PLAN_IDS.map((x) => ({ id: x, ...PLANS[x] })) } : null,
+      planOffer: p.offer,
       relayOn: p.relayOn,
       relayPolicy: this.cfg.relayPolicy,
       usage: { devices, members: members + invites, relayBytes },
@@ -67,7 +80,7 @@ export class PlansService {
   async checkDevices(workspaceId: string, adding = 1, db: Db = this.db) {
     const p = await this.plan(workspaceId, db);
     const n = await db.device.count({ where: { workspaceId } });
-    if (n + adding > p.limits.devices) {
+    if (over(n + adding, p.limits.devices)) {
       throw new PlanLimitException(
         `The ${p.name} plan allows ${p.limits.devices} desktop${p.limits.devices === 1 ? '' : 's'} per workspace; remove one first`,
       );
@@ -81,7 +94,7 @@ export class PlansService {
       db.membership.count({ where: { workspaceId } }),
       db.invite.count({ where: { workspaceId, acceptedAt: null, expiresAt: { gt: new Date() } } }),
     ]);
-    if (members + invites + 1 > p.limits.members) {
+    if (over(members + invites + 1, p.limits.members)) {
       throw new PlanLimitException(`The ${p.name} plan allows ${p.limits.members} people per team, pending invites included`);
     }
   }
@@ -90,7 +103,7 @@ export class PlansService {
   async checkShares(workspaceId: string, deviceId: string) {
     const p = await this.plan(workspaceId);
     const live = await this.db.share.count({ where: { deviceId, revokedAt: null, expiresAt: { gt: new Date() } } });
-    if (live + 1 > p.limits.sharesPerDevice) {
+    if (over(live + 1, p.limits.sharesPerDevice)) {
       throw new PlanLimitException(`The ${p.name} plan allows ${p.limits.sharesPerDevice} live share links per desktop; revoke one first`);
     }
   }
@@ -107,7 +120,8 @@ export class PlansService {
     if (this.cfg.relayPolicy === 'off' || !workspaceId) return { ok: false, workspaceId };
     const p = await this.plan(workspaceId);
     if (!p.limits.relay || !p.relayOn) return { ok: false, workspaceId };
-    return { ok: (await this.relayBytes(workspaceId)) < p.limits.relayBytesPerMonth, workspaceId };
+    const max = p.limits.relayBytesPerMonth;
+    return { ok: max === null || (await this.relayBytes(workspaceId)) < max, workspaceId };
   }
 
   /** Count relay traffic against this month. */
@@ -122,8 +136,18 @@ export class PlansService {
     });
   }
 
-  async setPlan(workspaceId: string, plan: PlanId) {
-    await this.db.workspace.update({ where: { id: workspaceId }, data: { plan } });
+  /** A plan an operator gave isn't swapped for one that ends. */
+  private mayPick(p: { id: PlanId; offer: boolean }) {
+    return this.cfg.planLimits && offerOpen(this.cfg.plansFreeUntil) && (p.id === 'free' || p.offer);
+  }
+
+  /** Put the workspace on a plan under the free offer. Returns the plan it was on. */
+  async pickPlan(workspaceId: string, plan: unknown): Promise<PlanId> {
+    if (!isPlan(plan)) throw new BadRequestException('No such plan');
+    const p = await this.plan(workspaceId);
+    if (!this.mayPick(p)) throw new ForbiddenException('The plan can’t be changed here');
+    await this.db.workspace.update({ where: { id: workspaceId }, data: { plan, planOffer: plan !== 'free' } });
+    return p.id;
   }
 
   async setRelay(workspaceId: string, on: boolean) {

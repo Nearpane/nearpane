@@ -1,10 +1,10 @@
-//   POST /api/signup  {email, password}
+//   POST /api/signup  {email, password, lang?}   lang: for emails (en, zh, ru)
 //   POST /api/login   {email, password}
 //   POST /api/logout
 //   GET  /api/me
 //   GET  /api/auth-options                     {signup, mail}: what the login pages offer
 //   POST /api/verify-email {token}              the link from a verification email
-//   POST /api/password-reset {email}            email a reset link (same answer whether or not the account exists)
+//   POST /api/password-reset {email, lang?}            email a reset link (same answer whether or not the account exists)
 //   POST /api/password-reset/confirm {token, password}
 
 import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res, UseGuards } from '@nestjs/common';
@@ -18,6 +18,7 @@ import { CurrentUser, SessionGuard } from './session.guard.js';
 interface Credentials {
   email?: unknown;
   password?: unknown;
+  lang?: unknown;
 }
 const creds = (b: Credentials | undefined) => ({
   email: typeof b?.email === 'string' ? b.email : '',
@@ -50,7 +51,7 @@ export class AuthController {
   @HttpCode(200)
   async signup(@Body() body: Credentials, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const { email, password } = creds(body);
-    const user = await this.auth.signup(email, password);
+    const user = await this.auth.signup(email, password, body?.lang);
     await this.emails.sendVerification(user.id, user.email);
     return this.startSession(req, res, user);
   }
@@ -74,8 +75,8 @@ export class AuthController {
   @Get('me')
   @UseGuards(SessionGuard)
   async me(@CurrentUser() user: SessionUser) {
-    const [emailVerified, workspaces] = await Promise.all([this.auth.emailVerified(user.id), this.auth.workspaces(user.id)]);
-    return { user: { ...user, emailVerified }, workspaces };
+    const [profile, workspaces] = await Promise.all([this.auth.profile(user.id), this.auth.workspaces(user.id)]);
+    return { user: { ...user, ...profile }, workspaces };
   }
 
   @Get('auth-options')
@@ -91,8 +92,8 @@ export class AuthController {
 
   @Post('password-reset')
   @HttpCode(200)
-  async requestReset(@Body() body: { email?: unknown }, @Req() req: Request) {
-    await this.emails.requestReset(body?.email, req.ip ?? 'unknown');
+  async requestReset(@Body() body: { email?: unknown; lang?: unknown }, @Req() req: Request) {
+    await this.emails.requestReset(body?.email, req.ip ?? 'unknown', body?.lang);
     return { ok: true };
   }
 

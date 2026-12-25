@@ -12,6 +12,10 @@ on:
     paths: ['agent/**', '.github/workflows/macos.yml']
   workflow_dispatch:
 
+# Read-only unless a job asks for more (publishing, releases).
+permissions:
+  contents: read
+
 jobs:
   agent:
     runs-on: macos-latest
@@ -51,8 +55,12 @@ jobs:
       - name: rdesk-agent check
         run: ./rdesk-agent-macos-arm64 check
 
+      # Only a convenience (the build of a branch): when the account's artifact
+      # storage is full, publishing goes on without it.
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
+          retention-days: 7
           name: rdesk-agent-macos-arm64
           path: rdesk-agent-macos-arm64
 

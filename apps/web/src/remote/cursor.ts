@@ -2,6 +2,8 @@
 // video and sends its shape instead; we show that shape as the CSS cursor, so
 // it moves with the local mouse at zero latency. Touch users (who drive a
 // virtual trackpad cursor) get an overlay image positioned in remote pixels.
+// A browser watching while another controls the desktop gets a plain arrow; the
+// other people's pointers are drawn by pointers.ts.
 
 export interface CursorMsg {
   id: number;
@@ -16,6 +18,8 @@ export interface RemoteCursor {
   set(msg: CursorMsg): void;
   touchMove(x: number, y: number): void;
   mouseMove(): void;
+  /** Someone else controls the desktop: the remote's shape isn't for this pointer. */
+  watch(on: boolean): void;
   dispose(): void;
 }
 
@@ -23,6 +27,7 @@ export function createRemoteCursor(video: HTMLVideoElement, overlayImg: HTMLImag
   let shape: { id: number; w: number; h: number; hx: number; hy: number; canvas: HTMLCanvasElement } | null = null;
   const urls = new Map<string, string>(); // `${id}@${scale}` -> data URL
   let touchPos: { x: number; y: number } | null = null;
+  let watching = false;
 
   const displayScale = () => {
     const r = video.getBoundingClientRect();
@@ -49,7 +54,7 @@ export function createRemoteCursor(video: HTMLVideoElement, overlayImg: HTMLImag
     }
     const hx = Math.round(shape.hx * scale);
     const hy = Math.round(shape.hy * scale);
-    video.style.cursor = `url(${url}) ${hx} ${hy}, default`;
+    video.style.cursor = watching ? 'default' : `url(${url}) ${hx} ${hy}, default`;
     overlayImg.src = url;
     overlayImg.style.marginLeft = `${-hx}px`;
     overlayImg.style.marginTop = `${-hy}px`;
@@ -57,13 +62,14 @@ export function createRemoteCursor(video: HTMLVideoElement, overlayImg: HTMLImag
   }
 
   function placeOverlay() {
-    if (!touchPos || !video.videoWidth) return;
+    const pos = touchPos;
+    if (!pos || !video.videoWidth) return;
     const r = video.getBoundingClientRect();
     const s = displayScale();
     const ox = r.left + (r.width - video.videoWidth * s) / 2;
     const oy = r.top + (r.height - video.videoHeight * s) / 2;
-    overlayImg.style.left = `${ox + touchPos.x * s}px`;
-    overlayImg.style.top = `${oy + touchPos.y * s}px`;
+    overlayImg.style.left = `${ox + pos.x * s}px`;
+    overlayImg.style.top = `${oy + pos.y * s}px`;
     overlayImg.hidden = false;
   }
 
@@ -94,6 +100,12 @@ export function createRemoteCursor(video: HTMLVideoElement, overlayImg: HTMLImag
         touchPos = null;
         overlayImg.hidden = true;
       }
+    },
+    watch(on) {
+      if (on === watching) return;
+      watching = on;
+      if (!on && video.style.cursor === 'default') video.style.cursor = '';
+      render();
     },
     dispose() {
       window.removeEventListener('resize', render);

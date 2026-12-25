@@ -38,7 +38,7 @@ Every team has an **activity log**: who added or removed a desktop, changed its 
 
 ## Taking turns
 
-One person views a desktop at a time. When a teammate opens it, it moves to them, and your tab shows a button to take it back. In practice it works like passing the keyboard, and it means two people never fight over one mouse.
+Up to five browsers can watch a desktop at once, and one of them is in control. Everyone sees the others' pointers, each in its own colour. Whoever is using the desktop keeps control; once they pause for two seconds, the next click or key from someone else takes it. In practice it works like passing the keyboard, and it means two people never fight over one mouse.
 
 ## Lock it down further
 

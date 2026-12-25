@@ -217,7 +217,7 @@ export default function Team() {
           </Card>
         )}
 
-        <PlanCard key={`${id}-${data.members.length + data.invites.length}`} workspaceId={id} manage={admin} personal={false} />
+        <PlanCard key={`${id}-${data.members.length + data.invites.length}`} workspaceId={id} manage={admin} owner={owner} personal={false} />
 
         {admin && (
           <Card>

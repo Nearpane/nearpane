@@ -208,6 +208,16 @@
   & .plan li { display: flex; gap: 10px; align-items: flex-start; }
   & .plan ul.grey .tick { background: var(--sunken); }
   & .plan .btn { margin-top: auto; }
+  & .plans.four { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; max-width: none; }
+  & .plans.four .plan { padding: 28px 24px; }
+  & .plans.four .price .h { font-size: clamp(2.2rem, 3.6vw, 3rem); }
+  @media (max-width: 1100px) {
+    & .plans.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  & .offer { margin: 20px auto 0; width: fit-content; max-width: 100%; padding: 10px 18px; border: 2px solid var(--ink); border-radius: 14px; background: var(--yellow); color: #0B0B0C; font-weight: 700; font-size: 16px; }
+  & .plans-more { margin: 34px 0 0; text-align: center; font-weight: 700; font-size: 16px; }
+  & .plans-more a { text-decoration: underline; text-decoration-color: var(--yellow); text-decoration-thickness: 3px; text-underline-offset: 4px; }
+  & .plans-fine { max-width: 720px; margin: 22px auto 0; text-align: center; color: var(--faint); font-size: 13.5px; line-height: 1.6; }
 
   /* FAQ */
   & .faq-grid { display: grid; grid-template-columns: 1fr 2fr; gap: 70px; }
@@ -258,7 +268,7 @@
     & .pillar, & .plan { padding: 24px; }
     & .race { padding: 18px; }
     & .race-head input { width: 110px; }
-    & .specs, & .trust, & .plans { grid-template-columns: minmax(0, 1fr); }
+    & .specs, & .trust, & .plans, & .plans.four { grid-template-columns: minmax(0, 1fr); }
     & .steps li { grid-template-columns: 44px 1fr; padding: 20px; gap: 14px; }
     & .steps .n { width: 44px; height: 44px; font-size: 19px; }
     & .final-actions .btn { width: 100%; }

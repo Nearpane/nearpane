@@ -72,6 +72,13 @@ pub trait Desktop: Send + Sync {
     /// `appsrc name=src` from their own thread.
     fn capture_source(&self) -> String;
 
+    /// Re-date captured frames by when they leave the capture element
+    /// (`media::restamp_capture`): for sources that stamp the start of their
+    /// frame slot even when the grab ran late.
+    fn restamp_capture(&self) -> bool {
+        false
+    }
+
     /// GStreamer element that records what the desktop plays (its sound), or
     /// None where there's no way to. Tried before use (`audio_works`).
     fn audio_source(&self) -> Option<String> {

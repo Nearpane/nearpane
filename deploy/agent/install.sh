@@ -2,7 +2,7 @@
 # rdesk agent installer (Debian 12+/Ubuntu 22.04+).
 #
 #   sudo ./install.sh --user alice [--signal wss://rdesk.example.com] [--binary ./rdesk-agent] [--desktop] [--ca-file rdesk-ca.crt] [--no-tray]
-#   sudo ./install.sh --uninstall --user alice
+#   sudo ./install.sh --uninstall [--user alice] [--purge]
 #
 # The agent carries this script and runs it for `sudo rdesk-agent install …`
 # (same options, --binary set to itself), so users need only the one file.
@@ -22,6 +22,11 @@
 #            login; the agent still runs as a service. Removes it if an
 #            earlier install added it.
 #
+# --uninstall  removes the agent, its service, tray icon, caches and staged
+#            updates. The device id and key stay, so installing again brings
+#            the same desktop back; --purge deletes them too. Without --user:
+#            the user who ran sudo, or the only one it's installed for.
+#
 # --binary: the single-file agent (packaging/linux/build-bundle.sh, which
 # carries its own GStreamer) or a plain `cargo build --release` binary (then
 # GStreamer comes from apt).
@@ -33,6 +38,7 @@ BINARY="./rdesk-agent"
 DESKTOP=0
 CA_FILE=""
 UNINSTALL=0
+PURGE=0
 TOKEN=""
 NO_TRAY=0
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -45,14 +51,45 @@ while [[ $# -gt 0 ]]; do
     --desktop) DESKTOP=1; shift ;;
     --ca-file) CA_FILE="$2"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
+    --purge) PURGE=1; shift ;;
     --token) TOKEN="$2"; shift 2 ;;
     --no-tray) NO_TRAY=1; shift ;;
-    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
 [[ $EUID -eq 0 ]] || { echo "run as root (sudo)" >&2; exit 1; }
+[[ $PURGE -eq 0 || $UNINSTALL -eq 1 ]] || { echo "--purge goes with --uninstall" >&2; exit 2; }
+
+# Whom it's installed for: each has a drop-in folder.
+installed_users() {
+  local d
+  for d in /etc/systemd/system/rdesk-agent@*.service.d; do
+    [[ -d "$d" ]] || continue
+    d="${d##*/rdesk-agent@}"
+    echo "${d%.service.d}"
+  done
+}
+if [[ $UNINSTALL -eq 1 ]]; then
+  mapfile -t INSTALLED < <(installed_users)
+  if [[ -z "$USER_NAME" ]]; then
+    if [[ -n "${SUDO_USER:-}" && " ${INSTALLED[*]} " == *" $SUDO_USER "* ]]; then
+      USER_NAME="$SUDO_USER"
+    elif [[ ${#INSTALLED[@]} -eq 1 ]]; then
+      USER_NAME="${INSTALLED[0]}"
+    elif [[ ${#INSTALLED[@]} -gt 1 ]]; then
+      echo "rdesk is installed for several users (${INSTALLED[*]}); add --user <name>" >&2
+      exit 2
+    elif [[ -z "${SUDO_USER:-}" ]]; then
+      echo "rdesk isn't installed as a service here (to clear a user's leftovers, add --user <name>)" >&2
+      exit 1
+    fi
+  elif [[ ${#INSTALLED[@]} -gt 0 && " ${INSTALLED[*]} " != *" $USER_NAME "* ]]; then
+    echo "rdesk isn't installed for $USER_NAME, but for: ${INSTALLED[*]}" >&2
+    exit 1
+  fi
+fi
 if [[ -z "$USER_NAME" && -n "${SUDO_USER:-}" && "${SUDO_USER}" != root ]]; then
   USER_NAME="$SUDO_USER"
 fi
@@ -62,6 +99,8 @@ HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
 AUTOSTART="$HOME_DIR/.config/autostart/rdesk-tray.desktop"
 # Lets the agent (running as the user) start and stop its desktop session.
 POLKIT_RULE="/etc/polkit-1/rules.d/50-rdesk-desktop-$USER_NAME.rules"
+# System default for the headless desktop's screen locker (--desktop).
+SAVER_DEFAULTS_DIR="/etc/xdg/xfce4/xfconf/xfce-perchannel-xml"
 
 # A running tray icon (from an earlier install) uses the old binary; stop it.
 stop_tray() { pkill -u "$USER_NAME" -f '^/usr/local/bin/rdesk-agent( --profile [a-z0-9-]+)? tray$' 2>/dev/null || true; }
@@ -75,12 +114,29 @@ if [[ $UNINSTALL -eq 1 ]]; then
   if ! ls /etc/systemd/system/rdesk-agent@*.service.d >/dev/null 2>&1; then
     systemctl disable --now rdesk-xorg.service 2>/dev/null || true
     rm -f /etc/systemd/system/rdesk-agent@.service /etc/systemd/system/rdesk-desktop@.service \
-      /etc/systemd/system/rdesk-xorg.service /etc/X11/rdesk-dummy.conf /usr/local/bin/rdesk-agent
+      /etc/systemd/system/rdesk-xorg.service /etc/X11/rdesk-dummy.conf /usr/local/bin/rdesk-agent \
+      "$SAVER_DEFAULTS_DIR/xfce4-screensaver.xml"
   fi
   stop_tray
   rm -f "$AUTOSTART"
+  # The unpacked runtime, pasted files and staged updates; root's own cache
+  # holds the runtime that `sudo rdesk-agent install` unpacked.
+  rm -rf "$HOME_DIR/.cache/rdesk" "$HOME_DIR/.local/share/rdesk/updates" /root/.cache/rdesk
+  rmdir "$HOME_DIR/.local/share/rdesk" 2>/dev/null || true
   systemctl daemon-reload
-  echo "Done. The device id and key are kept in $HOME_DIR/.config/rdesk (delete it to forget them)."
+  # Only this install's files: a developer's other profiles live there too.
+  CONFIG_DIR="$HOME_DIR/.config/rdesk"
+  if [[ $PURGE -eq 1 ]]; then
+    rm -f "$CONFIG_DIR/prod.json" "$CONFIG_DIR/service-ca.crt"
+    rmdir "$CONFIG_DIR" 2>/dev/null || true
+    echo "Removed, with the device id and key."
+  elif [[ -f "$CONFIG_DIR/prod.json" ]]; then
+    echo "Removed. The device id and key are kept in $CONFIG_DIR, for installing again"
+    echo "(to delete them too: uninstall with --purge, or rm $CONFIG_DIR/prod.json)."
+  else
+    echo "Removed."
+  fi
+  echo "The desktop stays in your dashboard, offline, until you remove it there."
   exit 0
 fi
 [[ -x "$BINARY" ]] || { echo "agent binary not found: $BINARY" >&2; exit 1; }
@@ -103,8 +159,22 @@ apt-get install -y -qq "${PKGS[@]}" >/dev/null
 
 if [[ $DESKTOP -eq 1 ]]; then
   echo "==> Installing headless desktop (Xorg dummy + XFCE)"
-  apt-get install -y -qq xserver-xorg-core xserver-xorg-video-dummy xfce4 xfce4-terminal dbus-x11 polkitd >/dev/null
+  # xfce4-screensaver: "Lock screen" from the dashboard (src/actions.rs).
+  apt-get install -y -qq xserver-xorg-core xserver-xorg-video-dummy xfce4 xfce4-terminal xfce4-screensaver dbus-x11 polkitd >/dev/null
   install -m 0644 "$HERE/xorg-dummy.conf" /etc/X11/rdesk-dummy.conf
+  # It locks when asked, not when idle: nobody sits at this screen, and an idle
+  # one isn't a reason to make the next viewer type a password. (A default;
+  # the user's own setting wins.)
+  install -d "$SAVER_DEFAULTS_DIR"
+  cat >"$SAVER_DEFAULTS_DIR/xfce4-screensaver.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- rdesk (deploy/agent/install.sh --desktop): no screensaver when idle; locking on request still works. -->
+<channel name="xfce4-screensaver" version="1.0">
+  <property name="saver" type="empty">
+    <property name="enabled" type="bool" value="false"/>
+  </property>
+</channel>
+XML
   install -m 0644 "$HERE/systemd/rdesk-xorg.service" /etc/systemd/system/
   install -m 0644 "$HERE/systemd/rdesk-desktop@.service" /etc/systemd/system/
 fi
@@ -208,4 +278,6 @@ fi
 echo
 echo "  $("${AGENT[@]}" link)"
 echo
-echo "Logs: journalctl -u rdesk-agent@$USER_NAME -f"
+echo "How it's doing:  rdesk-agent status"
+echo "Remove it:       sudo rdesk-agent uninstall"
+echo "Logs:            journalctl -u rdesk-agent@$USER_NAME -f"

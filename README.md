@@ -1,10 +1,17 @@
 # rdesk
 
-Low-latency remote desktop for your own Linux server, in the browser.
-Install an agent on the server, open a link, and get the desktop over WebRTC.
-The server needs **no open ports**: the agent only connects outward.
+Low-latency remote desktop for your own computers and servers, in the browser.
+Install an agent on the machine, open it from the dashboard or with a link, and
+get the desktop over WebRTC. The machine needs **no open ports**: the agent only
+connects outward.
 
-> Status: MVP. Linux/X11 only, one viewer at a time, no accounts.
+> Status: early, and in daily use. The agent runs on Linux (X11) and Windows;
+> macOS (Apple silicon) and Android are first versions. Wayland isn't supported
+> yet. There are no numbered releases so far, only a rolling `nightly` build.
+
+What it does: accounts, teams and invite links; several people on one desktop,
+one in control at a time; sound, clipboard and file transfer; GPU encoding;
+agents that update themselves. You can run all of it on your own server.
 
 ```
 browser ──WebRTC (UDP, DTLS-SRTP)── direct or via TURN ──► agent on your server
@@ -108,6 +115,14 @@ Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|software|
 
 ## Deploy the hosted service
 
+By default the web app is the plain open-source build: `/` opens the login
+page, and there is no landing page, blog, pricing or legal text (the help
+center, `/help/`, is in every build). A service
+that sells plans builds it with `RDESK_OPERATOR_NAME`, `RDESK_OPERATOR_EMAIL`
+and `RDESK_OPERATOR_COUNTRY` set (build arguments of `apps/web/Dockerfile`),
+which adds the landing page, the pricing page, the blog and the terms, privacy and
+refund pages, and runs the server with `PLAN_LIMITS=on`.
+
 On a dedicated server (not a developer machine), with DNS records for the
 domain **and** `turn.<domain>` pointing at it:
 
@@ -158,6 +173,20 @@ uses the nearest; the names of one relay (say `rdesk.example.com` for UDP and
 `turn.rdesk.example.com` for TLS) are grouped by the address they lead to.
 Remote machines get the same relays as the browser. `TURN_URLS`, the older
 setting without names, still works: each host in it is a relay named after it.
+
+Relays can also announce themselves, so adding or removing one needs no change
+to the service: set `RELAY_TOKEN`, and have each relay send a heartbeat every
+~30 seconds,
+
+```bash
+curl -fsS -H "Authorization: Bearer $RELAY_TOKEN" -H 'content-type: application/json' \
+  --data '{"id":"ap-tokyo-1","name":"Tokyo","region":"ap-tokyo","urls":["turn:203.0.113.7:3478?transport=udp","turn:203.0.113.7:3478?transport=tcp"]}' \
+  https://rdesk.example.com/api/relays/heartbeat
+```
+
+and `{"id":"ap-tokyo-1","leaving":true}` when it shuts down. A relay is offered
+until `RELAY_TTL` seconds (90) after its last heartbeat; one with the id of a
+relay in `TURN_RELAYS` is ignored.
 
 **Server on a private network** (DNS pointing at a LAN address): Let's Encrypt
 can't reach it, so install with `--lan`. Caddy then issues the certificates from
@@ -258,8 +287,8 @@ kubectl apply -k .
 ```
 
 - **Images:** CI publishes `ghcr.io/<owner>/rdesk-api` and `rdesk-web`
-  (`:latest` and `:<commit>`) on every push to `main`. The repository is
-  private, so the cluster needs a pull secret:
+  (`:latest` and `:<commit>`) on every push to `main`. While those
+  packages are private on GitHub, the cluster needs a pull secret:
   - `kubectl -n rdesk create secret docker-registry ghcr
     --docker-server=ghcr.io --docker-username=<user>
     --docker-password=<token with read:packages>`;
@@ -275,7 +304,8 @@ kubectl apply -k .
   ```
   The account can only change and watch Deployments in `rdesk`. A push then
   updates whatever changed (the API only when its sources did, since restarting
-  it drops sessions) and undoes a rollout that doesn't come up. Manifest changes
+  it drops sessions) and undoes a rollout that doesn't come up. A build older
+  than what runs is skipped; to go back, revert the commit. Manifest changes
   still need `kubectl apply -k`, which puts the images back to `:latest`.
   The cluster's API must be reachable from GitHub; delete the `deployer-token`
   Secret to revoke.
@@ -359,14 +389,17 @@ as before (link only).
 
 **Email.** With `SMTP_URL` (`smtp://user:password@host:587` or `smtps://…:465`),
 `MAIL_FROM` and `PUBLIC_URL` (the address links point to) set, the server
-emails a confirmation link after sign-up and email changes (the old address is
+sends mail in the language each person uses the app in (English, Chinese or
+Russian; `apps/server/src/mail/templates.ts`). It emails a confirmation link after sign-up and email changes (the old address is
 told about the change), and "Can't log in?" offers a password reset link
 (valid an hour, single use; it signs out every browser). Links carry their
 token after `#`, like connect links. Without `SMTP_URL`, emails are only
 written to the log, password reset by email is off, and nothing waits for a
 confirmed address.
 
-**Plans and the relay.** Each workspace has a plan (`apps/server/src/plans/plans.ts`):
+**Plans and the relay.** Your own server has no limits. A service that sells
+plans sets `PLAN_LIMITS=on`, which holds each workspace to its plan
+(`apps/server/src/plans/plans.ts`):
 
 | | Desktops | People per team | Share links per desktop | Relay |
 |---|---|---|---|---|
@@ -377,8 +410,15 @@ confirmed address.
 The limits are checked when adding, enrolling and moving desktops, inviting
 people (pending invites count) and creating share links; the API answers 402
 with a message the dashboard shows. The team page and the account page show
-the plan and usage. There is no billing: an operator sets plans by hand,
-where the service runs:
+the plan and usage.
+
+There is no billing yet. Until `PLANS_FREE_UNTIL` (a day, UTC, that day
+included; `2027-03-31` unless set, empty for no offer) the owner of a
+workspace can pick any plan there for nothing. Those plans end with that day:
+the workspace is on `free` again and keeps what it has. Moving the date moves
+it for everyone. With `SMTP_URL` set, owners get an email 14 and 3 days
+before. The public pages have the date in `apps/web/src/lib/offer.ts`. An
+operator can also set a plan, which then stays, where the service runs:
 
 ```bash
 node dist/cli.js plans
@@ -389,9 +429,9 @@ node dist/cli.js set-plan <workspace-id> team
 ```
 
 `RELAY_POLICY` decides who gets TURN credentials: `all` (every session; the
-default, as before), `plan` (only workspaces whose plan includes relay, that
-have it switched on, and haven't used up the month's allowance; desktops in no
-workspace never do), or `off` (direct connections only). Browsers report how
+default), `plan` (only workspaces that have relay switched on and, with
+`PLAN_LIMITS=on`, whose plan includes it and that haven't used up the month's
+allowance; desktops in no workspace never do), or `off` (direct connections only). Browsers report how
 media flows (direct or relay) and how many bytes went over it every 10
 seconds; relay bytes count against the workspace's month (UTC), and each
 session's path shows in the desktop's history. The count trusts the browser,
@@ -456,9 +496,8 @@ the device id and key, and prints the connect link. `--desktop` adds a
 headless Xorg (dummy driver, resizable) + XFCE; leave it off to share an
 existing X session. Add `--signal wss://…` if the build has no service URL
 built in (repository variable `RDESK_PROD_SIGNAL_URL` unset), and `--ca-file
-rdesk-ca.crt` for a server installed with `--lan`. `sudo ./rdesk-agent-linux-x86_64
-uninstall` removes it again (the device id and key are kept). The agent runs
-with the `prod` profile.
+rdesk-ca.crt` for a server installed with `--lan`. The agent runs with the
+`prod` profile.
 
 On Windows: unzip `rdesk-agent-windows-x86_64.zip` and run
 `rdesk-agent.exe install` (same `--signal` / `--ca-file`) in an Administrator
@@ -467,6 +506,56 @@ PowerShell; see "Windows agent".
 The installer the agent runs is `deploy/agent/install.sh` (built in), which
 also works on its own with `--binary`: a single-file build, or a plain
 `cargo build --release` binary, in which case GStreamer comes from apt.
+
+### Is it working?
+
+```bash
+rdesk-agent status
+```
+
+```
+● rdesk agent: Online, being viewed
+  Viewer     Alice, for 12 min
+  Service    https://rdesk.example.com
+  Account    Acme (its members can connect from the dashboard)
+  Desktop id …
+  Version    0.1.0
+  At startup starts by itself
+
+  Link       rdesk-agent link   (prints it; keep it secret)
+  Restart    sudo systemctl restart rdesk-agent@alice
+  Logs       journalctl -u rdesk-agent@alice -e
+  Uninstall  sudo rdesk-agent uninstall
+```
+
+The first line is one of: online, connecting, offline (with the reason),
+paused from the tray icon, starting, failing, stopped, or not installed. Run it
+as the user the agent is installed for, or with `sudo` (`--user` if there are
+several). `--json` is for scripts, and the exit code is 0 only when the agent
+is online. It never prints the connect link, so the output is safe to paste
+into an issue once you've checked the names in it. On Windows and macOS the
+agent isn't on the PATH:
+
+- Windows: `& "$env:ProgramFiles\rdesk\rdesk-agent.exe" status`
+- macOS: `"$HOME/Library/Application Support/rdesk/agent/rdesk-agent" status`
+
+An agent installed before this command existed gets it by running the install
+command again with a current download; its device id stays.
+
+### Uninstall
+
+```bash
+sudo rdesk-agent uninstall           # keeps the device id and key
+sudo rdesk-agent uninstall --purge   # deletes them too
+```
+
+This stops and removes the service, the program, the tray icon, caches and
+downloaded updates. Without `--purge`, installing again brings the same desktop
+back with the same links; with it, the old links never work again. On Windows
+run the same (path above) in an Administrator PowerShell; on macOS without
+`sudo`. Left in place: files you transferred, and the packages `--desktop`
+installed (Xorg, XFCE). The desktop stays in the dashboard, offline, until you
+remove it there.
 
 ## Windows agent
 
@@ -762,3 +851,16 @@ doesn't cut the sound.
 - The production deploy (nginx 443 sharing, TURN over TLS) is written but not yet
   run on a real server; TURN over TCP is tested locally.
 - Crate versions are pinned to known APIs (gstreamer 0.23, hmac 0.12, …); bump later.
+
+## License
+
+rdesk is free software under the GNU Affero General Public License, version 3
+or (at your option) any later version: see [LICENSE](LICENSE). If you run a
+modified version as a service for others, you must offer them its source.
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Contributors
+sign the [CLA](CLA.md) once. Report security problems privately, as
+[SECURITY.md](SECURITY.md) describes.
+
+The virtual display driver bundled with the Windows agent has its own license,
+in [`packaging/windows/vdd/LICENSE.txt`](packaging/windows/vdd/LICENSE.txt).

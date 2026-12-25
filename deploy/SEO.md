@@ -8,7 +8,8 @@ rdesk to work.
 
 - **Static blog pages.** `apps/web/blog` builds every post as plain HTML with
   a description, Open Graph tags and links between its language versions
-  (hreflang). Crawlers don't need to run JavaScript to read them.
+  (hreflang). The pricing page (`/pricing/`) and the help center (`/help/`,
+  texts in `apps/web/help`) are built the same way. Crawlers don't need to run JavaScript to read them.
 - **The landing page** (`/`) is client-rendered, but `apps/web/index.html`
   carries its title, description and Open Graph tags.
 - **With `RDESK_SITE_URL` set at build time**, the build adds `sitemap.xml`,

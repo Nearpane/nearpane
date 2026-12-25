@@ -13,6 +13,10 @@ on:
     paths: ['agent/**', 'packaging/windows/**', 'deploy/windows/**', '.github/workflows/windows.yml']
   workflow_dispatch:
 
+# Read-only unless a job asks for more (publishing, releases).
+permissions:
+  contents: read
+
 jobs:
   agent:
     runs-on: windows-latest
@@ -84,8 +88,12 @@ jobs:
           if [ -z "$RDESK_UPDATE_KEY" ]; then echo "No RDESK_UPDATE_KEY secret: no update manifest"; exit 0; fi
           agent/target/release/rdesk-agent.exe release-manifest --platform windows-x86_64 --file dist/rdesk-agent-windows-x86_64.zip --out-dir dist
 
+      # Only a convenience (the build of a branch): when the account's artifact
+      # storage is full, publishing goes on without it.
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
+          retention-days: 7
           name: rdesk-agent-windows-x86_64
           path: |
             dist/rdesk-agent-windows-x86_64.zip

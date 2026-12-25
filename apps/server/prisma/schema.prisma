@@ -19,8 +19,12 @@ model User {
   passwordHash String       @map("password_hash")
   /// When the owner proved they receive mail at `email` (null: not yet, or it changed since).
   emailVerifiedAt DateTime? @map("email_verified_at") @db.Timestamptz
-  /// The TURN relay this person chose (relays.ts id); null: the nearest.
+  /// The relay region this person chose (relays.ts areaOf: a region, or a lone relay's id); null: the nearest.
   relay        String?
+  /// The language they use the app in (en | zh | ru), for emails; null: not known yet (English).
+  lang         String?
+  /// The last reminder sent that the free offer ends: "<its last day>/<days before>" (plans/plan-reminder.service.ts).
+  planReminded String?      @map("plan_reminded")
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz
   emailTokens  EmailToken[]
   memberships  Membership[]
@@ -38,8 +42,10 @@ model Workspace {
   id           String        @id @default(uuid()) @db.Uuid
   name         String
   personal     Boolean       @default(false)
-  /// free | pro | team (plans/plans.ts); set by an operator (cli.ts).
+  /// free | pro | team (plans/plans.ts); picked by an owner, or set by an operator (cli.ts).
   plan         String        @default("free")
+  /// The plan was picked under the free offer (PLANS_FREE_UNTIL) and ends with it.
+  planOffer    Boolean       @default(false) @map("plan_offer")
   /// Sessions may fall back to the TURN relay (if the plan includes it).
   relay        Boolean       @default(true)
   createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz
@@ -222,6 +228,23 @@ model RelayUsage {
 
   @@id([workspaceId, month])
   @@map("relay_usage")
+}
+
+/// TURN relays that announce themselves (POST /api/relays/heartbeat, see
+/// relays/): offered while their heartbeats keep coming (RELAY_TTL), next to
+/// the ones in TURN_RELAYS / TURN_URLS.
+model Relay {
+  /// Stable id, also what a person's relay choice stores (users.relay).
+  id        String   @id
+  /// What people pick it by ("Frankfurt").
+  name      String
+  /// Where it runs (eu-frankfurt), for choosing relays by place later.
+  region    String   @default("")
+  urls      String[]
+  lastSeen  DateTime @map("last_seen") @db.Timestamptz
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@map("relays")
 }
 
 /// A link sent by email: verify the address, or reset the password. Single

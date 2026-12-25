@@ -10,6 +10,7 @@
 //   GET    /api/workspaces/:id/activity?before=     activity log, newest first (members)
 //   GET    /api/workspaces/:id/usage                plan, limits and usage (members)
 //   PUT    /api/workspaces/:id/relay                {on}  allow the relay fallback (admin+)
+//   PUT    /api/workspaces/:id/plan                 {plan}  pick a plan, while that's free (owners)
 //   GET    /api/invites/:token                      what the invite is for
 //   POST   /api/invites/:token/accept               join (must be the invited email)
 //   GET    /api/invites/:token/preview              what it is for, without logging in (sign-up page)
@@ -53,6 +54,11 @@ export class WorkspacesController {
   @Put('workspaces/:id/relay')
   async relay(@CurrentUser() u: SessionUser, @Param('id') id: string, @Body() b: { on?: unknown }) {
     return { usage: await this.ws.setRelay(u.id, id, b?.on) };
+  }
+
+  @Put('workspaces/:id/plan')
+  async plan(@CurrentUser() u: SessionUser, @Param('id') id: string, @Body() b: { plan?: unknown }) {
+    return { usage: await this.ws.setPlan(u.id, id, b?.plan) };
   }
 
   @Get('workspaces')

@@ -1,0 +1,148 @@
+/* The pricing page (pricing.ts) and the help center (help.ts), on top of
+   blog.css. */
+
+/* A header with the text on the left and an illustration on the right */
+.split { padding-top: 56px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; align-items: center; }
+.split > div:first-child { display: flex; flex-direction: column; align-items: flex-start; gap: 22px; }
+.split h1 { font-size: 60px; }
+.split .cover.lead { min-height: 0; aspect-ratio: 520 / 350; padding: 0; border-radius: 28px; }
+.split .cover.lead .art { top: 5%; height: 92%; }
+
+/* Pricing: the plans */
+.plans { padding-top: 64px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; align-items: stretch; }
+.plan { display: flex; flex-direction: column; }
+.plan .cover.card { height: 164px; padding: 14px; }
+.plan .cover .art { top: 5%; height: 90%; }
+.plan .text { flex: 1; display: flex; flex-direction: column; padding: 22px 22px 24px; }
+.plan h2 { font-size: 23px; line-height: 1.2; }
+.plan .text > p { margin-top: 6px; color: var(--muted); line-height: 1.55; min-height: 3.1em; }
+.plan .price { margin-top: 18px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; min-height: 48px; }
+.plan .price b { font-size: 44px; line-height: 1.05; }
+.plan .price b.long { font-size: 29px; line-height: 1.6; }
+.plan .price span { color: var(--muted); font-size: 13.5px; font-weight: 600; }
+.plan ul { list-style: none; margin: 18px 0 24px; padding: 18px 0 0; border-top: 1px solid var(--line); display: grid; gap: 11px; }
+.plan li { position: relative; padding-left: 28px; line-height: 1.45; }
+.plan li::before { content: '✓'; position: absolute; left: 0; top: 1px; width: 18px; height: 18px; border-radius: 50%; background: var(--yellow); display: grid; place-items: center; font-size: 11px; font-weight: 800; line-height: 1; }
+.plan .btn { margin-top: auto; height: 44px; }
+.plan.hot { border: 2px solid var(--ink); box-shadow: 8px 8px 0 var(--yellow); }
+div.offer { padding-top: 40px; text-align: center; }
+div.offer p { display: inline-block; padding: 12px 20px; border: 2px solid var(--ink); border-radius: 14px; background: var(--yellow); color: #0B0B0C; font-weight: 700; }
+.price .offer { align-self: center; padding: 2px 9px; border-radius: 99px; background: var(--yellow); color: #0B0B0C; font-size: 12.5px; font-style: normal; font-weight: 700; }
+.fine { padding-top: 26px; color: var(--muted); font-size: 13.5px; line-height: 1.6; text-align: center; }
+
+.block { padding-top: 110px; }
+.h.big { font-size: 44px; line-height: 1.12; letter-spacing: -0.03em; }
+
+/* Pricing: the comparison */
+.compare { margin-top: 36px; overflow-x: auto; }
+.compare table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: 15px; }
+.compare th, .compare td { padding: 15px 18px; text-align: center; border-top: 1px solid var(--line); font-weight: 500; }
+.compare tbody th { text-align: left; padding-left: 28px; width: 34%; color: var(--text); }
+.compare thead th { font: 800 17px var(--display); border-top: 0; padding: 20px 18px; }
+.compare thead td { border-top: 0; }
+.compare .hot { background: #fffbe3; }
+.compare thead .hot { background: var(--yellow); }
+.compare .group th { background: var(--canvas); padding-top: 11px; padding-bottom: 11px; font-size: 13px; font-weight: 700; color: var(--muted); }
+.compare i { display: inline-grid; place-items: center; font-style: normal; }
+.compare .yes { width: 22px; height: 22px; border-radius: 50%; background: var(--yellow); font-size: 12px; font-weight: 800; }
+.compare .no { color: var(--faint); }
+
+/* Pricing: questions */
+.faq { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 70px; }
+.faq > div:first-child p { margin-top: 18px; color: var(--muted); font-size: 15px; }
+.faq a { color: var(--ink); font-weight: 600; text-decoration: underline; text-decoration-color: var(--yellow); text-decoration-thickness: 3px; text-underline-offset: 3px; }
+.faq details { border-top: 1px solid var(--line); padding: 22px 0; }
+.faq details:last-child { border-bottom: 1px solid var(--line); }
+.faq summary { list-style: none; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 16px; font-weight: 700; font-size: 17px; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: '+'; width: 30px; height: 30px; flex: none; border-radius: 50%; background: var(--sunken); display: grid; place-items: center; font-size: 18px; font-weight: 600; }
+.faq details[open] summary::after { content: '–'; background: var(--yellow); }
+.faq details p { margin-top: 12px; max-width: 680px; color: var(--muted); font-size: 15.5px; line-height: 1.7; }
+
+/* Help: search */
+.find { position: relative; width: 100%; max-width: 480px; }
+.find input { width: 100%; height: 56px; padding: 0 56px 0 20px; border: 2px solid var(--ink); border-radius: 14px; background: var(--surface); color: var(--ink); font: 500 16px var(--body); box-shadow: 5px 5px 0 var(--yellow); }
+.find input::placeholder { color: #6a6a70; }
+.find kbd { position: absolute; right: 16px; top: 15px; }
+.find input:not(:placeholder-shown) + kbd { display: none; }
+.found { padding-top: 36px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.found[hidden] { display: none; }
+.hit { padding: 18px 20px; display: flex; flex-direction: column; align-items: flex-start; gap: 7px; }
+.hit:hover { border-color: var(--ink); }
+.hit b { font-size: 16px; }
+.hit p, .found > p { color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; }
+
+/* Help: topics */
+.topics { padding-top: 64px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.topic { position: relative; display: flex; flex-direction: column; }
+.topic .cover .art { top: 6%; height: 88%; }
+.topic h2 { font-size: 23px; line-height: 1.2; }
+/* The whole card opens the topic; the links in it stay links of their own. */
+.topic h2 a::after { content: ''; position: absolute; inset: 0; }
+.topic ul { position: relative; list-style: none; margin: 6px 0 0; padding: 14px 0 0; border-top: 1px solid var(--line); display: grid; gap: 2px; justify-items: start; }
+.topic li a { display: block; padding: 4px 0; font-weight: 600; text-decoration: underline; text-decoration-color: transparent; text-decoration-thickness: 3px; text-underline-offset: 3px; }
+.topic li a:hover { text-decoration-color: var(--yellow); }
+.topics .subscribe { grid-column: span 2; }
+.topics .subscribe h2 { font-size: 26px; }
+.help + script + .foot, .help + .foot { margin-top: 96px; border-top: 1px solid var(--line); }
+
+/* Help: articles */
+kbd { display: inline-block; min-width: 1.7em; padding: 0.1em 0.45em; border: 1px solid #d6d6cf; border-bottom-width: 2px; border-radius: 6px; background: var(--surface); font: 500 0.82em/1.5 var(--mono); text-align: center; color: var(--ink); }
+.toc a.on { background: var(--surface); color: var(--ink); font-weight: 600; }
+.help .prose h2 { padding-top: 8px; }
+.help .prose h2:first-child { margin-top: 0; padding-top: 0; }
+.help .prose h2 a { text-decoration: none; font-weight: inherit; }
+.help .prose h2 a:hover { background: none; text-decoration: underline; text-decoration-color: var(--yellow); }
+.help .prose { font-size: 16px; }
+.help .prose table { display: table; border: 1px solid var(--line); border-radius: 16px; border-collapse: separate; border-spacing: 0; background: var(--surface); overflow: hidden; line-height: 1.6; }
+.help .prose th, .help .prose td { padding: 12px 16px; }
+.help .prose tr:last-child td { border-bottom: 0; }
+.help .prose thead th { background: var(--canvas); font-size: 13px; color: var(--muted); }
+.help .prose thead:not(:has(th:not(:empty))) { display: none; }
+.help .prose td:first-child { font-weight: 600; color: var(--ink); width: 32%; }
+.help .prose td code { overflow-wrap: anywhere; }
+.cmd { position: relative; }
+.cmd pre { margin: 0; padding-right: 92px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd button { position: absolute; right: 9px; top: 9px; height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--yellow); color: var(--ink); font: 600 12.5px var(--body); cursor: pointer; }
+
+@media (max-width: 1100px) {
+  .plans, .topics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .plan .text > p { min-height: 0; }
+  .topics .subscribe { grid-column: auto; }
+}
+@media (max-width: 1000px) {
+  .split { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+  .split h1 { font-size: 52px; }
+  /* Stacked, the picture would push the search results off the screen. */
+  .split:has(.find input:not(:placeholder-shown)) .cover { display: none; }
+  .faq { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  .block { padding-top: 84px; }
+}
+@media (max-width: 640px) {
+  .split { padding-top: 36px; gap: 28px; }
+  .split h1 { font-size: 40px; }
+  .split .cover.lead { border-radius: 20px; }
+  .plans, .topics, .found { grid-template-columns: minmax(0, 1fr); }
+  .plans, .topics { padding-top: 40px; }
+  .plan.hot { box-shadow: 5px 5px 0 var(--yellow); }
+  .h.big { font-size: 32px; }
+  .block { padding-top: 68px; }
+  .compare table { min-width: 640px; font-size: 14px; }
+  .compare tbody th { padding-left: 18px; }
+  .compare tbody th[scope="row"] { position: sticky; left: 0; width: 150px; background: var(--surface); }
+  .compare th, .compare td { padding: 12px 10px; }
+  .find kbd { display: none; }
+  .find input { padding-right: 20px; font-size: 16px; }
+  .help .prose table { display: block; }
+  .help .prose thead { display: none; }
+  .help .prose tbody, .help .prose tr, .help .prose td { display: block; }
+  .help .prose td:first-child { width: auto; }
+  .help .prose td { padding: 2px 16px; border-bottom: 0; }
+  .help .prose td:first-child { padding-top: 12px; }
+  .help .prose td:last-child { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .help .prose tr:last-child td:last-child { border-bottom: 0; }
+}
+
+/* Cyrillic words are longer. */
+:lang(ru) .split h1 { font-size: clamp(34px, 4.6vw, 52px); }
+:lang(ru) .h.big { font-size: clamp(29px, 3.6vw, 40px); }

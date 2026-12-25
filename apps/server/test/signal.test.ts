@@ -15,8 +15,11 @@ import { b64urlEncode, importDeviceKey, mac, parseConnectLocation, randomNonce, 
 import { createApp } from '../src/app.js';
 import { type Config, loadConfig } from '../src/config.js';
 import { MailService } from '../src/mail/mail.service.js';
+import { mails } from '../src/mail/templates.js';
 import { PrismaService } from '../src/prisma.service.js';
-import { parseRelays, relayUrls } from '../src/relays.js';
+import { parseRelays, relayNames, relayUrls, stunUrl } from '../src/relays/relays.js';
+import { PlanReminderService } from '../src/plans/plan-reminder.service.js';
+import { currentPlan, daysLeft, monthStart, offerOpen, reminderDue } from '../src/plans/plans.js';
 import { PassService } from '../src/signaling/passes.js';
 import { DeviceRegistry } from '../src/signaling/registry.js';
 import { iceServersFor } from '../src/signaling/signaling.service.js';
@@ -49,6 +52,10 @@ const cfg: Config = {
   })(),
   turnSecret: 'shh',
   turnTtl: 600,
+  relayToken: 'relaytok',
+  relayTtl: 90,
+  planLimits: true,
+  plansFreeUntil: '2999-12-31',
   updatesDir: UPDATES,
   caFile: join(UPDATES, '.ca.crt'),
 };
@@ -868,35 +875,27 @@ test('relays: named list, TURN_URLS grouped by host, and the choice', () => {
   assert.deepEqual(relayUrls(r, 'old-example'), ['turn:old.example:3478?transport=udp', 'turn:old.example:3478?transport=tcp']);
   assert.equal(relayUrls(r, null).length, 6, 'no choice: every relay');
   assert.equal(relayUrls(r, 'gone').length, 6, 'a removed relay: every relay');
+  assert.deepEqual(relayNames(r, 'old-example'), { 'old.example': 'old.example' });
+  assert.deepEqual(relayNames(r, null)['hk.example'], 'Hong Kong');
   assert.deepEqual(parseRelays('A=turn:x;B=turn:y;a=turn:z').map((x) => x.id), ['a', 'b', 'a-2']);
 });
 
-test('relays: a direct-only viewer gets no TURN, nor does the agent', async () => {
-  const { cookie, agent } = await teamDesktop('direct@example.com', 'directdevice1');
-  const turn = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.some((s) => s.urls.some((u) => u.startsWith('turn')));
-  const auto = connect('/ws/client?id=directdevice1', { cookie });
-  const autoCfg = await auto.next('config');
-  assert.deepEqual([turn(autoCfg), autoCfg.relay], [true, true]);
-  assert.equal(turn(await agent.next('client-joined')), true);
-  auto.ws.close();
-  await agent.next('client-left');
-
-  const direct = connect('/ws/client?id=directdevice1&route=direct', { cookie });
-  const cfgMsg = await direct.next('config');
-  assert.deepEqual([turn(cfgMsg), cfgMsg.relay], [false, true], 'no TURN, but told there is a relay');
-  assert.equal(cfgMsg.iceServers.length, 1, 'STUN stays');
-  assert.equal(turn(await agent.next('client-joined')), false, 'the agent gets none either');
-  direct.ws.close();
-  await agent.next('client-left');
-  agent.ws.close();
+test('relays: where to time the round trip to one', () => {
+  assert.equal(stunUrl(['turns:a.example:443', 'turn:a.example:3478?transport=tcp', 'turn:a.example:3478?transport=udp']), 'stun:a.example:3478');
+  assert.equal(stunUrl(['turn:[::1]:3478']), 'stun:[::1]:3478');
+  assert.equal(stunUrl(['turns:a.example:443', 'turn:a.example:3478?transport=tcp']), null, 'no plain UDP');
 });
+
+// The configured relays (cfg.turnRelays) as the account page gets them.
+const SINGAPORE = { id: 'singapore', name: 'Singapore', region: null, stun: ['stun:sg.example.org:3478'], nodes: 1 };
+const FRANKFURT = { id: 'frankfurt', name: 'Frankfurt', region: null, stun: ['stun:fra.example.org:3478'], nodes: 1 };
 
 test('relays: an account picks one, and its sessions get only that relay', async () => {
   const { cookie, agent } = await teamDesktop('picker@example.com', 'pickdevice001');
   const urls = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.flatMap((s) => s.urls).filter((u) => u.startsWith('turn'));
 
   let r = (await api('GET', '/api/me/relay', null, cookie)).body;
-  assert.deepEqual(r, { choice: null, relays: [{ id: 'singapore', name: 'Singapore' }, { id: 'frankfurt', name: 'Frankfurt' }] });
+  assert.deepEqual(r, { choice: null, relays: [SINGAPORE, FRANKFURT] });
   const all = connect('/ws/client?id=pickdevice001', { cookie });
   assert.equal(urls(await all.next('config')).length, 3, 'nearest: the browser gets every relay');
   all.ws.close();
@@ -907,13 +906,137 @@ test('relays: an account picks one, and its sessions get only that relay', async
   r = (await api('POST', '/api/me/relay', { choice: 'frankfurt' }, cookie)).body;
   assert.equal(r.choice, 'frankfurt');
   const one = connect('/ws/client?id=pickdevice001', { cookie });
-  assert.deepEqual(urls(await one.next('config')), ['turn:fra.example.org:3478']);
+  const oneCfg = await one.next('config');
+  assert.deepEqual(urls(oneCfg), ['turn:fra.example.org:3478']);
+  assert.deepEqual(oneCfg.relayNames, { 'fra.example.org': 'Frankfurt' }, 'names, by host, of the relays offered');
   assert.deepEqual(urls(await agent.next('client-joined')), ['turn:fra.example.org:3478'], 'the agent gets the same');
   one.ws.close();
   await agent.next('client-left');
 
+  // "Direct only" in the viewer: neither side gets a relay (either one's would
+  // do), but the browser hears that there is one. From an address of its own,
+  // as the whole suite's connections are close to the limit for one.
+  cfg.trustProxy = 'loopback';
+  try {
+    const direct = connect('/ws/client?id=pickdevice001&route=direct', { cookie, 'x-forwarded-for': '203.0.113.7' });
+    const directCfg = await direct.next('config');
+    assert.deepEqual([urls(directCfg), directCfg.relay], [[], true]);
+    assert.equal(directCfg.iceServers.length, 1, 'STUN stays');
+    assert.deepEqual(urls(await agent.next('client-joined')), [], 'the agent gets none either');
+    direct.ws.close();
+    await agent.next('client-left');
+  } finally {
+    cfg.trustProxy = false;
+  }
+
   assert.equal((await api('POST', '/api/me/relay', { choice: null }, cookie)).body.choice, null);
   assert.equal((await api('GET', '/api/me/relay')).status, 401);
+  agent.ws.close();
+});
+
+test('relays: self-announcing relays join with heartbeats and drop out when they stop', async () => {
+  const hb = (body: object, token: string | null = 'relaytok') =>
+    fetch(`${http}/api/relays/heartbeat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token === null ? {} : { authorization: `Bearer ${token}` }) },
+      body: JSON.stringify(body),
+    });
+  const ids = (r: { relays: { id: string }[] }) => r.relays.map((x) => x.id);
+  const urls = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.flatMap((s) => s.urls).filter((u) => u.startsWith('turn'));
+  const tokyo = { id: 'ap-tokyo-1', name: 'Tokyo', region: 'ap-tokyo', urls: ['turn:tyo.example.org:3478?transport=udp', 'turn:tyo.example.org:3478?transport=tcp'] };
+
+  assert.equal((await hb(tokyo, 'wrong')).status, 401);
+  assert.equal((await hb(tokyo, null)).status, 401);
+  assert.equal((await hb({ ...tokyo, urls: ['https://tyo.example.org'] })).status, 400);
+  assert.equal((await hb({ ...tokyo, id: 'Not An Id' })).status, 400);
+  assert.equal((await hb({ ...tokyo, name: '' })).status, 400);
+  const ok = await hb(tokyo);
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { ok: true, ttl: 90 });
+  // A configured relay's id can't be taken over by a heartbeat.
+  assert.equal((await hb({ id: 'frankfurt', name: 'Not Frankfurt', urls: ['turn:elsewhere.example.org:3478'] })).status, 200);
+
+  const { cookie, agent } = await teamDesktop('announce@example.com', 'announcedev01');
+  let r = (await api('GET', '/api/me/relay', null, cookie)).body;
+  assert.deepEqual(r.relays, [SINGAPORE, FRANKFURT, { id: 'ap-tokyo', name: 'Tokyo', region: 'ap-tokyo', stun: ['stun:tyo.example.org:3478'], nodes: 1 }]);
+
+  // People pick the region; its sessions get only its relays' addresses.
+  assert.equal((await api('POST', '/api/me/relay', { choice: 'ap-tokyo-1' }, cookie)).status, 400, 'a relay, not a region');
+  assert.equal((await api('POST', '/api/me/relay', { choice: 'ap-tokyo' }, cookie)).body.choice, 'ap-tokyo');
+  const c = connect('/ws/client?id=announcedev01', { cookie });
+  const cm = await c.next('config');
+  assert.deepEqual(urls(cm), tokyo.urls);
+  assert.deepEqual(cm.relayNames, { 'tyo.example.org': 'Tokyo' });
+  assert.deepEqual(urls(await agent.next('client-joined')), tokyo.urls, 'the agent gets the same');
+  c.ws.close();
+  await agent.next('client-left');
+
+  // A second relay in the region: still one choice, and sessions get both.
+  const tokyo2 = { id: 'ap-tokyo-2', name: 'Tokyo', region: 'ap-tokyo', urls: ['turn:tyo2.example.org:3478?transport=udp'] };
+  await hb(tokyo2);
+  r = (await api('GET', '/api/me/relay', null, cookie)).body;
+  assert.deepEqual(r.relays[2], { id: 'ap-tokyo', name: 'Tokyo', region: 'ap-tokyo', stun: ['stun:tyo.example.org:3478', 'stun:tyo2.example.org:3478'], nodes: 2 });
+  assert.equal(r.relays.length, 3);
+  const both = connect('/ws/client?id=announcedev01', { cookie });
+  const bm = await both.next('config');
+  assert.deepEqual(urls(bm), [...tokyo.urls, ...tokyo2.urls]);
+  assert.deepEqual(bm.relayNames, { 'tyo.example.org': 'Tokyo', 'tyo2.example.org': 'Tokyo' }, 'shown by the region, whichever relay is used');
+  both.ws.close();
+  await agent.next('client-joined');
+  await agent.next('client-left');
+
+  // A choice stored as a relay (before regions) counts as its region.
+  const me = await db.user.findFirstOrThrow({ where: { email: 'announce@example.com' } });
+  await db.user.update({ where: { id: me.id }, data: { relay: 'ap-tokyo-2' } });
+  assert.equal((await api('GET', '/api/me/relay', null, cookie)).body.choice, 'ap-tokyo');
+  await db.user.update({ where: { id: me.id }, data: { relay: 'ap-tokyo' } });
+
+  // One relay of the region stops: the choice holds, with the other one.
+  await db.relay.update({ where: { id: 'ap-tokyo-1' }, data: { lastSeen: new Date(Date.now() - 91_000) } });
+  await hb(tokyo2);
+  r = (await api('GET', '/api/me/relay', null, cookie)).body;
+  assert.equal(r.choice, 'ap-tokyo');
+  assert.equal(r.relays[2].nodes, 1);
+  const one = connect('/ws/client?id=announcedev01', { cookie });
+  assert.deepEqual(urls(await one.next('config')), tokyo2.urls);
+  one.ws.close();
+  await agent.next('client-joined');
+  await agent.next('client-left');
+
+  // Every relay of the region stops: no longer offered, and the choice
+  // counts as none. (Another relay's heartbeat refreshes the list.)
+  await db.relay.update({ where: { id: 'ap-tokyo-2' }, data: { lastSeen: new Date(Date.now() - 91_000) } });
+  await hb({ id: 'ap-osaka-1', name: 'Osaka', urls: ['turn:osa.example.org:3478'] });
+  r = (await api('GET', '/api/me/relay', null, cookie)).body;
+  assert.deepEqual(ids(r), ['singapore', 'frankfurt', 'ap-osaka-1'], 'a relay without a region is a region of its own');
+  assert.equal(r.choice, null);
+  const all = connect('/ws/client?id=announcedev01', { cookie });
+  assert.equal(urls(await all.next('config')).length, 4, 'every live relay');
+  all.ws.close();
+  await agent.next('client-joined');
+  await agent.next('client-left');
+
+  // Back again: the stored choice applies again.
+  await hb(tokyo);
+  assert.equal((await api('GET', '/api/me/relay', null, cookie)).body.choice, 'ap-tokyo');
+
+  // Shutting down: gone at once.
+  assert.equal((await hb({ id: 'ap-osaka-1', leaving: true })).status, 200);
+  assert.deepEqual(ids((await api('GET', '/api/me/relay', null, cookie)).body), ['singapore', 'frankfurt', 'ap-tokyo']);
+
+  // Without RELAY_TOKEN the endpoint is off and only configured relays count.
+  cfg.relayToken = '';
+  try {
+    assert.equal((await hb(tokyo)).status, 404);
+    assert.deepEqual(ids((await api('GET', '/api/me/relay', null, cookie)).body), ['singapore', 'frankfurt']);
+  } finally {
+    cfg.relayToken = 'relaytok';
+  }
+
+  // Leaving (not a direct delete) also clears the cached list for later tests.
+  for (const id of ['ap-tokyo-1', 'ap-tokyo-2', 'frankfurt']) await hb({ id, leaving: true });
+  assert.equal(await db.relay.count(), 0);
+  await api('POST', '/api/me/relay', { choice: null }, cookie);
   agent.ws.close();
 });
 
@@ -977,6 +1100,189 @@ test('relay: under RELAY_POLICY=plan only plans with relay get TURN, and relay t
   }
 });
 
+test('plans: off by default, nothing is limited', async () => {
+  assert.equal(loadConfig({}).planLimits, false);
+  assert.equal(loadConfig({ PLAN_LIMITS: 'on' }).planLimits, true);
+  cfg.planLimits = false;
+  cfg.relayPolicy = 'plan';
+  try {
+    const { cookie, team, agent } = await teamDesktop('selfhost@example.com', 'selfhostdev01');
+    const turn = (m: { iceServers: { urls: string[] }[] }) => m.iceServers.some((s) => s.urls.some((u) => u.startsWith('turn')));
+
+    // Past the free plan's 2 desktops, 3 people and 3 share links.
+    for (const id of ['selfhostdev02', 'selfhostdev03']) {
+      const t = await api('POST', '/api/enroll-tokens', { workspaceId: team.id }, cookie);
+      assert.equal(t.status, 200);
+      const a = await onlineAgent(id, 'account');
+      a.send({ type: 'enroll', token: t.body.token });
+      await a.next('enrolled');
+      a.ws.close();
+    }
+    for (const e of ['sh1@example.com', 'sh2@example.com', 'sh3@example.com']) {
+      assert.equal((await api('POST', `/api/workspaces/${team.id}/invites`, { email: e, role: 'member' }, cookie)).status, 200);
+    }
+    for (let i = 0; i < 4; i++) {
+      assert.equal((await api('POST', '/api/devices/selfhostdev01/shares', { label: `s${i}`, hours: 1 }, cookie)).status, 200);
+    }
+    const { usage } = (await api('GET', `/api/workspaces/${team.id}/usage`, null, cookie)).body;
+    assert.equal(usage.planLimits, false);
+    assert.deepEqual(usage.limits, { devices: null, members: null, sharesPerDevice: null, relay: true, relayBytesPerMonth: null });
+    assert.deepEqual(usage.usage, { devices: 3, members: 4, relayBytes: 0 });
+
+    // RELAY_POLICY=plan: no allowance to use up, but the workspace's switch still counts.
+    await db.relayUsage.create({ data: { workspaceId: team.id, month: monthStart(), bytes: 500n * 1024n ** 3n } });
+    const c = connect('/ws/client?id=selfhostdev01', { cookie });
+    assert.equal(turn(await c.next('config')), true);
+    c.ws.close();
+    await api('PUT', `/api/workspaces/${team.id}/relay`, { on: false }, cookie);
+    const c2 = connect('/ws/client?id=selfhostdev01', { cookie });
+    assert.equal(turn(await c2.next('config')), false);
+    c2.ws.close();
+    agent.ws.close();
+  } finally {
+    cfg.planLimits = true;
+    cfg.relayPolicy = 'all';
+  }
+});
+
+test('plans: owners pick one for nothing until the offer ends', async () => {
+  assert.equal(loadConfig({}).plansFreeUntil, '2027-03-31');
+  assert.equal(loadConfig({ PLANS_FREE_UNTIL: '' }).plansFreeUntil, '');
+  assert.throws(() => loadConfig({ PLANS_FREE_UNTIL: '2027-02-31' }));
+  assert.throws(() => loadConfig({ PLANS_FREE_UNTIL: 'March 31' }));
+  assert.equal(offerOpen('2027-03-31', Date.parse('2027-03-31T23:59:59Z')), true);
+  assert.equal(offerOpen('2027-03-31', Date.parse('2027-04-01T00:00:00Z')), false);
+  assert.equal(offerOpen(''), false);
+  assert.equal(currentPlan({ plan: 'team', planOffer: false }, ''), 'team', 'given by an operator');
+
+  const until = cfg.plansFreeUntil;
+  const { cookie, team, agent } = await teamDesktop('offerowner@example.com', 'planpickdev01');
+  agent.ws.close();
+  const usage = async () => (await api('GET', `/api/workspaces/${team.id}/usage`, null, cookie)).body.usage;
+  const pick = (plan: unknown, c = cookie) => api('PUT', `/api/workspaces/${team.id}/plan`, { plan }, c);
+  try {
+    assert.equal((await usage()).offer.until, until);
+    assert.deepEqual((await usage()).offer.plans.map((p: any) => [p.id, p.price]), [['free', 0], ['pro', 4], ['team', 16]]);
+    assert.equal((await pick('gold')).status, 400);
+    assert.equal((await pick('pro', await signup('stranger-pick@example.com'))).status, 404);
+
+    // Only owners: not even an admin.
+    const inv = (await api('POST', `/api/workspaces/${team.id}/invites`, { email: 'pickadmin@example.com', role: 'admin' }, cookie)).body;
+    const admin = await signup('pickadmin@example.com');
+    assert.equal((await api('POST', `/api/invites/${inv.token}/accept`, {}, admin)).status, 200);
+    assert.equal((await pick('pro', admin)).status, 403);
+
+    const pro = await pick('pro');
+    assert.equal(pro.status, 200, JSON.stringify(pro.body));
+    assert.deepEqual([pro.body.usage.plan, pro.body.usage.planOffer, pro.body.usage.limits.devices], ['pro', true, 10]);
+    assert.equal((await pick('team')).body.usage.plan, 'team');
+    const log = (await api('GET', `/api/workspaces/${team.id}/activity`, null, cookie)).body.activity;
+    assert.deepEqual([log[0].kind, log[0].data], ['workspace.plan', { from: 'pro', to: 'team' }]);
+
+    // The offer over: the free plan's limits again, and nothing to pick.
+    cfg.plansFreeUntil = '2020-01-01';
+    const over = await usage();
+    assert.deepEqual([over.plan, over.planOffer, over.offer, over.limits.devices], ['free', false, null, 2]);
+    const listed = (await api('GET', '/api/workspaces', null, cookie)).body.workspaces.find((w: any) => w.id === team.id);
+    assert.equal(listed.plan, 'free');
+    assert.equal(listed.devices, 1, 'desktops stay');
+    assert.equal((await pick('pro')).status, 403);
+
+    // Back to free by choice.
+    cfg.plansFreeUntil = until;
+    assert.deepEqual([(await pick('free')).body.usage.plan, (await usage()).planOffer], ['free', false]);
+
+    // A plan an operator gave stays, and isn't swapped for one that ends.
+    await db.workspace.update({ where: { id: team.id }, data: { plan: 'pro', planOffer: false } });
+    assert.equal((await usage()).offer, null);
+    assert.equal((await pick('team')).status, 403);
+
+    // A server without plan limits has no plans to pick.
+    await db.workspace.update({ where: { id: team.id }, data: { plan: 'free' } });
+    cfg.planLimits = false;
+    assert.equal((await usage()).offer, null);
+    assert.equal((await pick('pro')).status, 403);
+  } finally {
+    cfg.plansFreeUntil = until;
+    cfg.planLimits = true;
+  }
+});
+
+test('plans: owners are emailed before the offer ends, once per reminder', async () => {
+  const at = (d: string) => Date.parse(d);
+  const day = '2027-03-31';
+  assert.equal(reminderDue(day, at('2027-03-16T00:00:00Z')), null);
+  assert.equal(reminderDue(day, at('2027-03-17T00:00:00Z')), 14);
+  assert.equal(reminderDue(day, at('2027-03-27T00:00:00Z')), 14);
+  assert.equal(reminderDue(day, at('2027-03-28T00:00:00Z')), 3);
+  assert.equal(daysLeft(day, at('2027-03-31T12:00:00Z')), 0);
+  assert.equal(reminderDue(day, at('2027-04-01T00:00:00Z')), null);
+  assert.equal(reminderDue(''), null);
+
+  const until = cfg.plansFreeUntil;
+  const mail = app.get(MailService);
+  const reminders = app.get(PlanReminderService);
+  const to = 'reminded@example.com';
+  const cookie = await signup(to);
+  const me = (await api('GET', '/api/workspaces', null, cookie)).body.workspaces[0];
+  const team = (await api('POST', '/api/workspaces', { name: 'Reminded team' }, cookie)).body.workspace;
+  const given = (await api('POST', '/api/workspaces', { name: 'Given team' }, cookie)).body.workspace;
+  const got = () => mail.outbox.filter((m) => m.to === to && /free rdesk plan ends/.test(m.subject));
+  const send = mail.send;
+  try {
+    for (const [id, plan] of [[me.id, 'pro'], [team.id, 'team']]) assert.equal((await api('PUT', `/api/workspaces/${id}/plan`, { plan }, cookie)).status, 200);
+    await db.workspace.update({ where: { id: given.id }, data: { plan: 'pro' } });
+    cfg.plansFreeUntil = day;
+
+    // Without mail nothing goes out, and nothing counts as sent.
+    assert.equal(await reminders.run(at('2027-03-20')), 0);
+    cfg.smtpUrl = 'memory:';
+    assert.equal(await reminders.run(at('2027-03-01')), 0, 'too early');
+
+    // The mail server is down: tried again next time.
+    mail.send = async () => {
+      throw new Error('connection refused');
+    };
+    assert.equal(await reminders.run(at('2027-03-20')), 0);
+    mail.send = send;
+    assert.ok((await reminders.run(at('2027-03-20'))) >= 1);
+    assert.equal(got().length, 1, 'one email for both workspaces');
+    const { text } = got()[0];
+    assert.match(text, /March 31, 2027 \(UTC\)/);
+    assert.match(got()[0].html!, /Your free plan ends in 11 days/);
+    assert.match(text, /- Your personal workspace: Pro\n- Reminded team: Team\n/);
+    assert.ok(!text.includes('Given team'), 'a plan an operator gave doesn’t end');
+    assert.equal(await reminders.run(at('2027-03-21')), 0, 'once');
+
+    assert.ok((await reminders.run(at('2027-03-30'))) >= 1);
+    assert.equal(got().length, 2);
+    assert.equal(await reminders.run(at('2027-04-01')), 0, 'over');
+
+    // A later date has reminders of its own; an address that is refused isn't tried again.
+    cfg.plansFreeUntil = '2027-06-30';
+    let tries = 0;
+    mail.send = async () => {
+      tries++;
+      throw Object.assign(new Error('no such user'), { command: 'RCPT TO', responseCode: 550 });
+    };
+    await reminders.run(at('2027-06-20'));
+    assert.ok(tries >= 1);
+    tries = 0;
+    await reminders.run(at('2027-06-20'));
+    assert.equal(tries, 0);
+
+    // Back on Free: nothing to say.
+    mail.send = send;
+    for (const id of [me.id, team.id]) await api('PUT', `/api/workspaces/${id}/plan`, { plan: 'free' }, cookie);
+    await reminders.run(at('2027-06-29'));
+    assert.equal(got().length, 2);
+  } finally {
+    mail.send = send;
+    cfg.smtpUrl = '';
+    cfg.plansFreeUntil = until;
+  }
+});
+
 /** The token in the last email to `to`. */
 function mailedToken(to: string, path: string) {
   const outbox = app.get(MailService).outbox;
@@ -1019,6 +1325,43 @@ test('email: verification after sign-up and email changes; invites want a verifi
     assert.equal((await api('POST', `/api/invites/${inv.token}/accept`, {}, cookie)).status, 403);
     await api('POST', '/api/verify-email', { token: mailedToken('verified2@example.com', '/verify-email') });
     assert.equal((await api('POST', `/api/invites/${inv.token}/accept`, {}, cookie)).status, 200);
+  } finally {
+    cfg.smtpUrl = '';
+  }
+});
+
+test('email: in the language the account uses, as HTML and text', async () => {
+  cfg.smtpUrl = 'memory:';
+  try {
+    const outbox = app.get(MailService).outbox;
+    const last = (to: string) => outbox.findLast((m) => m.to === to)!;
+    const r = await api('POST', '/api/signup', { email: 'zh@example.com', password: 'correct horse battery', lang: 'zh' });
+    const cookie = r.cookie!;
+    const verify = last('zh@example.com');
+    assert.equal(verify.subject, '确认您的 rdesk 邮箱');
+    const token = mailedToken('zh@example.com', '/verify-email');
+    assert.ok(verify.html!.includes(`/verify-email#t=${token}"`), 'the same link in the HTML');
+    assert.equal((await api('GET', '/api/me', null, cookie)).body.user.lang, 'zh');
+
+    assert.equal((await api('POST', '/api/me/lang', { lang: 'tlh' }, cookie)).status, 400);
+    assert.equal((await api('POST', '/api/me/lang', { lang: 'ru' })).status, 401);
+    assert.equal((await api('POST', '/api/me/lang', { lang: 'ru' }, cookie)).status, 200);
+    // The account's own language, whatever the page that asks says.
+    await api('POST', '/api/password-reset', { email: 'zh@example.com', lang: 'en' });
+    assert.equal(last('zh@example.com').subject, 'Сброс пароля rdesk');
+
+    // Not known: the page's language, else English. An unknown one doesn't stop a sign-up.
+    const plain = await api('POST', '/api/signup', { email: 'nolang@example.com', password: 'correct horse battery', lang: 'xx' });
+    assert.equal(plain.status, 200);
+    assert.equal((await api('GET', '/api/me', null, plain.cookie)).body.user.lang, null);
+    assert.equal(last('nolang@example.com').subject, 'Confirm your email for rdesk');
+    await api('POST', '/api/password-reset', { email: 'nolang@example.com', lang: 'zh' });
+    assert.equal(last('nolang@example.com').subject, '重置您的 rdesk 密码');
+
+    // Names people choose can't add markup.
+    const m = mails.planEnds('en', 'https://rdesk.example.com', { until: '2027-03-31', left: 1, workspaces: [{ name: '<img src=x>"&', plan: 'Pro' }], free: { devices: 2, members: 3, sharesPerDevice: 3 } });
+    assert.ok(m.html.includes('&lt;img src=x&gt;&quot;&amp;') && !m.html.includes('<img'));
+    assert.ok(m.text.includes('- <img src=x>"&: Pro'));
   } finally {
     cfg.smtpUrl = '';
   }

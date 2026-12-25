@@ -16,6 +16,9 @@ const EN = {
   routeDirect: 'Direct only (never the relay)',
   routeRelay: 'Through the relay',
   routeRelayNone: 'Through the relay (none set up)',
+  relayRegion: 'Relay region',
+  nearest: 'Nearest (automatic)',
+  ms: '{ms} ms',
   bandwidth: 'When bandwidth is short',
   balanced: 'Balanced',
   sharp: 'Sharper picture (fewer frames)',
@@ -66,6 +69,22 @@ const EN = {
   upload: 'Upload files',
   showStats: 'Show stats',
   hideStats: 'Hide stats',
+  fitWindowAll: 'Resize remote screen to this window (for everyone watching)',
+  fitScreenAll: 'Fit remote screen to this one (for everyone)',
+
+  // Several people on one desktop
+  whoWatching: 'Who is watching',
+  watching: 'Watching ({count})',
+  you: '(you)',
+  guest: 'Guest {number}',
+  inControl: 'in control',
+  release: 'Let others take control',
+  take: 'Take control',
+  stillUsing: '{who} is still using it. Wait until they pause, then click or type.',
+  nobodyControls: 'Nobody is in control. Click or type to take over.',
+  whoControls: '{who} is in control. Click or type once they pause to take over.',
+  tooManyPeople: 'Too many people are watching',
+  tooManyPeopleDetail: 'This desktop is shown to a few browsers at most. Try again once someone leaves.',
 
   // Status messages
   starting: 'Starting…',
@@ -150,12 +169,15 @@ const ZH: Messages = {
   measuring: '正在测量…',
   tryRelay: '可以试试走中继，或把屏幕调小。',
   trySmaller: '屏幕调小一些，需要的流量更少。',
-  route: '线路',
+  route: '路线',
   routeAuto: '自动（优先直连）',
   routeAutoRelay: '自动（当前走中继，丢包更少）',
   routeDirect: '仅直连（不走中继）',
   routeRelay: '走中继',
   routeRelayNone: '走中继（未配置）',
+  relayRegion: '中继地区',
+  nearest: '最近（自动）',
+  ms: '{ms} 毫秒',
   bandwidth: '带宽不足时',
   balanced: '均衡',
   sharp: '画面更清晰（帧数较少）',
@@ -204,6 +226,21 @@ const ZH: Messages = {
   upload: '上传文件',
   showStats: '显示统计信息',
   hideStats: '隐藏统计信息',
+  fitWindowAll: '将远程屏幕调整为此窗口大小（对所有观看者生效）',
+  fitScreenAll: '让远程屏幕适应本机屏幕（对所有人生效）',
+
+  whoWatching: '谁在观看',
+  watching: '正在观看（{count}）',
+  you: '（你）',
+  guest: '访客 {number}',
+  inControl: '控制中',
+  release: '让别人控制',
+  take: '接过控制权',
+  stillUsing: '{who} 还在操作。等对方停下来，再点击或按键。',
+  nobodyControls: '现在没有人控制。点击或按键即可接过控制权。',
+  whoControls: '{who} 正在控制。等对方停下来，点击或按键即可接过控制权。',
+  tooManyPeople: '观看的人太多',
+  tooManyPeopleDetail: '这台桌面只能同时显示给少数几个浏览器。请等有人离开后再试。',
 
   starting: '正在启动…',
   connecting: '正在连接…',
@@ -231,8 +268,8 @@ const ZH: Messages = {
   didntStartDetail: '它的会话命令一启动就退出了。请查看那台电脑上的代理日志。',
   tryAgain: '重试',
   noDirect: '无法直连',
-  noDirectDetail: '线路设为了仅直连，但当前网络没有到这台桌面的直连路径。自动线路可以改走中继。',
-  useAuto: '改用自动线路',
+  noDirectDetail: '路线设为了仅直连，但当前网络没有到这台桌面的直连路径。自动路线可以改走中继。',
+  useAuto: '改用自动路线',
   keyMismatch: '密钥不匹配：此链接的密钥与代理不符，可能是旧链接（运行 `rdesk-agent link` 获取当前链接）。',
   tampered: '连接被篡改（offer 未通过完整性校验）。',
   linkOnly: '这台桌面只接受它的连接链接。请用完整的连接链接打开（在那台机器上运行 `rdesk-agent link`）。',
@@ -285,6 +322,9 @@ const RU: Messages = {
   routeDirect: 'Только напрямую (без ретранслятора)',
   routeRelay: 'Через ретранслятор',
   routeRelayNone: 'Через ретранслятор (не настроен)',
+  relayRegion: 'Регион ретранслятора',
+  nearest: 'Ближайший (автоматически)',
+  ms: '{ms} мс',
   bandwidth: 'Если не хватает скорости',
   balanced: 'Сбалансированно',
   sharp: 'Чётче картинка (меньше кадров)',
@@ -333,6 +373,21 @@ const RU: Messages = {
   upload: 'Загрузить файлы',
   showStats: 'Показать статистику',
   hideStats: 'Скрыть статистику',
+  fitWindowAll: 'Подогнать удалённый экран под это окно (для всех зрителей)',
+  fitScreenAll: 'Подогнать удалённый экран под этот (для всех)',
+
+  whoWatching: 'Кто смотрит',
+  watching: 'Смотрят ({count})',
+  you: '(вы)',
+  guest: 'Гость {number}',
+  inControl: 'управляет',
+  release: 'Отдать управление',
+  take: 'Взять управление',
+  stillUsing: '{who} ещё работает. Дождитесь паузы, затем щёлкните или нажмите клавишу.',
+  nobodyControls: 'Сейчас никто не управляет. Щёлкните или нажмите клавишу, чтобы взять управление.',
+  whoControls: 'Управляет {who}. Дождитесь паузы и щёлкните или нажмите клавишу, чтобы взять управление.',
+  tooManyPeople: 'Слишком много зрителей',
+  tooManyPeopleDetail: 'Этот рабочий стол могут смотреть лишь несколько браузеров сразу. Попробуйте, когда кто-нибудь выйдет.',
 
   starting: 'Запускаем…',
   connecting: 'Подключаемся…',
@@ -431,4 +486,10 @@ const REASONS = new Map<string, Key>(
 export const reasonText = (reason: string) => {
   const k = REASONS.get(reason);
   return k ? tr(k) : reason;
+};
+
+/** Someone's name for display: the agent calls people without an account "Guest 1". */
+export const personName = (name: string) => {
+  const m = /^Guest (\d+)$/.exec(name);
+  return m ? tr('guest', { number: m[1] }) : name;
 };

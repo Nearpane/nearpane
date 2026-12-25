@@ -25,6 +25,8 @@ export interface User {
   email: string;
   /** Proved by a link sent there (GET /api/me only). */
   emailVerified?: boolean;
+  /** The language of their emails; null: not known yet (GET /api/me only). */
+  lang?: string | null;
 }
 
 export interface DeviceInfo {
@@ -132,6 +134,16 @@ export interface Release {
   commit: string;
 }
 
+/**
+ * GET/POST /api/me/relay: the regions with relays now, and the one this
+ * account chose (null: the nearest). `stun`: where to time each of the
+ * region's relays from the browser; `nodes`: how many relays it has.
+ */
+export interface RelayChoices {
+  choice: string | null;
+  relays: { id: string; name: string; region: string | null; stun: string[]; nodes: number }[];
+}
+
 export type Role = 'owner' | 'admin' | 'member';
 export const canManage = (role?: Role | null) => role === 'owner' || role === 'admin';
 
@@ -141,7 +153,14 @@ export type PlanId = 'free' | 'pro' | 'team';
 export interface Usage {
   plan: PlanId;
   planName: string;
-  limits: { devices: number; members: number; sharesPerDevice: number; relay: boolean; relayBytesPerMonth: number };
+  /** Whether this server holds workspaces to their plan (PLAN_LIMITS). */
+  planLimits: boolean;
+  /** null: no limit. */
+  limits: { devices: number | null; members: number | null; sharesPerDevice: number | null; relay: boolean; relayBytesPerMonth: number | null };
+  /** While plans cost nothing: the last day of that (YYYY-MM-DD, UTC) and the plans an owner can pick. */
+  offer: { until: string; plans: { id: PlanId; name: string; price: number; limits: Usage['limits'] }[] } | null;
+  /** This plan was picked under the offer, and ends with it. */
+  planOffer: boolean;
   relayOn: boolean;
   /** all: every session may use the relay; plan: the plan decides; off: direct only. */
   relayPolicy: 'all' | 'plan' | 'off';
