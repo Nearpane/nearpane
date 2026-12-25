@@ -35,7 +35,7 @@ interface Parts {
 
 const COMMON = {
   en: { tag: 'en', copy: 'If the button doesn’t work, copy this link into your browser:', footer: 'Your computers and servers, in a browser tab.' },
-  zh: { tag: 'zh-CN', copy: '如果按钮打不开，请把这个链接复制到浏览器：', footer: '您的电脑和服务器，浏览器里打开。' },
+  zh: { tag: 'zh-CN', copy: '如果按钮打不开，请把这个链接复制到浏览器：', footer: '在浏览器中像本地一样使用您的电脑。' },
   ru: { tag: 'ru', copy: 'Если кнопка не работает, скопируйте ссылку в браузер:', footer: 'Ваши компьютеры и серверы во вкладке браузера.' },
 } as const;
 
