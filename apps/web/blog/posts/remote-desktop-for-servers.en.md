@@ -50,8 +50,8 @@ It also does a few server-shaped things: it sets up a desktop with a virtual scr
 Better to know now than after you've installed it:
 
 - **Linux needs X11.** Wayland and macOS machines aren't supported yet. There's a Windows agent too.
-- **During the beta, the server needs a public IP or IPv6 address.** If a network blocks direct connections, rdesk tells you why and what to change. A relay for those networks is coming later as a paid option.
-- **One viewer at a time** per desktop, and **no audio** yet.
+- **Some networks block direct connections.** rdesk then tells you why and what to change. The relay for those networks is part of the paid plans.
+- **One person in control at a time.** Up to five browsers can watch a desktop at once, but not more.
 
 If those are deal-breakers, VNC or RDP over a tunnel is still a solid choice, and we'd rather you use the right tool.
 

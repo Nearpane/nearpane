@@ -21,6 +21,8 @@ model User {
   emailVerifiedAt DateTime? @map("email_verified_at") @db.Timestamptz
   /// The relay region this person chose (relays.ts areaOf: a region, or a lone relay's id); null: the nearest.
   relay        String?
+  /// The last reminder sent that the free offer ends: "<its last day>/<days before>" (plans/plan-reminder.service.ts).
+  planReminded String?      @map("plan_reminded")
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz
   emailTokens  EmailToken[]
   memberships  Membership[]

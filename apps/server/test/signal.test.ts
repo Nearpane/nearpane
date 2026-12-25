@@ -17,7 +17,8 @@ import { type Config, loadConfig } from '../src/config.js';
 import { MailService } from '../src/mail/mail.service.js';
 import { PrismaService } from '../src/prisma.service.js';
 import { parseRelays, relayNames, relayUrls, stunUrl } from '../src/relays/relays.js';
-import { currentPlan, monthStart, offerOpen } from '../src/plans/plans.js';
+import { PlanReminderService } from '../src/plans/plan-reminder.service.js';
+import { currentPlan, daysLeft, monthStart, offerOpen, reminderDue } from '../src/plans/plans.js';
 import { PassService } from '../src/signaling/passes.js';
 import { DeviceRegistry } from '../src/signaling/registry.js';
 import { iceServersFor } from '../src/signaling/signaling.service.js';
@@ -1187,6 +1188,80 @@ test('plans: owners pick one for nothing until the offer ends', async () => {
   } finally {
     cfg.plansFreeUntil = until;
     cfg.planLimits = true;
+  }
+});
+
+test('plans: owners are emailed before the offer ends, once per reminder', async () => {
+  const at = (d: string) => Date.parse(d);
+  const day = '2027-03-31';
+  assert.equal(reminderDue(day, at('2027-03-16T00:00:00Z')), null);
+  assert.equal(reminderDue(day, at('2027-03-17T00:00:00Z')), 14);
+  assert.equal(reminderDue(day, at('2027-03-27T00:00:00Z')), 14);
+  assert.equal(reminderDue(day, at('2027-03-28T00:00:00Z')), 3);
+  assert.equal(daysLeft(day, at('2027-03-31T12:00:00Z')), 0);
+  assert.equal(reminderDue(day, at('2027-04-01T00:00:00Z')), null);
+  assert.equal(reminderDue(''), null);
+
+  const until = cfg.plansFreeUntil;
+  const mail = app.get(MailService);
+  const reminders = app.get(PlanReminderService);
+  const to = 'reminded@example.com';
+  const cookie = await signup(to);
+  const me = (await api('GET', '/api/workspaces', null, cookie)).body.workspaces[0];
+  const team = (await api('POST', '/api/workspaces', { name: 'Reminded team' }, cookie)).body.workspace;
+  const given = (await api('POST', '/api/workspaces', { name: 'Given team' }, cookie)).body.workspace;
+  const got = () => mail.outbox.filter((m) => m.to === to && /free rdesk plan ends/.test(m.subject));
+  const send = mail.send;
+  try {
+    for (const [id, plan] of [[me.id, 'pro'], [team.id, 'team']]) assert.equal((await api('PUT', `/api/workspaces/${id}/plan`, { plan }, cookie)).status, 200);
+    await db.workspace.update({ where: { id: given.id }, data: { plan: 'pro' } });
+    cfg.plansFreeUntil = day;
+
+    // Without mail nothing goes out, and nothing counts as sent.
+    assert.equal(await reminders.run(at('2027-03-20')), 0);
+    cfg.smtpUrl = 'memory:';
+    assert.equal(await reminders.run(at('2027-03-01')), 0, 'too early');
+
+    // The mail server is down: tried again next time.
+    mail.send = async () => {
+      throw new Error('connection refused');
+    };
+    assert.equal(await reminders.run(at('2027-03-20')), 0);
+    mail.send = send;
+    assert.ok((await reminders.run(at('2027-03-20'))) >= 1);
+    assert.equal(got().length, 1, 'one email for both workspaces');
+    const { text } = got()[0];
+    assert.match(text, /March 31, 2027 \(UTC\), 11 days from now/);
+    assert.match(text, /- Your personal workspace: Pro\n- Reminded team: Team\n/);
+    assert.ok(!text.includes('Given team'), 'a plan an operator gave doesn’t end');
+    assert.equal(await reminders.run(at('2027-03-21')), 0, 'once');
+
+    assert.ok((await reminders.run(at('2027-03-30'))) >= 1);
+    assert.equal(got().length, 2);
+    assert.equal(await reminders.run(at('2027-04-01')), 0, 'over');
+
+    // A later date has reminders of its own; an address that is refused isn't tried again.
+    cfg.plansFreeUntil = '2027-06-30';
+    let tries = 0;
+    mail.send = async () => {
+      tries++;
+      throw Object.assign(new Error('no such user'), { command: 'RCPT TO', responseCode: 550 });
+    };
+    await reminders.run(at('2027-06-20'));
+    assert.ok(tries >= 1);
+    tries = 0;
+    await reminders.run(at('2027-06-20'));
+    assert.equal(tries, 0);
+
+    // Back on Free: nothing to say.
+    mail.send = send;
+    for (const id of [me.id, team.id]) await api('PUT', `/api/workspaces/${id}/plan`, { plan: 'free' }, cookie);
+    await reminders.run(at('2027-06-29'));
+    assert.equal(got().length, 2);
+  } finally {
+    mail.send = send;
+    cfg.smtpUrl = '';
+    cfg.plansFreeUntil = until;
   }
 });
 

@@ -50,10 +50,9 @@ rdesk is also **open source under AGPLv3**. If you'd rather run everything yours
 
 We'd rather you hear it from us:
 
-- The server needs Linux with X11 (the installer can set up a light desktop if there is none) and, for now, a public IP or IPv6 address. There is also a Windows agent.
-- If a network blocks direct connections, rdesk tells you why and what to change. A relay for those networks is coming later as a paid option, and it won't be able to see your picture either.
-- One person views a desktop at a time; opening it elsewhere takes it over.
-- No audio yet.
+- The server needs Linux with X11 (the installer can set up a light desktop if there is none). There is also a Windows agent.
+- If a network blocks direct connections, rdesk tells you why and what to change. The relay for those networks is part of the paid plans, and it can't see your picture either.
+- Up to five browsers can watch a desktop at once, and one of them is in control at a time.
 
 ## Try it
 
