@@ -479,6 +479,8 @@ impl Peer {
                 Err(e) => return tracing::error!("rtc runtime: {e}"), // dropping the driver reports the end
             };
             rt.block_on(driver.run(rx, socks, net));
+            // Not waiting for a slow name lookup.
+            rt.shutdown_background();
         })?;
         Ok(())
     }

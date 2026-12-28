@@ -430,6 +430,10 @@ impl Session {
     }
 
     fn let_in<C: TurnClientApi>(&mut self, turn: &mut C, ip: IpAddr) {
+        // An IPv4 address can't talk to IPv6 ones.
+        if self.relayed.is_none_or(|r| r.is_ipv4() != ip.is_ipv4()) {
+            return;
+        }
         if self.permitted.len() < MAX_PERMITS && self.permitted.insert(ip) {
             let _ = turn.create_permission(TransportType::Udp, ip, self.clock.now());
         }
