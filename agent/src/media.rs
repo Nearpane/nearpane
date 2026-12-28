@@ -336,6 +336,7 @@ impl Peer {
         // stream would stop for everyone when a second browser joins.
         webrtc.set_property("async-handling", true);
         configure_ice(&webrtc, ice);
+        replace_lost_picture(&webrtc, &stream, sid);
 
         // Set up apart from the running pipeline, then added and linked once
         // it can take data (a tee pushing into a pad that can't would stall
@@ -499,8 +500,7 @@ impl Peer {
         let tap = branch("vtee", &[], &vsink)?;
         // A keyframe now, for the newcomer, and a frame even if the screen is
         // still: the caps it brings let the offer be made.
-        let key = gst::event::CustomUpstream::new(gst::Structure::builder("GstForceKeyUnit").field("all-headers", true).build());
-        tap.send_event(key);
+        tap.send_event(force_keyframe());
         stream.wake.store(true, Relaxed);
 
         stream.peers.lock().unwrap().push(Arc::new(RatePeer {
@@ -978,6 +978,84 @@ struct Feedback {
     nack: u64,
     /// The ICE pair in use, e.g. "relay 1.2.3.4:3478 (udp) -> srflx 5.6.7.8:9 (udp)".
     path: Option<String>,
+}
+
+fn force_keyframe() -> gst::Event {
+    gst::event::CustomUpstream::new(gst::Structure::builder("GstForceKeyUnit").field("all-headers", true).build())
+}
+
+/// Finds the retransmission requests that can't be met: packets already gone
+/// from the retransmission buffer, which holds the last `kept`.
+struct LostForGood {
+    kept: u16,
+    /// The newest packet when a keyframe was last made up for some, and when.
+    asked: Option<(u16, std::time::Instant)>,
+}
+
+impl LostForGood {
+    /// If the browser still wants packets from before a keyframe after this
+    /// long, the keyframe got lost too.
+    const RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+    /// The browser wants packet `seq` again and the newest one is `newest`:
+    /// does it take a keyframe? One makes up for every packet before it.
+    fn needs_keyframe(&mut self, seq: u16, newest: u16, now: std::time::Instant) -> bool {
+        let age = newest.wrapping_sub(seq);
+        // Over half the range is a packet newer than `newest`, not an old one.
+        if age < self.kept || age > u16::MAX / 2 {
+            return false;
+        }
+        if let Some((covered, at)) = self.asked {
+            if now.duration_since(at) < Self::RETRY && covered.wrapping_sub(seq) <= u16::MAX / 2 {
+                return false;
+            }
+        }
+        self.asked = Some((newest, now));
+        true
+    }
+}
+
+/// After an outage of a few seconds the browser asks for the packets it
+/// missed. When they are no longer there to resend, its picture can't move on
+/// without a keyframe, but Chrome only asks for one 3 s after its last frame,
+/// and every 3 s from then on. So send it as soon as such a request comes.
+fn replace_lost_picture(webrtc: &gst::Element, stream: &Stream, sid: &str) {
+    let (Some(bin), Some(pay)) = (webrtc.downcast_ref::<gst::Bin>(), stream.pipeline.by_name("pay")) else { return };
+    let (pay, wake, sid) = (pay.downgrade(), stream.wake.clone(), sid.to_string());
+    // webrtcbin makes its retransmitter while negotiating.
+    bin.connect_deep_element_added(move |_, _, rtx| {
+        if rtx.factory().is_none_or(|f| f.name() != "rtprtxsend") {
+            return;
+        }
+        let Some(src) = rtx.static_pad("src") else { return };
+        let (pay, wake, sid, rtx) = (pay.clone(), wake.clone(), sid.clone(), rtx.downgrade());
+        let lost = Mutex::new(LostForGood { kept: 0, asked: None });
+        src.add_probe(gst::PadProbeType::EVENT_UPSTREAM, move |_, info| {
+            let Some(gst::PadProbeData::Event(ev)) = &info.data else { return gst::PadProbeReturn::Ok };
+            let Some(want) = ev.structure().filter(|s| s.name() == "GstRTPRetransmissionRequest") else { return gst::PadProbeReturn::Ok };
+            let (Some(rtx), Some(pay)) = (rtx.upgrade(), pay.upgrade()) else { return gst::PadProbeReturn::Ok };
+            let sent = pay.property::<gst::Structure>("stats");
+            let (Ok(seq), Ok(newest)) = (want.get::<u32>("seqnum"), sent.get::<u32>("seqnum")) else { return gst::PadProbeReturn::Ok };
+            // Sound shares the connection; only the video needs keyframes.
+            if want.get::<u32>("ssrc").ok() != sent.get::<u32>("ssrc").ok() {
+                return gst::PadProbeReturn::Ok;
+            }
+            let needed = {
+                let mut lost = lost.lock().unwrap();
+                // Read here, as webrtcbin sets it after adding the element.
+                lost.kept = rtx.property::<u32>("max-size-packets").min(u16::MAX as u32 / 2) as u16;
+                lost.kept > 0 && lost.needs_keyframe(seq as u16, newest as u16, std::time::Instant::now())
+            };
+            if needed {
+                tracing::debug!("[{sid}] packet {seq} is too old to resend (newest {newest}): sending a keyframe");
+                if let Some(sink) = rtx.static_pad("sink") {
+                    sink.push_event(force_keyframe());
+                }
+                // A frame to carry it, even if the screen is still.
+                wake.store(true, Relaxed);
+            }
+            gst::PadProbeReturn::Ok
+        });
+    });
 }
 
 /// Pull the video stream's send counters and the receiver's report out of `get-stats`.
@@ -1527,7 +1605,29 @@ mod view_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{pct, ClockSync, Pinger};
+    use super::{pct, ClockSync, LostForGood, Pinger};
+
+    #[test]
+    fn keyframe_for_packets_too_old_to_resend() {
+        let t = std::time::Instant::now();
+        let ms = |n| t + std::time::Duration::from_millis(n);
+        let mut l = LostForGood { kept: 500, asked: None };
+        // Still in the buffer, or not sent yet: nothing to do.
+        assert!(!l.needs_keyframe(1000, 1499, t));
+        assert!(!l.needs_keyframe(1001, 1000, t));
+        // Gone. One keyframe covers all that came before it.
+        assert!(l.needs_keyframe(1000, 1500, t));
+        assert!(!l.needs_keyframe(1001, 1510, ms(1)));
+        assert!(!l.needs_keyframe(1000, 1600, ms(100)));
+        // Lost after that keyframe: another.
+        assert!(l.needs_keyframe(1520, 2100, ms(500)));
+        // Still asking for the same: that keyframe was lost too.
+        assert!(l.needs_keyframe(1520, 2500, ms(1600)));
+        // Sequence numbers wrap.
+        let mut l = LostForGood { kept: 500, asked: None };
+        assert!(!l.needs_keyframe(65_500, 100, t));
+        assert!(l.needs_keyframe(65_500, 600, t));
+    }
 
     #[test]
     fn clock_offset_from_the_fastest_recent_probe() {
