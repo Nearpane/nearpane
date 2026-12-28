@@ -1,6 +1,6 @@
 import { cn } from 'cn';
 
-/** The rdesk mark: a rounded yellow square with a forward chevron. */
+/** The Tabdoor mark: a rounded yellow square with a forward chevron. */
 export function LogoMark({ className }: { className?: string }) {
   return (
     <span
@@ -17,7 +17,7 @@ export function Logo({ className }: { className?: string }) {
   return (
     <span className={cn('inline-flex items-center gap-2.5 font-heading text-xl font-black tracking-tight italic [font-variation-settings:"wdth"_118]', className)}>
       <LogoMark />
-      rdesk
+      Tabdoor
     </span>
   );
 }

@@ -9,7 +9,8 @@ import './landing.css';
 // panels and one safety yellow, like the app; a dark band for the pointer race.
 
 const REPO = 'https://github.com/Nearpane/nearpane';
-const INSTALL = 'curl -fsSL https://rdesk.example.com/install.sh | sudo bash';
+// Served by the API (server: updates/install-script.ts), on whatever domain this is.
+const INSTALL = `curl -fsSL ${location.origin}/install.sh | sudo bash`;
 // The hosted plans' limits (apps/server/src/plans/plans.ts) appear in the
 // 'pr.free.*', 'pr.pro.*' and 'pr.team.*' texts below, and on the pricing page
 // (blog/pricing.ts): keep them in step.
@@ -57,14 +58,14 @@ const EN = {
   'pr.b.name': 'Self-hosted', 'pr.b.price': 'Free', 'pr.b.note': 'forever, AGPLv3', 'pr.b.1': 'Run the whole service on your own servers', 'pr.b.2': 'Fully open source: read it, change it', 'pr.b.3': 'Community support', 'pr.b.cta': 'View on GitHub',
   'faq.kicker': 'FAQ', 'faq.t1': 'Still have', 'faq.t2': 'questions?', 'faq.more': 'Not answered here? Try the {help}.', 'faq.help': 'help center',
   'faq.1.q': 'How fast is it, really?', 'faq.1.a': 'The pointer is drawn on your side, so it never waits for the network. Everything else, typing included, takes one trip to your server and back plus encoding: the closer the server, the more it feels local. Keys are never lost or reordered, and nothing queues them on the way.',
-  'faq.2.q': 'How is this different from VNC or xrdp over SSH?', 'faq.2.a': 'Those need a port or a tunnel, and they run over TCP, where one lost packet holds up everything behind it. rdesk needs no inbound port, sends video over UDP with WebRTC, and runs in any browser with nothing to install.',
+  'faq.2.q': 'How is this different from VNC or xrdp over SSH?', 'faq.2.a': 'Those need a port or a tunnel, and they run over TCP, where one lost packet holds up everything behind it. Tabdoor needs no inbound port, sends video over UDP with WebRTC, and runs in any browser with nothing to install.',
   'faq.3.q': 'Is it free?', 'faq.3.a': 'The Free plan is: 2 desktops and teams of up to 3, for as long as you like. Pro and Team add more desktops, more people and the relay. The code is open source under AGPLv3, so you can always host it yourself.',
-  'faq.4.q': 'Does my screen pass through your servers?', 'faq.4.a': "Not readably. Connections go directly between your server and your browser where the network allows it, end-to-end encrypted. If a network blocks direct connections, rdesk tells you why; on Pro and Team, traffic can then go through our relay, which can't see your video either.",
+  'faq.4.q': 'Does my screen pass through your servers?', 'faq.4.a': "Not readably. Connections go directly between your server and your browser where the network allows it, end-to-end encrypted. If a network blocks direct connections, Tabdoor tells you why; on Pro and Team, traffic can then go through our relay, which can't see your video either.",
   'faq.5.q': 'What does my server need?', 'faq.5.a': 'Linux with an X11 desktop and a public IP or IPv6 during the beta. For servers without a screen, the installer sets up a lightweight desktop.',
   'final.title': 'Give your server a screen.',
   footer: 'Open source under AGPLv3',
   'legal.terms': 'Terms', 'legal.privacy': 'Privacy', 'legal.refunds': 'Refunds',
-  'doc.title': 'rdesk · Your Linux server, in a browser tab', 'a.lang': 'Language', 'a.sections': 'Sections', 'a.footer': 'Footer links',
+  'doc.title': 'Tabdoor · Your Linux server, in a browser tab', 'a.lang': 'Language', 'a.sections': 'Sections', 'a.footer': 'Footer links',
 };
 type Key = keyof typeof EN;
 
@@ -110,14 +111,14 @@ const ZH: Partial<Record<Key, string>> = {
   'pr.b.name': '自部署', 'pr.b.price': '免费', 'pr.b.note': '永久，AGPLv3', 'pr.b.1': '整套服务部署在你自己的服务器上', 'pr.b.2': '代码完全开源，可审阅、可修改', 'pr.b.3': '社区支持', 'pr.b.cta': '在 GitHub 上查看',
   'faq.kicker': '常见问题', 'faq.t1': '还有', 'faq.t2': '疑问？', 'faq.more': '没找到答案，去{help}看看。', 'faq.help': '帮助中心',
   'faq.1.q': '到底有多快？', 'faq.1.a': '指针在你这边绘制，不等网络。其余操作，包括打字，都要到服务器走一个来回，再加上编解码：服务器离得越近，越像在本地。按键不会丢、不会乱序，路上也不会排队。',
-  'faq.2.q': '和 VNC、xrdp 走 SSH 隧道有什么不同？', 'faq.2.a': '它们需要开端口或建隧道，而且走 TCP，丢一个包后面的数据全得等着。rdesk 不需要任何入站端口，画面用 WebRTC 走 UDP，任何浏览器打开就能用，什么都不用装。',
+  'faq.2.q': '和 VNC、xrdp 走 SSH 隧道有什么不同？', 'faq.2.a': '它们需要开端口或建隧道，而且走 TCP，丢一个包后面的数据全得等着。Tabdoor 不需要任何入站端口，画面用 WebRTC 走 UDP，任何浏览器打开就能用，什么都不用装。',
   'faq.3.q': '免费吗？', 'faq.3.a': '免费版一直免费：2 台桌面，团队最多 3 人。Pro 和 Team 提供更多桌面、更多成员和中转服务。代码以 AGPLv3 开源，你随时可以自己部署。',
-  'faq.4.q': '我的画面会经过你们的服务器吗？', 'faq.4.a': '我们看不到。网络允许时，你的服务器和浏览器直接相连，全程端到端加密。如果网络阻断了直连，rdesk 会告诉你原因；Pro 和 Team 这时可以走我们的中转，中转同样看不到你的画面。',
+  'faq.4.q': '我的画面会经过你们的服务器吗？', 'faq.4.a': '我们看不到。网络允许时，你的服务器和浏览器直接相连，全程端到端加密。如果网络阻断了直连，Tabdoor 会告诉你原因；Pro 和 Team 这时可以走我们的中转，中转同样看不到你的画面。',
   'faq.5.q': '我的服务器需要什么条件？', 'faq.5.a': '测试期间需要带 X11 桌面的 Linux，以及公网 IP 或 IPv6。没有显示器的服务器，安装脚本会装好一个轻量桌面。',
   'final.title': '给你的服务器一块屏幕。',
   footer: '以 AGPLv3 开源',
   'legal.terms': '服务条款', 'legal.privacy': '隐私政策', 'legal.refunds': '退款政策',
-  'doc.title': 'rdesk · 在浏览器中，像本地一样使用你的服务器桌面', 'a.lang': '语言', 'a.sections': '页面导航', 'a.footer': '页脚链接',
+  'doc.title': 'Tabdoor · 在浏览器中，像本地一样使用你的服务器桌面', 'a.lang': '语言', 'a.sections': '页面导航', 'a.footer': '页脚链接',
 };
 
 /**
@@ -171,20 +172,20 @@ const RU: Partial<Record<Key, string>> = typesetRu({
   'pr.b.name': 'Свой сервер', 'pr.b.price': 'Бесплатно', 'pr.b.note': 'навсегда, AGPLv3', 'pr.b.1': 'Весь сервис на ваших собственных серверах', 'pr.b.2': 'Полностью открытый код: читайте, меняйте', 'pr.b.3': 'Поддержка сообщества', 'pr.b.cta': 'Открыть на GitHub',
   'faq.kicker': 'Вопросы', 'faq.t1': 'Остались', 'faq.t2': 'вопросы?', 'faq.more': 'Не нашли ответ? Загляните в {help}.', 'faq.help': 'справочный центр',
   'faq.1.q': 'Насколько это быстро на самом деле?', 'faq.1.a': 'Курсор рисуется у вас, поэтому никогда не ждёт сеть. Всё остальное, включая набор текста, проходит путь до сервера и обратно плюс кодирование: чем ближе сервер, тем больше похоже на локальную работу. Нажатия не теряются, не меняют порядок и нигде не стоят в очереди.',
-  'faq.2.q': 'Чем это отличается от VNC или xrdp через SSH?', 'faq.2.a': 'Им нужен порт или туннель, и они работают поверх TCP, где один потерянный пакет задерживает всё, что идёт за ним. rdesk не нужен входящий порт, видео идёт по UDP через WebRTC, а работает всё в любом браузере без установки.',
+  'faq.2.q': 'Чем это отличается от VNC или xrdp через SSH?', 'faq.2.a': 'Им нужен порт или туннель, и они работают поверх TCP, где один потерянный пакет задерживает всё, что идёт за ним. Tabdoor не нужен входящий порт, видео идёт по UDP через WebRTC, а работает всё в любом браузере без установки.',
   'faq.3.q': 'Это бесплатно?', 'faq.3.a': 'План Free бесплатен без ограничения по времени: 2 рабочих стола, команды до 3 человек. Pro и Team дают больше рабочих столов, больше людей и ретранслятор. Код открыт под AGPLv3, так что вы всегда можете развернуть его у себя.',
-  'faq.4.q': 'Проходит ли мой экран через ваши серверы?', 'faq.4.a': 'Мы его не видим. Где сеть позволяет, сервер и браузер соединяются напрямую, со сквозным шифрованием. Если сеть блокирует прямые соединения, rdesk объяснит почему; на Pro и Team трафик тогда пойдёт через наш ретранслятор, который тоже не видит ваше видео.',
+  'faq.4.q': 'Проходит ли мой экран через ваши серверы?', 'faq.4.a': 'Мы его не видим. Где сеть позволяет, сервер и браузер соединяются напрямую, со сквозным шифрованием. Если сеть блокирует прямые соединения, Tabdoor объяснит почему; на Pro и Team трафик тогда пойдёт через наш ретранслятор, который тоже не видит ваше видео.',
   'faq.5.q': 'Что нужно моему серверу?', 'faq.5.a': 'Во время беты — Linux с рабочим столом X11 и публичный IP или IPv6. Для серверов без экрана установщик поставит лёгкий рабочий стол.',
   'final.title': 'Дайте серверу экран.',
   footer: 'Открытый код под AGPLv3',
   'legal.terms': 'Условия', 'legal.privacy': 'Конфиденциальность', 'legal.refunds': 'Возврат средств',
-  'doc.title': 'rdesk · Ваш Linux-сервер во вкладке браузера', 'a.lang': 'Язык', 'a.sections': 'Разделы', 'a.footer': 'Ссылки внизу страницы',
+  'doc.title': 'Tabdoor · Ваш Linux-сервер во вкладке браузера', 'a.lang': 'Язык', 'a.sections': 'Разделы', 'a.footer': 'Ссылки внизу страницы',
 });
 
 function Logo() {
   return (
-    <a className="logo" href="#top" aria-label="rdesk">
-      <i>›</i>rdesk
+    <a className="logo" href="#top" aria-label="Tabdoor">
+      <i>›</i>Tabdoor
     </a>
   );
 }
@@ -320,7 +321,7 @@ function Mockup({ t }: { t: Translate<Key> }) {
             <i />
             <i />
           </span>
-          <span className="url">rdesk.example.com/c/build-server</span>
+          <span className="url">tabdoor.com/c/build-server</span>
           <span className="live">
             <i className="pulse" />
             {t('mock.direct')} · 18 ms
@@ -437,7 +438,7 @@ function PointerRace({ t }: { t: Translate<Key> }) {
       </div>
       <div className="lane">
         <div className="lane-top">
-          <span>rdesk</span>
+          <span>Tabdoor</span>
           <b className="fast">0 ms</b>
         </div>
         <div className="pad" ref={fastPad}>

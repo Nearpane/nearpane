@@ -1,6 +1,6 @@
 # Security
 
-rdesk gives remote control of computers, so we treat security reports as our
+Tabdoor gives remote control of computers, so we treat security reports as our
 top priority.
 
 ## Reporting a vulnerability

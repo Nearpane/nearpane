@@ -21,12 +21,12 @@ Talk to anyone who runs these agents and the wish list is short:
 - **From anywhere.** On your work laptop, at home, on a borrowed computer. Without installing anything.
 - **Without opening the server up.** An agent machine often holds API keys and logged-in sessions. The last thing it needs is an open VNC port.
 
-That's exactly the shape of rdesk.
+That's exactly the shape of Tabdoor.
 
 ## The setup
 
-1. **Pick a server.** Any Linux VPS or cloud VM works. It doesn't need a monitor: the rdesk installer sets up a light virtual desktop, and the screen resizes to your browser window.
-2. **Install rdesk.** One command on the server. The agent only connects out, so you don't touch the firewall.
+1. **Pick a server.** Any Linux VPS or cloud VM works. It doesn't need a monitor: the Tabdoor installer sets up a light virtual desktop, and the screen resizes to your browser window.
+2. **Install Tabdoor.** One command on the server. The agent only connects out, so you don't touch the firewall.
 3. **Start your AI agent** on that desktop, exactly as you would on any Linux machine.
 4. **Open the desktop in your browser.** From the dashboard, or with the desktop's own connect link.
 
@@ -40,7 +40,7 @@ No special "pause" mode, no screen-sharing session to start. You're simply both 
 
 ## Why it matters that we can't see it
 
-An agent's screen is full of things you wouldn't want on someone else's server: your inbox, your dashboards, the sites it's logged in to. With rdesk the picture is end-to-end encrypted between the server and your browser. The key is in your link and is never sent to us. We help the two ends find each other, and that's all we can do.
+An agent's screen is full of things you wouldn't want on someone else's server: your inbox, your dashboards, the sites it's logged in to. With Tabdoor the picture is end-to-end encrypted between the server and your browser. The key is in your link and is never sent to us. We help the two ends find each other, and that's all we can do.
 
 ## Sharing with your team
 
@@ -50,8 +50,8 @@ Put the agent's machine in a team workspace and teammates can open it from their
 
 - **Use a server near you** for the snappiest feel. The pointer is always instant, because it's drawn in your browser; everything else takes a round trip to the server.
 - **Keep the agent's machine for the agent.** A fresh VM with only the accounts it needs is easier to reason about, and easy to rebuild.
-- **If the network blocks direct connections**, rdesk tells you what to change. The paid plans include a relay for those networks.
+- **If the network blocks direct connections**, Tabdoor tells you what to change. The paid plans include a relay for those networks.
 
 ## Try it
 
-rdesk is free during the beta: up to 2 desktops and a team of up to 3. [Create an account](/signup), add your agent's server, and you'll be watching it in about a minute.
+Tabdoor is free during the beta: up to 2 desktops and a team of up to 3. [Create an account](/signup), add your agent's server, and you'll be watching it in about a minute.

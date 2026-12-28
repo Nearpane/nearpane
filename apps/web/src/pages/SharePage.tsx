@@ -25,7 +25,7 @@ export default function SharePage() {
     api<{ share: { deviceId: string; name: string } }>('GET', `/api/shares/${encodeURIComponent(token)}`).then(
       ({ share }) => {
         setShare(share);
-        document.title = `${share.name} · rdesk`;
+        document.title = `${share.name} · Tabdoor`;
       },
       (e) => setError((e as Error).message),
     );

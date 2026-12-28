@@ -7,7 +7,7 @@ import { helpPage } from '@/lib/pages';
 
 const EN = {
   title: 'Not found',
-  home: 'rdesk home',
+  home: 'Tabdoor home',
   h1: 'Nothing on this channel',
   body: "The page at {path} doesn't exist. Check the address, or go back to your desktops.",
   desktops: 'Go to desktops',
@@ -17,7 +17,7 @@ type Key = keyof typeof EN;
 
 const ZH: Partial<Record<Key, string>> = {
   title: '找不到页面',
-  home: 'rdesk 首页',
+  home: 'Tabdoor 首页',
   h1: '这个频道没有信号',
   body: '{path} 这个页面不存在。检查一下地址，或者回到你的桌面列表。',
   desktops: '前往我的桌面',
@@ -26,7 +26,7 @@ const ZH: Partial<Record<Key, string>> = {
 
 const RU: Partial<Record<Key, string>> = {
   title: 'Не найдено',
-  home: 'rdesk: главная',
+  home: 'Tabdoor: главная',
   h1: 'На этом канале пусто',
   body: 'Страницы {path} не существует. Проверьте адрес или вернитесь к рабочим столам.',
   desktops: 'К рабочим столам',
@@ -38,7 +38,7 @@ export default function NotFound() {
   const { lang, t } = useLang(EN, { zh: ZH, ru: RU });
   const title = t('title');
   useEffect(() => {
-    document.title = `${title} · rdesk`;
+    document.title = `${title} · Tabdoor`;
   }, [title]);
   return (
     <main className="grid min-h-svh grid-rows-[auto_1fr] bg-background px-5 py-6 sm:px-10">

@@ -123,9 +123,9 @@ impl Report {
         let mut out = String::new();
         let (code, headline) = self.headline();
         if color {
-            let _ = writeln!(out, "\x1b[{code}m●\x1b[0m rdesk agent: \x1b[1m{headline}\x1b[0m");
+            let _ = writeln!(out, "\x1b[{code}m●\x1b[0m Tabdoor agent: \x1b[1m{headline}\x1b[0m");
         } else {
-            let _ = writeln!(out, "● rdesk agent: {headline}");
+            let _ = writeln!(out, "● Tabdoor agent: {headline}");
         }
         let mut row = |name: &str, value: &str| {
             let _ = writeln!(out, "  {name:<11}{value}");
@@ -438,7 +438,7 @@ mod tests {
         };
         let r = report(Service::Running, Some(agent));
         let t = r.text(&hints(), 4600, false);
-        assert!(t.starts_with("● rdesk agent: Online, being viewed\n"), "{t}");
+        assert!(t.starts_with("● Tabdoor agent: Online, being viewed\n"), "{t}");
         assert!(t.contains("Ann, for 1 h 0 min") && t.contains("someone with the connect link, for 1 min"), "{t}");
         assert!(t.contains("Acme") && t.contains("UNINSTALL") && t.contains("RESTART"), "{t}");
         assert!(r.online());

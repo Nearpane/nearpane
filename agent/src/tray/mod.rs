@@ -85,16 +85,16 @@ fn t(zh_text: &'static str, en: &'static str) -> &'static str {
 
 /// One line on the state, for the menu header and the tooltip.
 pub fn headline(view: &View) -> String {
-    let Some(s) = view else { return t("rdesk：后台服务未运行", "rdesk: the agent isn't running").into() };
+    let Some(s) = view else { return t("Tabdoor：后台服务未运行", "Tabdoor: the agent isn't running").into() };
     if let Some(v) = &s.viewer {
         let who = if v.who == "link" { t("通过连接链接", "via the connect link").to_string() } else { v.who.clone() };
-        return format!("{}{who}", t("rdesk：正在被远程控制 — ", "rdesk: being controlled — "));
+        return format!("{}{who}", t("Tabdoor：正在被远程控制 — ", "Tabdoor: being controlled — "));
     }
     match s.state {
-        State::Online => t("rdesk：在线，等待连接", "rdesk: online, waiting for connections").into(),
-        State::Connecting => t("rdesk：正在连接服务…", "rdesk: connecting…").into(),
-        State::Offline => t("rdesk：离线，正在重试", "rdesk: offline, retrying").into(),
-        State::Paused => t("rdesk：已暂停共享", "rdesk: sharing paused").into(),
+        State::Online => t("Tabdoor：在线，等待连接", "Tabdoor: online, waiting for connections").into(),
+        State::Connecting => t("Tabdoor：正在连接服务…", "Tabdoor: connecting…").into(),
+        State::Offline => t("Tabdoor：离线，正在重试", "Tabdoor: offline, retrying").into(),
+        State::Paused => t("Tabdoor：已暂停共享", "Tabdoor: sharing paused").into(),
     }
 }
 

@@ -49,21 +49,21 @@ const MOVED: Record<string, [topic: string, id: string]> = {
 
 const UI = {
   en: {
-    title: 'rdesk help center', kick: 'Help', kicker: 'Guides and fixes', h1a: 'How can we', h1b: 'help?',
+    title: 'Tabdoor help center', kick: 'Help', kicker: 'Guides and fixes', h1a: 'How can we', h1b: 'help?',
     lede: 'Install the agent, connect to your desktop, and fix what gets in the way.',
     search: 'Search help', ph: 'Try “offline”, “clipboard” or “Mac”', none: 'Nothing matches. Try another word, or browse the topics below.',
     stuckT: 'Still stuck?', stuckD: 'Tell us what you tried and what you saw. Bugs and questions are both welcome.', ask: 'Ask on GitHub',
     crumb: 'Where you are', toc: 'On this page', topics: 'All topics', next: 'Up next', copy: 'Copy', copied: 'Copied', pricing: 'See plans and prices',
   },
   zh: {
-    title: 'rdesk 帮助中心', kick: '帮助', kicker: '使用指南与问题排查', h1a: '需要什么', h1b: '帮助？',
+    title: 'Tabdoor 帮助中心', kick: '帮助', kicker: '使用指南与问题排查', h1a: '需要什么', h1b: '帮助？',
     lede: '安装 agent，连上桌面，遇到问题时把它解决掉。',
     search: '搜索帮助', ph: '试试“离线”“剪贴板”或“Mac”', none: '没有找到。换个词试试，或者看看下面的主题。',
     stuckT: '还是没解决？', stuckD: '告诉我们你试过什么、看到了什么。报告问题和提问都欢迎。', ask: '去 GitHub 提问',
     crumb: '位置', toc: '本页内容', topics: '所有主题', next: '接着看', copy: '复制', copied: '已复制', pricing: '查看套餐和价格',
   },
   ru: {
-    title: 'Справочный центр rdesk', kick: 'Помощь', kicker: 'Руководства и решения', h1a: 'Чем вам', h1b: 'помочь?',
+    title: 'Справочный центр Tabdoor', kick: 'Помощь', kicker: 'Руководства и решения', h1a: 'Чем вам', h1b: 'помочь?',
     lede: 'Установите агент, подключитесь к рабочему столу и устраните то, что мешает.',
     search: 'Поиск по справке', ph: 'Например, «не в сети», «буфер» или «Mac»', none: 'Ничего не найдено. Попробуйте другое слово или выберите тему ниже.',
     stuckT: 'Не получилось?', stuckD: 'Расскажите, что вы пробовали и что увидели. Пишите и об ошибках, и с вопросами.', ask: 'Спросить на GitHub',

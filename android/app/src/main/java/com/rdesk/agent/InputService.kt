@@ -62,7 +62,7 @@ class InputService : AccessibilityService() {
             is Command.Global -> global(c.nav)
             is Command.SetClipboard -> try {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("rdesk", c.text))
+                cm.setPrimaryClip(ClipData.newPlainText("Tabdoor", c.text))
             } catch (e: Exception) {
                 Log.d(TAG, "clipboard: $e")
             }

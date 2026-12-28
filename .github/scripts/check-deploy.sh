@@ -13,6 +13,9 @@ c -f "$B/" | grep -q '<div id="root">'
 c -f "$B/desktops/someid" | grep -q '<div id="root">'
 test "$(code "$B/manifest.webmanifest")" = 200
 test "$(code "$B/assets/none.js")" = 404
+# The one-line installer reaches the API (404 without agent files there, but
+# never the web app's page, which people would pipe into a shell).
+if c -L "$B/install.sh" | grep -qi '<html'; then exit 1; fi
 # API paths from the API container.
 c -f "$B/healthz" | grep -q '"ok":true'
 test "$(code "$B/api/me")" = 401

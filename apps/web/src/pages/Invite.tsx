@@ -61,7 +61,7 @@ export default function Invite() {
   const title = t('title');
 
   useEffect(() => {
-    document.title = `${title} · rdesk`;
+    document.title = `${title} · Tabdoor`;
   }, [title]);
 
   useEffect(() => {

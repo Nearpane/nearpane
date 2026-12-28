@@ -72,7 +72,7 @@ export const RU: Messages = {
   'shell.newTeamLink': '+ Новая команда',
   'shell.newTeamItem': 'Новая команда…',
   'shell.main': 'Основное меню',
-  'shell.home': 'rdesk, рабочие столы',
+  'shell.home': 'Tabdoor, рабочие столы',
   'shell.you': 'Вы',
   'shell.yourAccount': 'Ваш аккаунт',
   'shell.logout': 'Выйти',

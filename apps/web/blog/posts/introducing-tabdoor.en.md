@@ -1,6 +1,6 @@
 ---
-title: Introducing rdesk: your Linux server, in a browser tab
-description: rdesk gives any Linux server a full desktop you open in a browser tab. No ports to open, no client to install, end-to-end encrypted, and free during the beta.
+title: Introducing Tabdoor: your Linux server, in a browser tab
+description: Tabdoor gives any Linux server a full desktop you open in a browser tab. No ports to open, no client to install, end-to-end encrypted, and free during the beta.
 date: 2026-12-10
 category: launch
 cover: launch
@@ -10,7 +10,7 @@ Most servers never get a screen. That's fine until the day you need one: a GUI i
 
 On that day the options are all a bit painful. VNC wants an open port or an SSH tunnel, plus a client on every computer you use. Remote support tools are built for helping your parents with their laptop, not for a box in a data centre. Your cloud provider's web console works, slowly, until you need to copy something out of it.
 
-So we built **rdesk**: a full desktop for your server, in a browser tab.
+So we built **Tabdoor**: a full desktop for your server, in a browser tab.
 
 ## How it works, from your side
 
@@ -37,21 +37,21 @@ The mouse pointer is drawn right there in your browser, so it never waits for th
 ## Who it's for
 
 - **Developers with servers.** A VPS, a GPU box, a build machine: give it a screen for the jobs a terminal can't do.
-- **People running AI agents.** Computer-use agents and browser automation need a real desktop. rdesk lets you watch it live and take the mouse whenever you want.
+- **People running AI agents.** Computer-use agents and browser automation need a real desktop. Tabdoor lets you watch it live and take the mouse whenever you want.
 - **Small teams.** Put a machine in a team workspace, and everyone on the team can open it from their own dashboard.
 
 ## What it costs
 
 The hosted version is **free during the beta**: up to 2 desktops, and teams of up to 3 people.
 
-rdesk is also **open source under AGPLv3**. If you'd rather run everything yourself, you can: Docker Compose, Kubernetes or a single install script, free forever.
+Tabdoor is also **open source under AGPLv3**. If you'd rather run everything yourself, you can: Docker Compose, Kubernetes or a single install script, free forever.
 
 ## What the beta doesn't do yet
 
 We'd rather you hear it from us:
 
 - The server needs Linux with X11 (the installer can set up a light desktop if there is none). There is also a Windows agent.
-- If a network blocks direct connections, rdesk tells you why and what to change. The relay for those networks is part of the paid plans, and it can't see your picture either.
+- If a network blocks direct connections, Tabdoor tells you why and what to change. The relay for those networks is part of the paid plans, and it can't see your picture either.
 - Up to five browsers can watch a desktop at once, and one of them is in control at a time.
 
 ## Try it

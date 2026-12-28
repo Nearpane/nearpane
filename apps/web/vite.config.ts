@@ -4,7 +4,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 import { blog } from './blog/plugin.ts';
 
-// In development, /api and /ws go to the Nest server (pnpm dev:server).
+// In development, the API's paths go to the Nest server (pnpm dev:server).
 const api = process.env.RDESK_API ?? 'http://127.0.0.1:8080';
 
 export default defineConfig({
@@ -14,6 +14,8 @@ export default defineConfig({
     proxy: {
       '/api': api,
       '/healthz': api,
+      '/download': api,
+      '/install.sh': api,
       '/ws': { target: api.replace(/^http/, 'ws'), ws: true },
     },
   },

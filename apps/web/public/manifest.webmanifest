@@ -1,6 +1,6 @@
 {
-  "name": "rdesk",
-  "short_name": "rdesk",
+  "name": "Tabdoor",
+  "short_name": "Tabdoor",
   "description": "Your desktops, in the browser.",
   "start_url": "/",
   "scope": "/",

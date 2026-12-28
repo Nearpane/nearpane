@@ -1,6 +1,6 @@
 ---
-title: VNC, RDP, remote support apps or rdesk: what to use for a server
-description: Four ways to see a Linux server's screen, compared honestly: what each one needs, what it's good at, and where rdesk fits, including what it doesn't do yet.
+title: VNC, RDP, remote support apps or Tabdoor: what to use for a server
+description: Four ways to see a Linux server's screen, compared honestly: what each one needs, what it's good at, and where Tabdoor fits, including what it doesn't do yet.
 date: 2026-12-10
 category: guide
 cover: compare
@@ -17,7 +17,7 @@ Here's how the common options compare when the machine is a **server**: a VPS, a
 | VNC | Yes, or an SSH tunnel | A VNC client | Only with an extra web gateway | Depends on setup |
 | RDP / xrdp | Yes, or an SSH tunnel | An RDP client | Only with an extra web gateway | Encrypted to the server |
 | Remote support apps | No | Their app, on both ends | Sometimes | Depends on vendor |
-| rdesk | No | Nothing | Yes | Yes |
+| Tabdoor | No | Nothing | Yes | Yes |
 
 ## VNC
 
@@ -37,24 +37,24 @@ The tools you use to help a relative or a customer. They're easy and need no ope
 
 **Good for:** helping people with their own computers.
 
-## rdesk
+## Tabdoor
 
-rdesk is built for the server case. You install one agent on the machine; it only connects out, so there's nothing to open. You open the desktop in a browser tab, on any computer, with nothing to install. The picture is end-to-end encrypted between the server and your browser, so we can't see it. The pointer is drawn in your browser, so it never waits for the network, and the picture goes straight from your server to you.
+Tabdoor is built for the server case. You install one agent on the machine; it only connects out, so there's nothing to open. You open the desktop in a browser tab, on any computer, with nothing to install. The picture is end-to-end encrypted between the server and your browser, so we can't see it. The pointer is drawn in your browser, so it never waits for the network, and the picture goes straight from your server to you.
 
 It also does a few server-shaped things: it sets up a desktop with a virtual screen on machines that have none, it gives every desktop its own connect link, and it lets you put machines in a team workspace.
 
 **Good for:** VPSs and cloud machines, AI agents you want to watch, and small teams sharing servers.
 
-## What rdesk doesn't do yet
+## What Tabdoor doesn't do yet
 
 Better to know now than after you've installed it:
 
 - **Linux needs X11.** Wayland and macOS machines aren't supported yet. There's a Windows agent too.
-- **Some networks block direct connections.** rdesk then tells you why and what to change. The relay for those networks is part of the paid plans.
+- **Some networks block direct connections.** Tabdoor then tells you why and what to change. The relay for those networks is part of the paid plans.
 - **One person in control at a time.** Up to five browsers can watch a desktop at once, but not more.
 
 If those are deal-breakers, VNC or RDP over a tunnel is still a solid choice, and we'd rather you use the right tool.
 
 ## Try it
 
-rdesk is free during the beta, for up to 2 desktops and teams of up to 3, and it's open source if you'd rather host it yourself. [Create an account](/signup) and see your server's desktop in about a minute.
+Tabdoor is free during the beta, for up to 2 desktops and teams of up to 3, and it's open source if you'd rather host it yourself. [Create an account](/signup) and see your server's desktop in about a minute.

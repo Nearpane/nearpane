@@ -25,7 +25,7 @@ Open PowerShell **as Administrator** and run the command from **Add desktop**.
 
 ## A service on a private network {#private-network}
 
-If your organisation runs rdesk with its own certificate authority, every machine and browser must trust it.
+If your organisation runs Tabdoor with its own certificate authority, every machine and browser must trust it.
 
 - **Machines:** the command from **Add desktop** already includes the certificate.
 - **Browsers:** add the certificate your administrator gives you to the system's trusted roots, then restart the browser.

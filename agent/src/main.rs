@@ -132,7 +132,7 @@ enum Cmd {
         purge: bool,
     },
     /// Windows: install the Virtual Display Driver from this package, or remove
-    /// it if rdesk installed it (the "virtual display" setting does this itself).
+    /// it if Tabdoor installed it (the "virtual display" setting does this itself).
     #[command(hide = true)]
     VirtualDisplay {
         #[arg(value_parser = ["install", "remove"])]

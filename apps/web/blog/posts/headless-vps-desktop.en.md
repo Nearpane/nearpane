@@ -22,8 +22,8 @@ No monitor, no desktop environment, no open ports, no VPN.
 
 ## Set it up
 
-1. **Create a free rdesk account** and click **Add desktop**. You get one install command with a one-time token.
-2. **Run it on the VPS.** The installer sets up a light desktop with a virtual screen, because your server has none, and starts the rdesk agent as a service that comes back after every reboot.
+1. **Create a free Tabdoor account** and click **Add desktop**. You get one install command with a one-time token.
+2. **Run it on the VPS.** The installer sets up a light desktop with a virtual screen, because your server has none, and starts the Tabdoor agent as a service that comes back after every reboot.
 3. **Click Connect.** The desktop opens in your browser tab.
 
 That's it. The agent only connects *out*, so you don't add a firewall rule or touch your provider's security group. Nothing on the server listens for the internet.

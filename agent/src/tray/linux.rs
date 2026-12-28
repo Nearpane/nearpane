@@ -16,7 +16,7 @@ impl ksni::Tray for Tray {
     }
 
     fn title(&self) -> String {
-        "rdesk".into()
+        "Tabdoor".into()
     }
 
     fn category(&self) -> ksni::Category {

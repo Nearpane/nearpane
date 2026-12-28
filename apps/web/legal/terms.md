@@ -1,20 +1,20 @@
 ---
 title: Terms of Service
-description: The terms for using the hosted rdesk service.
+description: The terms for using the hosted Tabdoor service.
 updated: 2026-12-22
 ---
 
-These terms apply when you use the rdesk service hosted at {{site}} (the
+These terms apply when you use the Tabdoor service hosted at {{site}} (the
 "Service"). The Service is run by {{name}} ("we", "us"). If you don't agree
 with them, please don't use the Service.
 
 ## The Service
 
-rdesk lets you reach the desktop of a computer you run (a "desktop") from a
+Tabdoor lets you reach the desktop of a computer you run (a "desktop") from a
 web browser, after you install our agent on it. You can share access with
 people in your team and with share links.
 
-The rdesk software is open source under the GNU Affero General Public License,
+The Tabdoor software is open source under the GNU Affero General Public License,
 version 3. These terms cover the hosted Service only. They don't limit what
 the AGPL lets you do with the software, and you can always run it yourself
 instead.

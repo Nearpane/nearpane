@@ -1,7 +1,7 @@
 # The agent runs as the desktop user so it can read their X session.
 #   systemctl enable --now rdesk-agent@alice
 [Unit]
-Description=rdesk agent for %i
+Description=Tabdoor agent for %i
 After=network-online.target rdesk-desktop@%i.service
 Wants=network-online.target
 

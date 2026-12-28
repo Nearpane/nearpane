@@ -70,7 +70,7 @@ export const ZH: Messages = {
   'shell.newTeamLink': '+ 新建团队',
   'shell.newTeamItem': '新建团队…',
   'shell.main': '主导航',
-  'shell.home': 'rdesk，桌面列表',
+  'shell.home': 'Tabdoor，桌面列表',
   'shell.you': '我的',
   'shell.yourAccount': '你的账户',
   'shell.logout': '退出登录',

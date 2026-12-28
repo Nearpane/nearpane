@@ -74,7 +74,7 @@ export const EN = {
   'shell.newTeamLink': '+ New team',
   'shell.newTeamItem': 'New team…',
   'shell.main': 'Main',
-  'shell.home': 'rdesk, desktops',
+  'shell.home': 'Tabdoor, desktops',
   'shell.you': 'You',
   'shell.yourAccount': 'Your account',
   'shell.logout': 'Log out',
