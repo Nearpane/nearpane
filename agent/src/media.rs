@@ -25,8 +25,32 @@ use crate::input::InputEvent;
 use crate::rate;
 use crate::Ctl;
 
+mod annexb;
 mod fanout;
-pub use fanout::Peer;
+mod share;
+use share::{Ask, SharedEncoder};
+
+/// One browser's connection. Dropping it closes it. The rest of the agent
+/// doesn't know which transport it has; what its link can take goes to the
+/// encoder through `SharedEncoder`.
+pub trait Connection {
+    /// Media and data flow between the two ends (ICE and DTLS are up): the
+    /// session no longer needs the signaling server.
+    fn connected(&self) -> bool;
+    fn set_answer(&self, sdp: &str) -> Result<()>;
+    fn add_ice(&self, mline: u32, candidate: &str);
+    fn chans(&self) -> &Channels<DataChan>;
+}
+pub type Peer = Box<dyn Connection>;
+
+/// Connect a browser to the stream over `transport`. Browsers on either share
+/// one stream.
+pub fn start_peer(transport: Transport, sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Peer> {
+    Ok(match transport {
+        Transport::Webrtcbin => Box::new(GstPeer::start(sid, opts, ice, links)?),
+        Transport::Str0m => Box::new(fanout::RtcPeer::start(sid, opts, links)?),
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Encoder {
@@ -57,11 +81,21 @@ pub enum Transport {
     Str0m,
 }
 
+impl Transport {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Webrtcbin => "webrtcbin",
+            Self::Str0m => "str0m",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct MediaOpts {
     /// The desktop to capture and control.
     pub desktop: Arc<dyn Desktop>,
     pub encoder: Encoder,
+    /// For new sessions (see `Agent::transport_for`).
     pub transport: Transport,
     pub fps: u32,
     pub bitrate_kbps: u32,
@@ -148,14 +182,15 @@ struct RatePeer {
 ///   capture -> videoconvert -> H.264 encoder -> rtph264pay -> tee "vtee"
 ///   sound -> opusenc -> rtpopuspay -> tee "atee"
 ///
-/// Each peer hangs its webrtcbin off the tees. Lives while any peer does.
+/// Each peer hangs its webrtcbin off the tees; those on str0m get the encoded
+/// pictures from in front of rtph264pay (`fanout.rs`). Lives while any peer does.
 pub struct Stream {
     pipeline: gst::Pipeline,
     encoder_name: &'static str,
     audio: bool,
     peers: Arc<Mutex<Vec<Arc<RatePeer>>>>,
-    /// The peers on the str0m transport, if that is the one in use.
-    fanout: Option<Arc<fanout::Fanout>>,
+    /// The peers on the str0m transport.
+    fanout: Arc<fanout::Fanout>,
     /// Let the next frame through even on a still screen: a new peer needs one.
     wake: Arc<AtomicBool>,
 }
@@ -185,7 +220,7 @@ impl Stream {
         // picture (at whatever sizes the timing hit).
         // Sound, when there's a working source. Each peer gets it only while
         // its browser asks for it ({"t":"audio","on":true}): see its valve.
-        let audio = opts.desktop.audio_source().filter(|_| opts.transport == Transport::Webrtcbin).filter(|src| {
+        let audio = opts.desktop.audio_source().filter(|src| {
             ["opusenc", "rtpopuspay", "audioresample"].iter().all(|e| gst::ElementFactory::find(e).is_some())
                 && crate::platform::audio_works(src)
         });
@@ -198,22 +233,15 @@ impl Stream {
                  ! tee name=atee allow-not-linked=true"
             )
         });
-        let fanout = (opts.transport == Transport::Str0m).then(Arc::<fanout::Fanout>::default);
-        let tail = match fanout {
-            Some(_) => fanout::TAIL.to_string(),
-            None => format!(
-                "h264parse ! rtph264pay name=pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
-                 ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 \
-                 ! tee name=vtee allow-not-linked=true{audio_branch}"
-            ),
-        };
         let desc = format!(
             "{src} \
              ! capsfilter name=fps caps=video/x-raw,framerate={fps}/1 \
              ! videoconvert name=convert n-threads=0 ! video/x-raw,format={fmt} \
              ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream \
              ! {enc} \
-             ! {tail}",
+             ! h264parse ! rtph264pay name=pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
+             ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 \
+             ! tee name=vtee allow-not-linked=true{audio_branch}",
             src = opts.desktop.capture_source(),
             fps = opts.fps,
             enc = enc.replace("{gop}", &gop.to_string()),
@@ -223,17 +251,14 @@ impl Stream {
         let pipeline = gst::parse::launch(&desc)?
             .downcast::<gst::Pipeline>()
             .map_err(|_| anyhow!("launch line did not produce a pipeline"))?;
-        if let Some(f) = &fanout {
-            f.attach(&pipeline)?;
-        }
+        let peers: Arc<Mutex<Vec<Arc<RatePeer>>>> = Arc::default();
+        let fanout = Arc::new(fanout::Fanout::new(&pipeline, peers.clone()));
+        fanout.attach(&pipeline)?;
         let wake = skip_still_frames(&pipeline)?;
-        if let Some(f) = &fanout {
-            f.set_wake(wake.clone());
-        }
+        fanout.set_wake(wake.clone());
         if opts.desktop.restamp_capture() {
             restamp_capture(&pipeline)?;
         }
-        let peers: Arc<Mutex<Vec<Arc<RatePeer>>>> = Arc::default();
 
         // Surface pipeline errors (e.g. missing encoder, X display gone). One
         // inside a peer's webrtcbin ends that peer; any other, the stream.
@@ -311,10 +336,9 @@ impl Stream {
             boost_fps: (opts.fps * 2).min(fast_fps).max(opts.fps),
             boost_max_kbps: (opts.bitrate_kbps * 2).min(fast_max_kbps).max(opts.bitrate_kbps),
         };
-        match &fanout {
-            Some(f) => f.spawn_rate_control(enc),
-            None => spawn_rate_control(enc, peers.clone()),
-        }
+        let enc = Arc::new(SharedEncoder::new(enc));
+        spawn_rate_control(enc.clone(), peers.clone());
+        fanout.spawn_rate_control(enc);
         Ok(Self { pipeline, encoder_name, audio: audio.is_some(), peers, fanout, wake })
     }
 
@@ -339,7 +363,7 @@ impl Drop for Stream {
 ///   "input" (reliable, ordered): keys, clicks, wheel, clipboard, resize
 ///   "mouse" (unordered, no retransmits): pointer motion; stale moves are dropped
 ///   "file": file transfers, so they never hold up input
-pub struct GstPeer {
+struct GstPeer {
     sid: String,
     webrtc: gst::Element,
     /// Its branches' own elements (queues, the sound's valve), between the
@@ -347,19 +371,13 @@ pub struct GstPeer {
     branch: Vec<gst::Element>,
     /// The tees' pads feeding this peer.
     taps: Vec<(gst::Element, gst::Pad)>,
-    pub chans: Channels<DataChan>,
+    chans: Channels<DataChan>,
     // Last: dropped after this peer has let go of it.
     stream: Arc<Stream>,
 }
 
 impl GstPeer {
-    /// Media and data flow between the two ends (ICE and DTLS are up): the
-    /// session no longer needs the signaling server.
-    pub fn connected(&self) -> bool {
-        self.webrtc.property::<WebRTCPeerConnectionState>("connection-state") == WebRTCPeerConnectionState::Connected
-    }
-
-    pub fn start(sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Self> {
+    fn start(sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Self> {
         let stream = Stream::shared(opts, links)?;
         let webrtc = gst::ElementFactory::make("webrtcbin").name(format!("webrtc-{sid}")).build()?;
         webrtc.set_property_from_str("bundle-policy", "max-bundle");
@@ -408,7 +426,7 @@ impl GstPeer {
         let view = Arc::new(Mutex::new(ViewPref::default()));
         wire_data_channel(&chans.input, sid, links, opts, &pinger, &stream, &view, &said_bye);
         wire_data_channel(&chans.mouse, sid, links, opts, &pinger, &stream, &view, &said_bye);
-        wire_greeting(&chans.input, sid, links, &stream);
+        wire_greeting(&chans.input, sid, links, &stream, Transport::Webrtcbin);
 
         // Offer: create, set locally, send it MACed so the relay can't swap fingerprints.
         // Only once: the browser answers a single offer per session, so later
@@ -529,8 +547,18 @@ impl GstPeer {
         }));
         Ok(peer)
     }
+}
 
-    pub fn set_answer(&self, sdp: &str) -> Result<()> {
+impl Connection for GstPeer {
+    fn connected(&self) -> bool {
+        self.webrtc.property::<WebRTCPeerConnectionState>("connection-state") == WebRTCPeerConnectionState::Connected
+    }
+
+    fn chans(&self) -> &Channels<DataChan> {
+        &self.chans
+    }
+
+    fn set_answer(&self, sdp: &str) -> Result<()> {
         // Which codecs and repair schemes (rtx) the browser accepted.
         let accepted: Vec<&str> = sdp.lines().filter_map(|l| l.strip_prefix("a=rtpmap:")).collect();
         tracing::debug!("answer codecs: {}", accepted.join(", "));
@@ -540,7 +568,7 @@ impl GstPeer {
         Ok(())
     }
 
-    pub fn add_ice(&self, mline: u32, candidate: &str) {
+    fn add_ice(&self, mline: u32, candidate: &str) {
         if !candidate.is_empty() {
             self.webrtc.emit_by_name::<()>("add-ice-candidate", &[&mline, &candidate]);
         }
@@ -830,21 +858,21 @@ struct Want {
 /// share one encoder, so it gets the lowest bitrate and frame rate any of
 /// their links can take (a link that can't keep up would otherwise lose
 /// packets, ask for keyframes, and spoil the picture for everyone), and the
-/// LAN settings only while every link is on a LAN. Each browser is told the
-/// result. Ends when the stream's pipeline is torn down.
-fn spawn_rate_control(enc: EncCtl, peers: Arc<Mutex<Vec<Arc<RatePeer>>>>) {
+/// LAN settings only while every link is on a LAN; browsers on str0m have
+/// their say too (`SharedEncoder`). Each browser is told the result. Ends when the stream's pipeline is torn down.
+fn spawn_rate_control(shared: Arc<SharedEncoder>, peers: Arc<Mutex<Vec<Arc<RatePeer>>>>) {
     let spawned = std::thread::Builder::new().name("rate".into()).spawn(move || {
         let mut links: std::collections::HashMap<String, Link> = std::collections::HashMap::new();
-        let mut applied = rate::Controller::new(MIN_KBPS, enc.max_kbps).target_kbps();
+        let enc = &shared.ctl;
         let mut audio_loss = AUDIO_START_LOSS_PCT;
-        let mut cur_fps = enc.fps;
-        let mut sliced = false;
         let can_go_faster = enc.fast_fps > enc.fps || enc.fast_max_kbps > enc.max_kbps;
         let can_boost = enc.boost_fps > enc.fps || enc.boost_max_kbps > enc.max_kbps;
         let open = |dc: &WebRTCDataChannel| dc.ready_state() == gst_webrtc::WebRTCDataChannelState::Open;
         for n in 1u64.. {
             std::thread::sleep(std::time::Duration::from_millis(1000 / PROBES_PER_TICK as u64));
-            let Some(encoder) = enc.encoder() else { return };
+            if enc.encoder().is_none() {
+                return;
+            }
             let list: Vec<Arc<RatePeer>> = peers.lock().unwrap().clone();
             for p in &list {
                 if open(&p.probe) {
@@ -925,26 +953,17 @@ fn spawn_rate_control(enc: EncCtl, peers: Arc<Mutex<Vec<Arc<RatePeer>>>>) {
                 link.prev_sent = fb.sent;
                 wants.push((p, Want { target, fps: want_fps, fast: link.fast.is_on(), loss }, rtt));
             }
+            if list.is_empty() {
+                shared.ask(Transport::Webrtcbin, None);
+            }
             if wants.is_empty() {
                 continue;
             }
-            let target = wants.iter().map(|w| w.1.target).min().unwrap_or(applied);
-            let fps = wants.iter().map(|w| w.1.fps).min().unwrap_or(cur_fps);
             // Every peer heard from, and all on a LAN.
             let lan = wants.len() == list.len() && wants.iter().all(|w| w.1.fast);
             let loss = wants.iter().map(|w| w.1.loss).fold(0.0, f64::max);
-            if fps != cur_fps {
-                enc.set_fps(fps);
-                cur_fps = fps;
-            }
-            if let (true, true, Some(pipeline)) = (lan != sliced, enc.x264, enc.pipeline.upgrade()) {
-                // A LAN loses nothing: one slice per core is safe there.
-                match swap_x264(&pipeline, applied, enc.gop, lan) {
-                    Ok(()) => tracing::info!("x264: {}", if lan { "one slice per core" } else { "one slice, one thread" }),
-                    Err(e) => tracing::warn!("x264 swap failed: {e:#}"),
-                }
-                sliced = lan;
-            }
+            let (Some(kbps), Some(fps)) = (wants.iter().map(|w| w.1.target).min(), wants.iter().map(|w| w.1.fps).min()) else { continue };
+            let applied = shared.ask(Transport::Webrtcbin, Some(Ask { kbps, fps, lan }));
             // Audio shares the paths, so the worst video loss is its loss too.
             let pct = audio_loss_pct(loss);
             if pct != audio_loss {
@@ -952,12 +971,6 @@ fn spawn_rate_control(enc: EncCtl, peers: Arc<Mutex<Vec<Arc<RatePeer>>>>) {
                     a.set_property("packet-loss-percentage", pct);
                 }
                 audio_loss = pct;
-            }
-            let encoder = enc.encoder().unwrap_or(encoder);
-            if target != applied {
-                encoder.set_property("bitrate", target * 1000 / enc.unit);
-                tracing::debug!("bitrate {applied} -> {target} kbps (loss {:.1}%)", loss * 100.0);
-                applied = target;
             }
             for (p, w, rtt) in &wants {
                 if !open(&p.report) {
@@ -1131,14 +1144,17 @@ fn create_dc(webrtc: &gst::Element, label: &str, opts: Option<gst::Structure>) -
 }
 
 /// What a browser is told when its "input" channel opens.
-fn wire_greeting(input: &DataChan, sid: &str, links: &Links, stream: &Stream) {
+fn wire_greeting(input: &DataChan, sid: &str, links: &Links, stream: &Stream, transport: Transport) {
     let latest = links.cursor.clone();
     let room = links.room.clone();
-    let (sid, audio, encoder) = (sid.to_string(), stream.audio, stream.encoder_name);
+    // str0m carries no sound yet.
+    let audio = stream.audio && transport == Transport::Webrtcbin;
+    let (sid, encoder) = (sid.to_string(), stream.encoder_name);
     let pipeline = stream.pipeline.downgrade();
     input.on_open(move |dc| {
         // What this agent understands beyond keys and clicks.
-        dc.send(&json!({ "t": "caps", "text": true, "audio": audio, "view": true, "control": true, "encoder": encoder }).to_string());
+        let caps = json!({ "t": "caps", "text": true, "audio": audio, "view": true, "control": true, "encoder": encoder, "transport": transport.name() });
+        dc.send(&caps.to_string());
         // Negotiated by now: no sound until the browser asks.
         if let Some(gate) = pipeline.upgrade().and_then(|p| p.by_name(&format!("agate-{sid}"))) {
             gate.set_property("drop", true);

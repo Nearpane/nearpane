@@ -152,7 +152,7 @@ enum Cmd {
         display: Option<String>,
         #[arg(long, value_enum, default_value_t = Encoder::Auto)]
         encoder: Encoder,
-        /// What carries the stream. str0m is being built: direct connections
+        /// What carries the stream to a new session. str0m is being built: direct connections
         /// only (no STUN or TURN relay), no sound.
         #[arg(long, value_enum, default_value_t = Transport::Webrtcbin)]
         transport: Transport,
@@ -1205,6 +1205,13 @@ impl Agent<'_> {
         }
     }
 
+    /// The transport a new session gets. The one place that decides: a choice
+    /// per desktop from the dashboard, or going back to webrtcbin for a browser
+    /// that str0m couldn't reach, belongs here.
+    fn transport_for(&self, _sid: &str) -> Transport {
+        self.opts.transport
+    }
+
     /// Start the stream for an authenticated session.
     fn start_stream(&mut self, sid: &str) {
         let sid = sid.to_string();
@@ -1212,11 +1219,12 @@ impl Agent<'_> {
         let ice = self.sessions[&sid].ice.clone();
         // The offer is MACed with this session's handshake key.
         let links = Links { key, ..self.links.clone() };
-        match Peer::start(&sid, &self.opts, &ice, &links) {
+        let transport = self.transport_for(&sid);
+        match media::start_peer(transport, &sid, &self.opts, &ice, &links) {
             Ok(peer) => {
                 let first = self.active().next().is_none();
                 let sess = self.sessions.get_mut(&sid).unwrap();
-                tracing::info!("[{sid}] authenticated; streaming to {}", sess.who);
+                tracing::info!("[{sid}] authenticated; streaming to {} over {}", sess.who, transport.name());
                 self.links.room.join(&sid, &sess.who, peer.chans().clone());
                 sess.state = State::Active(peer);
                 sess.viewer = ipc::Viewer {

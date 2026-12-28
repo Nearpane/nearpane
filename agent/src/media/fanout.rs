@@ -1,59 +1,19 @@
-//! The stream's side of the str0m transport (`--transport str0m`): encoded
-//! pictures leave the pipeline once, at the element "rtcout", and go to every
-//! browser's `rtc::Peer`.
+//! The stream's side of the str0m transport: encoded pictures are read off the
+//! pipeline once, on their way into rtph264pay, and go to every browser's
+//! `rtc::Peer`. With no browser on str0m it does nothing.
 //!
-//!   capture -> videoconvert -> H.264 encoder -> h264parse -> "rtcout" => peers
+//!   capture -> videoconvert -> H.264 encoder -> h264parse -> rtph264pay -> ...
+//!                                                         `=> str0m peers
 //!
 //! No sound yet: browsers are told so in "caps".
 
 use super::*;
-use crate::rtc::{self, Feed, Frame};
+use super::annexb::{Layout, Packer};
+use crate::rtc::{self, Feed, Frame, Health};
 use std::time::{Duration, Instant};
 
-/// One browser, on either transport.
-pub enum Peer {
-    Gst(GstPeer),
-    Rtc(RtcPeer),
-}
-
-impl Peer {
-    pub fn start(sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Self> {
-        Ok(match opts.transport {
-            Transport::Webrtcbin => Self::Gst(GstPeer::start(sid, opts, ice, links)?),
-            Transport::Str0m => Self::Rtc(RtcPeer::start(sid, opts, links)?),
-        })
-    }
-    /// Media and data flow between the two ends (ICE and DTLS are up): the
-    /// session no longer needs the signaling server.
-    pub fn connected(&self) -> bool {
-        match self {
-            Self::Gst(p) => p.connected(),
-            Self::Rtc(p) => p.peer.connected(),
-        }
-    }
-    pub fn set_answer(&self, sdp: &str) -> Result<()> {
-        match self {
-            Self::Gst(p) => p.set_answer(sdp),
-            Self::Rtc(p) => p.peer.set_answer(sdp),
-        }
-    }
-    pub fn add_ice(&self, mline: u32, candidate: &str) {
-        match self {
-            Self::Gst(p) => p.add_ice(mline, candidate),
-            // Everything shares one transport, so the line doesn't matter.
-            Self::Rtc(p) if !candidate.is_empty() => p.peer.add_ice(candidate),
-            Self::Rtc(_) => {}
-        }
-    }
-    pub fn chans(&self) -> &Channels<DataChan> {
-        match self {
-            Self::Gst(p) => &p.chans,
-            Self::Rtc(p) => &p.chans,
-        }
-    }
-}
-
-pub struct RtcPeer {
+/// One browser on str0m.
+pub(super) struct RtcPeer {
     sid: String,
     peer: rtc::Peer,
     chans: Channels<DataChan>,
@@ -62,9 +22,9 @@ pub struct RtcPeer {
 }
 
 impl RtcPeer {
-    fn start(sid: &str, opts: &MediaOpts, links: &Links) -> Result<Self> {
+    pub(super) fn start(sid: &str, opts: &MediaOpts, links: &Links) -> Result<Self> {
         let stream = Stream::shared(opts, links)?;
-        let fanout = stream.fanout.clone().context("the stream runs on the other transport")?;
+        let fanout = stream.fanout.clone();
         let peer = rtc::Peer::new();
         let chan = |i: usize| DataChan::Rtc(peer.chans[i].clone());
         let chans = Channels { input: chan(rtc::INPUT), mouse: chan(rtc::MOUSE), file: chan(rtc::FILE) };
@@ -80,7 +40,7 @@ impl RtcPeer {
         for dc in [&chans.input, &chans.mouse] {
             wire_data_channel(dc, sid, links, opts, &viewer.pinger, &stream, &viewer.view, &viewer.said_bye);
         }
-        wire_greeting(&chans.input, sid, links, &stream);
+        wire_greeting(&chans.input, sid, links, &stream, Transport::Str0m);
         fanout.viewers.lock().unwrap().push(viewer.clone());
         // From here on, dropping it takes it off the stream again.
         let mut me = Self { sid: sid.to_string(), peer, chans, stream };
@@ -118,11 +78,27 @@ impl RtcPeer {
     }
 }
 
+impl Connection for RtcPeer {
+    fn connected(&self) -> bool {
+        self.peer.connected()
+    }
+    fn set_answer(&self, sdp: &str) -> Result<()> {
+        self.peer.set_answer(sdp)
+    }
+    /// Everything shares one transport, so the line doesn't matter.
+    fn add_ice(&self, _mline: u32, candidate: &str) {
+        if !candidate.is_empty() {
+            self.peer.add_ice(candidate);
+        }
+    }
+    fn chans(&self) -> &Channels<DataChan> {
+        &self.chans
+    }
+}
+
 impl Drop for RtcPeer {
     fn drop(&mut self) {
-        if let Some(f) = &self.stream.fanout {
-            f.viewers.lock().unwrap().retain(|v| v.sid != self.sid);
-        }
+        self.stream.fanout.viewers.lock().unwrap().retain(|v| v.sid != self.sid);
         tracing::debug!("[{}] off the stream", self.sid);
     }
 }
@@ -178,26 +154,34 @@ struct Last {
     at: gst::ClockTime,
 }
 
-#[derive(Default)]
 pub(super) struct Fanout {
     viewers: Mutex<Vec<Arc<Viewer>>>,
+    /// The browsers on webrtcbin: they need the encoder to go on.
+    others: Arc<Mutex<Vec<Arc<RatePeer>>>>,
     pipeline: gst::glib::WeakRef<gst::Pipeline>,
     /// `Stream::wake`: a keyframe needs a picture, also on a still screen.
     wake: Mutex<Option<Arc<AtomicBool>>>,
     key: Mutex<KeyTimer>,
     last: Mutex<Option<Last>>,
+    packer: Mutex<Packer>,
 }
 
-/// The pipeline after the encoder.
-pub(super) const TAIL: &str = "h264parse config-interval=-1 \
-     ! video/x-h264,stream-format=byte-stream,alignment=au \
-     ! fakesink name=rtcout sync=false async=false enable-last-sample=false";
-
 impl Fanout {
+    pub(super) fn new(pipeline: &gst::Pipeline, others: Arc<Mutex<Vec<Arc<RatePeer>>>>) -> Self {
+        Self {
+            viewers: Mutex::default(),
+            others,
+            pipeline: pipeline.downgrade(),
+            wake: Mutex::default(),
+            key: Mutex::default(),
+            last: Mutex::default(),
+            packer: Mutex::default(),
+        }
+    }
+
     /// Hook up to the pipeline. Before `skip_still_frames`: a frame skipped
     /// here must not count there as shown.
     pub(super) fn attach(self: &Arc<Self>, pipeline: &gst::Pipeline) -> Result<()> {
-        self.pipeline.set(Some(pipeline));
         let convert = pipeline.by_name("convert").and_then(|c| c.static_pad("sink")).context("videoconvert missing")?;
         let me = Arc::downgrade(self);
         convert.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
@@ -209,7 +193,7 @@ impl Fanout {
             info.flow_res = Ok(gst::FlowSuccess::Ok);
             gst::PadProbeReturn::Handled
         });
-        let out = pipeline.by_name("rtcout").and_then(|s| s.static_pad("sink")).context("rtcout missing")?;
+        let out = pipeline.by_name("pay").and_then(|s| s.static_pad("sink")).context("rtph264pay missing")?;
         let me = Arc::downgrade(self);
         out.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
             if let (Some(f), Some(buf)) = (me.upgrade(), info.buffer()) {
@@ -225,23 +209,47 @@ impl Fanout {
     }
 
     fn hold(&self) -> bool {
-        rtc::hold_encoder(self.viewers.lock().unwrap().iter().filter(|v| v.feed.connected()).map(|v| v.feed.health()))
+        let viewers = self.viewers.lock().unwrap();
+        if viewers.is_empty() {
+            return false;
+        }
+        let others = (!self.others.lock().unwrap().is_empty()).then_some(Health::Good);
+        rtc::hold_encoder(viewers.iter().filter(|v| v.feed.connected()).map(|v| v.feed.health()).chain(others))
     }
 
     fn send(&self, pad: &gst::Pad, buf: &gst::BufferRef) {
-        let Some(pts) = buf.pts() else { return };
+        let viewers = self.viewers.lock().unwrap();
+        if viewers.is_empty() {
+            return;
+        }
+        let Some(frame) = self.frame(pad, buf) else { return };
+        let frame = Arc::new(frame);
+        for v in viewers.iter() {
+            v.feed.push(&frame);
+        }
+    }
+
+    /// The encoded picture in `buf`, as str0m takes it.
+    fn frame(&self, pad: &gst::Pad, buf: &gst::BufferRef) -> Option<Frame> {
+        let pts = buf.pts()?;
         // RTP time follows running time, as in the clock message.
         let at = pad
             .sticky_event::<gst::event::Segment>(0)
             .and_then(|s| s.segment().downcast_ref::<gst::ClockTime>().and_then(|s| s.to_running_time(pts)))
             .unwrap_or(pts);
+        let caps = pad.current_caps()?;
+        let caps = caps.structure(0)?;
+        let config = caps.get::<gst::Buffer>("codec_data").ok();
+        let config = config.as_ref().and_then(|b| b.map_readable().ok());
+        let layout = match caps.get::<&str>("stream-format") {
+            Ok("byte-stream") => Layout::AnnexB,
+            _ => Layout::Avc(config.as_ref().map(|c| c.as_slice())),
+        };
+        let key = !buf.flags().contains(gst::BufferFlags::DELTA_UNIT);
+        let data = self.packer.lock().unwrap().pack(&buf.map_readable().ok()?, layout, key);
         let rtp = rtp_time(at);
-        let Ok(map) = buf.map_readable() else { return };
-        let frame = Arc::new(Frame { data: Arc::from(map.as_slice()), rtp, key: !buf.flags().contains(gst::BufferFlags::DELTA_UNIT) });
         *self.last.lock().unwrap() = Some(Last { rtp, at });
-        for v in self.viewers.lock().unwrap().iter() {
-            v.feed.push(&frame);
-        }
+        Some(Frame { data: data.into(), rtp, key })
     }
 
     fn request_key(&self) {
@@ -251,7 +259,7 @@ impl Fanout {
     }
 
     fn force_key(&self) {
-        let Some(out) = self.pipeline.upgrade().and_then(|p| p.by_name("rtcout")).and_then(|s| s.static_pad("sink")) else { return };
+        let Some(out) = self.pipeline.upgrade().and_then(|p| p.by_name("pay")).and_then(|s| s.static_pad("sink")) else { return };
         out.push_event(gst::event::CustomUpstream::new(gst::Structure::builder("GstForceKeyUnit").field("all-headers", true).build()));
         if let Some(w) = &*self.wake.lock().unwrap() {
             w.store(true, Relaxed);
@@ -273,19 +281,20 @@ impl Fanout {
     /// Like `spawn_rate_control`, with str0m's bandwidth estimate in place of
     /// our own controller's target. That one runs along as the judge of the
     /// link (`Verdict`), for the LAN and boost modes.
-    pub(super) fn spawn_rate_control(self: &Arc<Self>, enc: EncCtl) {
+    pub(super) fn spawn_rate_control(self: &Arc<Self>, enc: Arc<SharedEncoder>) {
         let me = self.clone();
         let spawned = std::thread::Builder::new().name("rate".into()).spawn(move || {
             let mut rc = RateControl {
-                applied: rate::Controller::new(MIN_KBPS, enc.max_kbps).target_kbps(),
-                fps: enc.fps,
-                sliced: false,
+                asked: 0,
+                applied: 0,
                 links: Default::default(),
                 enc,
             };
             for n in 1u64.. {
                 std::thread::sleep(Duration::from_millis(1000 / PROBES_PER_TICK as u64));
-                let Some(encoder) = rc.enc.encoder() else { return };
+                if rc.enc.ctl.encoder().is_none() {
+                    return;
+                }
                 let mut viewers: Vec<Arc<Viewer>> = me.viewers.lock().unwrap().iter().filter(|v| v.feed.connected()).cloned().collect();
                 for v in viewers.iter().filter(|v| v.chans.mouse.open()) {
                     v.chans.mouse.send(&json!({ "t": "ping", "ts": v.pinger.now_ms() }).to_string());
@@ -299,7 +308,7 @@ impl Fanout {
                 if full {
                     rc.judge(&viewers);
                 }
-                rc.set_bitrate(&encoder, &viewers);
+                rc.ask(&viewers);
                 if full {
                     rc.report(&me, &viewers);
                 }
@@ -345,17 +354,18 @@ struct RtcLink {
 }
 
 struct RateControl {
-    enc: EncCtl,
+    enc: Arc<SharedEncoder>,
     links: std::collections::HashMap<String, RtcLink>,
+    /// The bitrate last asked for, and what the encoder then got (less, if
+    /// the browsers on webrtcbin can't take as much).
+    asked: u32,
     applied: u32,
-    fps: u32,
-    sliced: bool,
 }
 
 impl RateControl {
     /// Once a second: what each link allows.
     fn judge(&mut self, viewers: &[Arc<Viewer>]) {
-        let enc = &self.enc;
+        let enc = &self.enc.ctl;
         self.links.retain(|sid, _| viewers.iter().any(|v| &v.sid == sid));
         for v in viewers {
             let sid = &v.sid;
@@ -420,34 +430,24 @@ impl RateControl {
                 st.nacks
             );
         }
-        let Some(fps) = self.links.values().map(|l| l.fps).min() else { return };
-        if fps != self.fps {
-            enc.set_fps(fps);
-            self.fps = fps;
-        }
-        // One slice per core only while every link is a LAN (`x264_launch`).
-        let lan = self.links.values().all(|l| l.fast.is_on());
-        if let (true, true, Some(pipeline)) = (lan != self.sliced, enc.x264, enc.pipeline.upgrade()) {
-            match swap_x264(&pipeline, self.applied, enc.gop, lan) {
-                Ok(()) => tracing::info!("x264: {}", if lan { "one slice per core" } else { "one slice, one thread" }),
-                Err(e) => tracing::warn!("x264 swap failed: {e:#}"),
-            }
-            self.sliced = lan;
-        }
     }
 
     /// All share one encoder: it gets what the slowest link can take.
-    fn set_bitrate(&mut self, encoder: &gst::Element, viewers: &[Arc<Viewer>]) {
-        let max = |v: &Viewer| self.links.get(&v.sid).map_or(self.enc.max_kbps, |l| l.max_kbps);
-        let Some(target) = viewers.iter().map(|v| want_kbps(v.feed.estimate_kbps(), v.feed.backlog(), max(v))).min() else { return };
-        // The estimate moves all the time; the encoder needn't for 2%.
-        if target.abs_diff(self.applied) * 50 > self.applied {
-            // `judge` may just have replaced it.
-            let encoder = self.enc.encoder().unwrap_or_else(|| encoder.clone());
-            encoder.set_property("bitrate", target * 1000 / self.enc.unit);
-            tracing::debug!("bitrate {} -> {target} kbps", self.applied);
-            self.applied = target;
+    fn ask(&mut self, viewers: &[Arc<Viewer>]) {
+        if viewers.is_empty() {
+            self.applied = self.enc.ask(Transport::Str0m, None);
+            return;
         }
+        // Nobody judged yet: within a second.
+        let Some(fps) = self.links.values().map(|l| l.fps).min() else { return };
+        let max = |v: &Viewer| self.links.get(&v.sid).map_or(self.enc.ctl.max_kbps, |l| l.max_kbps);
+        let Some(kbps) = viewers.iter().map(|v| want_kbps(v.feed.estimate_kbps(), v.feed.backlog(), max(v))).min() else { return };
+        // The estimate moves all the time; the encoder needn't for 2%.
+        if kbps.abs_diff(self.asked) * 50 > self.asked {
+            self.asked = kbps;
+        }
+        let lan = self.links.values().all(|l| l.fast.is_on());
+        self.applied = self.enc.ask(Transport::Str0m, Some(Ask { kbps: self.asked, fps, lan }));
     }
 
     fn report(&self, fanout: &Fanout, viewers: &[Arc<Viewer>]) {
@@ -506,42 +506,46 @@ mod tests {
         assert_eq!(rtp_time(gst::ClockTime::from_seconds(400_000)), 36_000_000_000);
     }
 
-    /// The real pipeline tail: what comes out is what the peers need.
+    /// The end of the real pipeline, whichever form of H.264 it settles on:
+    /// what comes out is what the peers need.
     #[test]
     fn frames_leave_the_pipeline_whole() {
         gst::init().unwrap();
         if gst::ElementFactory::find("x264enc").is_none() {
             return;
         }
-        let desc = format!(
-            "videotestsrc is-live=true num-buffers=40 ! video/x-raw,width=320,height=240,framerate=30/1 \
-             ! videoconvert name=convert ! x264enc name=enc tune=zerolatency speed-preset=ultrafast key-int-max=1000 ! {TAIL}"
-        );
-        let pipeline = gst::parse::launch(&desc).unwrap().downcast::<gst::Pipeline>().unwrap();
-        let fanout = Arc::new(Fanout::default());
-        fanout.attach(&pipeline).unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let s = seen.clone();
-        pipeline.by_name("rtcout").unwrap().static_pad("sink").unwrap().add_probe(gst::PadProbeType::BUFFER, move |_, i| {
-            let b = i.buffer().unwrap();
-            let map = b.map_readable().unwrap();
-            let kinds: Vec<u8> = map.windows(4).filter(|w| w[..3] == [0, 0, 1]).map(|w| w[3] & 31).collect();
-            s.lock().unwrap().push((!b.flags().contains(gst::BufferFlags::DELTA_UNIT), kinds));
-            gst::PadProbeReturn::Ok
-        });
-        pipeline.set_state(gst::State::Playing).unwrap();
-        std::thread::sleep(MS(600));
-        fanout.request_key();
-        let bus = pipeline.bus().unwrap();
-        let end = bus.timed_pop_filtered(gst::ClockTime::from_seconds(10), &[gst::MessageType::Eos, gst::MessageType::Error]);
-        assert!(matches!(end.unwrap().view(), gst::MessageView::Eos(_)));
-        pipeline.set_state(gst::State::Null).unwrap();
-        let seen = seen.lock().unwrap();
-        let keys: Vec<_> = seen.iter().filter(|f| f.0).collect();
-        assert_eq!((seen.len(), keys.len()), (40, 2), "one keyframe to start with, one asked for");
-        for k in keys {
-            assert!(k.1.contains(&7) && k.1.contains(&8) && k.1.contains(&5), "parameter sets with each keyframe: {:?}", k.1);
+        for form in ["", "! video/x-h264,stream-format=avc,alignment=au", "! video/x-h264,stream-format=byte-stream,alignment=au"] {
+            let desc = format!(
+                "videotestsrc is-live=true num-buffers=40 ! video/x-raw,width=320,height=240,framerate=30/1 \
+                 ! videoconvert name=convert ! x264enc name=enc tune=zerolatency speed-preset=ultrafast key-int-max=1000 \
+                 ! h264parse {form} ! rtph264pay name=pay ! fakesink sync=false"
+            );
+            let pipeline = gst::parse::launch(&desc).unwrap().downcast::<gst::Pipeline>().unwrap();
+            let fanout = Arc::new(Fanout::new(&pipeline, Arc::default()));
+            fanout.attach(&pipeline).unwrap();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let (s, f) = (seen.clone(), fanout.clone());
+            pipeline.by_name("pay").unwrap().static_pad("sink").unwrap().add_probe(gst::PadProbeType::BUFFER, move |pad, i| {
+                let frame = f.frame(pad, i.buffer().unwrap()).unwrap();
+                let kinds: Vec<u8> = frame.data.windows(4).filter(|w| w[..3] == [0, 0, 1]).map(|w| w[3] & 31).collect();
+                s.lock().unwrap().push((frame.key, kinds));
+                gst::PadProbeReturn::Ok
+            });
+            pipeline.set_state(gst::State::Playing).unwrap();
+            std::thread::sleep(MS(600));
+            fanout.request_key();
+            let bus = pipeline.bus().unwrap();
+            let end = bus.timed_pop_filtered(gst::ClockTime::from_seconds(10), &[gst::MessageType::Eos, gst::MessageType::Error]);
+            assert!(matches!(end.unwrap().view(), gst::MessageView::Eos(_)));
+            pipeline.set_state(gst::State::Null).unwrap();
+            let seen = seen.lock().unwrap();
+            let keys: Vec<_> = seen.iter().filter(|f| f.0).collect();
+            assert_eq!((seen.len(), keys.len()), (40, 2), "{form}: one keyframe to start with, one asked for");
+            for k in keys {
+                assert!(k.1.contains(&7) && k.1.contains(&8) && k.1.contains(&5), "{form}: parameter sets with each keyframe: {:?}", k.1);
+            }
+            assert!(seen.iter().filter(|f| !f.0).all(|f| f.1.contains(&1)), "{form}");
+            assert!(fanout.last.lock().unwrap().is_some_and(|l| l.rtp > 90_000));
         }
-        assert!(fanout.last.lock().unwrap().is_some_and(|l| l.rtp > 90_000));
     }
 }
