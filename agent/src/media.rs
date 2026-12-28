@@ -158,8 +158,6 @@ impl Stream {
     fn start(opts: &MediaOpts, links: &Links) -> Result<Self> {
         CAPTURED.store(true, Relaxed);
         let EncoderDesc { launch: enc, format: fmt, unit: bitrate_unit, name: encoder_name, hardware } = encoder_desc(opts)?;
-        // Long GOP (10 s at the fastest rate); browsers request keyframes via PLI when needed.
-        let gop = opts.fast_fps.max(opts.fps) * 10;
         // Nothing past the converter may hold a capture buffer, so the queue
         // comes after it. ximagesrc's buffers are shared memory tied to its X
         // connection; restarting it for a resize opens a new one, and a buffer
@@ -192,7 +190,6 @@ impl Stream {
              ! tee name=vtee allow-not-linked=true{audio_branch}",
             src = opts.desktop.capture_source(),
             fps = opts.fps,
-            enc = enc.replace("{gop}", &gop.to_string()),
         );
         tracing::debug!("pipeline: {desc}");
         tracing::info!("encoding with {encoder_name}");
@@ -268,7 +265,6 @@ impl Stream {
         let enc = EncCtl {
             pipeline: pipeline.downgrade(),
             x264: enc.factory().is_some_and(|f| f.name() == "x264enc"),
-            gop,
             unit: bitrate_unit,
             max_kbps: opts.bitrate_kbps,
             fps_caps: fps_caps.downgrade(),
@@ -700,8 +696,6 @@ struct EncCtl {
     pipeline: gst::glib::WeakRef<gst::Pipeline>,
     /// The encoder is x264, which a LAN switches to one slice per core.
     x264: bool,
-    /// Keyframe interval in frames.
-    gop: u32,
     /// Bits per second per unit of the encoder's `bitrate` property.
     unit: u32,
     max_kbps: u32,
@@ -925,7 +919,7 @@ fn spawn_rate_control(enc: EncCtl, peers: Arc<Mutex<Vec<Arc<RatePeer>>>>) {
             }
             if let (true, true, Some(pipeline)) = (lan != sliced, enc.x264, enc.pipeline.upgrade()) {
                 // A LAN loses nothing: one slice per core is safe there.
-                match swap_x264(&pipeline, applied, enc.gop, lan) {
+                match swap_x264(&pipeline, applied, lan) {
                     Ok(()) => tracing::info!("x264: {}", if lan { "one slice per core" } else { "one slice, one thread" }),
                     Err(e) => tracing::warn!("x264 swap failed: {e:#}"),
                 }
@@ -1312,23 +1306,31 @@ fn wire_data_channel(
     });
 }
 
+/// x264's "infinite" keyframe interval (X264_KEYINT_MAX_INFINITE).
+///
+/// Encoders don't send keyframes on a timer (or as rarely as they allow, see
+/// `hwenc`): each one adds traffic, and nothing needs it. A viewer that joins gets one (`Peer::start`),
+/// a browser that lost the picture asks for one (PLI, passed up to the encoder
+/// by webrtcbin), and a new size or frame rate restarts the encoder with one.
+const X264_NO_GOP: u32 = 1 << 30;
+
 /// The x264 element. `sliced`: one slice per core (threads encode parts of
 /// one frame, so no added delay) for a LAN, where nothing is lost; one slice
 /// and one thread otherwise (see `encoder_desc` for why).
-fn x264_launch(kbps: u32, gop: &str, sliced: bool) -> String {
+fn x264_launch(kbps: u32, sliced: bool) -> String {
     let threads = if sliced { "sliced-threads=true threads=0" } else { "sliced-threads=false threads=1" };
-    format!("x264enc name=enc tune=zerolatency speed-preset=ultrafast {threads} bitrate={kbps} vbv-buf-capacity=150 key-int-max={gop} bframes=0")
+    format!("x264enc name=enc tune=zerolatency speed-preset=ultrafast {threads} bitrate={kbps} vbv-buf-capacity=150 key-int-max={X264_NO_GOP} bframes=0")
 }
 
 /// Replace the running x264 encoder with one set for `sliced` (see
 /// `x264_launch`), between the queue and the caps after it, without stopping
 /// the stream: data is held at the queue while the elements change, the new
 /// encoder starts with a keyframe.
-fn swap_x264(pipeline: &gst::Pipeline, kbps: u32, gop: u32, sliced: bool) -> Result<()> {
+fn swap_x264(pipeline: &gst::Pipeline, kbps: u32, sliced: bool) -> Result<()> {
     let old = pipeline.by_name("enc").context("no encoder")?;
     let upstream = old.static_pad("sink").and_then(|p| p.peer()).context("encoder not linked")?;
     let downstream = old.static_pad("src").and_then(|p| p.peer()).context("encoder not linked")?;
-    let new = gst::parse::launch(&x264_launch(kbps, &gop.to_string(), sliced))?;
+    let new = gst::parse::launch(&x264_launch(kbps, sliced))?;
     let pipeline = pipeline.clone();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     upstream.add_probe(gst::PadProbeType::BLOCK_DOWNSTREAM, move |pad, _| {
@@ -1353,7 +1355,7 @@ fn swap_x264(pipeline: &gst::Pipeline, kbps: u32, gop: u32, sliced: bool) -> Res
 
 /// The encoder part of the pipeline.
 struct EncoderDesc {
-    /// Launch fragment; `{gop}` still to fill in.
+    /// Launch fragment.
     launch: String,
     /// Raw format(s) it takes.
     format: &'static str,
@@ -1371,7 +1373,7 @@ fn encoder_desc(opts: &MediaOpts) -> Result<EncoderDesc> {
     let kbps = rate::Controller::new(MIN_KBPS, opts.bitrate_kbps).target_kbps();
     if opts.encoder == Encoder::Auto {
         if let Some(hw) = crate::hwenc::pick() {
-            let launch = format!("{} ! {}", crate::hwenc::fragment(&hw, kbps, "{gop}"), crate::hwenc::CAPS);
+            let launch = format!("{} ! {}", crate::hwenc::fragment(&hw, kbps), crate::hwenc::CAPS);
             return Ok(EncoderDesc { launch, format: "NV12", unit: 1000, name: hw.element, hardware: true });
         }
     }
@@ -1383,7 +1385,7 @@ fn encoder_desc(opts: &MediaOpts) -> Result<EncoderDesc> {
     };
     let (launch, format, unit, name) = match enc {
         Encoder::Openh264 => (
-            format!("openh264enc name=enc usage-type=screen complexity=low rate-control=bitrate bitrate={} gop-size={{gop}}", kbps * 1000),
+            format!("openh264enc name=enc usage-type=screen complexity=low rate-control=bitrate bitrate={} gop-size=0", kbps * 1000),
             "I420",
             1,
             "openh264enc",
@@ -1402,14 +1404,14 @@ fn encoder_desc(opts: &MediaOpts) -> Result<EncoderDesc> {
             // packets. Costs encoding speed: 1080p in one thread, ~70 fps here.
             // On a LAN (no loss) the session switches to one slice per core
             // (`swap_x264`): see `x264_launch`.
-            format!("{} ! video/x-h264,profile=constrained-baseline", x264_launch(kbps, "{gop}", false)),
+            format!("{} ! video/x-h264,profile=constrained-baseline", x264_launch(kbps, false)),
             // NV12 too: GPU capture paths deliver it, and videoconvert then passes it through.
             "(string){I420,NV12}", // no spaces: parse::launch splits on them
             1000,
             "x264enc",
         ),
-        Encoder::Va => (format!("vah264enc name=enc rate-control=cbr bitrate={kbps} key-int-max={{gop}} b-frames=0"), "NV12", 1000, "vah264enc"),
-        Encoder::Nvenc => (format!("nvh264enc name=enc bitrate={kbps} gop-size={{gop}} zerolatency=true bframes=0"), "NV12", 1000, "nvh264enc"),
+        Encoder::Va => (format!("vah264enc name=enc rate-control=cbr bitrate={kbps} key-int-max=1024 b-frames=0"), "NV12", 1000, "vah264enc"),
+        Encoder::Nvenc => (format!("nvh264enc name=enc bitrate={kbps} gop-size=-1 zerolatency=true bframes=0"), "NV12", 1000, "nvh264enc"),
         Encoder::Auto | Encoder::Software => unreachable!(),
     };
     Ok(EncoderDesc { launch, format, unit, name, hardware: false })
