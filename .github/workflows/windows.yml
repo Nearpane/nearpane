@@ -26,7 +26,7 @@ jobs:
       # Older releases move off the download server; keep this current.
       GST_VERSION: '1.26.11'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Build number = commit time, so later commits always count as newer.
       - name: Build number
@@ -90,7 +90,7 @@ jobs:
 
       # Only a convenience (the build of a branch): when the account's artifact
       # storage is full, publishing goes on without it.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
           retention-days: 7
