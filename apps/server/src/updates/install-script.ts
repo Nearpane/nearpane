@@ -1,6 +1,6 @@
 // The script behind `curl -fsSL https://<service>/install.sh | sudo bash`:
 // downloads this server's Linux agent, checks its SHA-256 and runs
-// `rdesk-agent install` with whatever options follow `bash -s --`.
+// `tabdoor-agent install` with whatever options follow `bash -s --`.
 
 const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
@@ -11,7 +11,7 @@ export function installScript(publicUrl: string, sha256: string): string {
 #   curl -fsSL ${publicUrl}/install.sh | sudo bash
 #   curl -fsSL ${publicUrl}/install.sh | sudo bash -s -- --user alice --token <token>
 #
-# Options are those of \`rdesk-agent install\`. A machine without a screen also
+# Options are those of \`tabdoor-agent install\`. A machine without a screen also
 # gets a light virtual desktop (XFCE); --no-desktop leaves that out.
 set -euo pipefail
 
@@ -29,7 +29,8 @@ fail() { echo "tabdoor: $*" >&2; exit 1; }
 # No X server and no login screen: nothing to share, so it needs a desktop.
 # One we installed before counts as ours, not as a screen.
 needs_desktop() {
-  [[ ! -e /etc/systemd/system/rdesk-xorg.service ]] || return 0
+  # (rdesk: its name before the rename to Tabdoor.)
+  [[ ! -e /etc/systemd/system/tabdoor-xorg.service && ! -e /etc/systemd/system/rdesk-xorg.service ]] || return 0
   ! compgen -G '/tmp/.X11-unix/X*' >/dev/null || return 1
   ! systemctl is-active --quiet display-manager.service 2>/dev/null
 }
@@ -64,11 +65,11 @@ main() {
   DIR="$(mktemp -d)"
   trap 'rm -rf "$DIR"' EXIT
   echo "==> Downloading the agent"
-  curl -fsSL -o "$DIR/rdesk-agent" "$SERVER/download/linux-x86_64" || fail "download failed"
-  echo "$SHA256  $DIR/rdesk-agent" | sha256sum -c --quiet || fail "the download is damaged, or a new version just came out: run the command again"
-  chmod +x "$DIR/rdesk-agent"
+  curl -fsSL -o "$DIR/tabdoor-agent" "$SERVER/download/linux-x86_64" || fail "download failed"
+  echo "$SHA256  $DIR/tabdoor-agent" | sha256sum -c --quiet || fail "the download is damaged, or a new version just came out: run the command again"
+  chmod +x "$DIR/tabdoor-agent"
   # Not the script itself on stdin: programs it runs could swallow the rest.
-  "$DIR/rdesk-agent" install --signal "$SIGNAL" "\${args[@]}" </dev/null
+  "$DIR/tabdoor-agent" install --signal "$SIGNAL" "\${args[@]}" </dev/null
 }
 
 main "$@"

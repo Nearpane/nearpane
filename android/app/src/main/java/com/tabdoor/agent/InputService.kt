@@ -1,4 +1,4 @@
-package com.rdesk.agent
+package com.tabdoor.agent
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
@@ -181,7 +181,7 @@ class InputService : AccessibilityService() {
     }
 
     companion object {
-        const val TAG = "rdesk"
+        const val TAG = "tabdoor"
 
         @Volatile
         var instance: InputService? = null

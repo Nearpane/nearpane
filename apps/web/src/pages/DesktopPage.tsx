@@ -435,7 +435,7 @@ function Sharing({ device: d }: { device: Device }) {
 
   if (d.info.access === 'link') {
     return (
-      <p className="text-sm text-muted-foreground">{fmt(t('desk.linkOnlyShare'), { cmd: <code>rdesk-agent access link-only</code> })}</p>
+      <p className="text-sm text-muted-foreground">{fmt(t('desk.linkOnlyShare'), { cmd: <code>tabdoor-agent access link-only</code> })}</p>
     );
   }
 

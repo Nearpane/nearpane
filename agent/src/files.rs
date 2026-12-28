@@ -2,7 +2,7 @@
 //!
 //! Browser -> remote: uploads (drag and drop, upload button) land in
 //! ~/Downloads. Pasted files go to a folder of their own under
-//! <cache dir>/rdesk/paste, and the remote clipboard then holds them as files, so
+//! <cache dir>/tabdoor/paste, and the remote clipboard then holds them as files, so
 //! pasting in a file manager copies them to where you paste.
 //!
 //! Remote -> browser: copying files on the remote (the clipboard then holds a
@@ -174,7 +174,7 @@ impl Transfers {
             None => downloads_dir()?,
         };
         fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-        let part = dir.join(format!(".{name}.{id}.rdesk-part"));
+        let part = dir.join(format!(".{name}.{id}.tabdoor-part"));
         let file = File::create(&part).with_context(|| format!("create {}", part.display()))?;
         self.upload = Some(Upload { id, file, part, dir, name, size, got: 0, paste });
         Ok(())
@@ -338,7 +338,7 @@ fn paste_dir(batch: &str) -> Result<PathBuf> {
     if batch.is_empty() || batch.len() > 64 || !batch.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         bail!("bad paste id");
     }
-    let base = dirs::cache()?.join("rdesk").join("paste");
+    let base = dirs::app(&dirs::cache()?).join("paste");
     if let Ok(entries) = fs::read_dir(&base) {
         for e in entries.flatten() {
             let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > PASTE_KEEP);
@@ -390,7 +390,7 @@ mod tests {
 
     #[test]
     fn unique_names() {
-        let dir = std::env::temp_dir().join(format!("rdesk-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tabdoor-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         assert_eq!(unique_path(&dir, "a.txt"), dir.join("a.txt"));
         fs::write(dir.join("a.txt"), "").unwrap();

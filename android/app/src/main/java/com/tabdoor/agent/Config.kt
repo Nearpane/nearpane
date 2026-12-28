@@ -1,4 +1,4 @@
-package com.rdesk.agent
+package com.tabdoor.agent
 
 import android.content.Context
 
@@ -13,9 +13,9 @@ data class Config(
     val key: String,
     /** Proves to the server that this agent owns [deviceId] (it keeps only a hash). */
     val registerSecret: String,
-    /** Agent websocket base, e.g. wss://rdesk.example.com */
+    /** Agent websocket base, e.g. wss://tabdoor.example.com */
     val signalUrl: String,
-    /** Web client base, e.g. https://rdesk.example.com */
+    /** Web client base, e.g. https://tabdoor.example.com */
     val webUrl: String,
     /** Set once enrolled: the server's Ed25519 public key and workspace name. */
     val serverKey: String? = null,
@@ -44,7 +44,7 @@ data class Config(
         )
 
         /**
-         * What the user typed ("rdesk.example.com", "https://…", "wss://…")
+         * What the user typed ("tabdoor.example.com", "https://…", "wss://…")
          * as (signal URL, web URL). Null if it isn't a usable address.
          */
         fun serverUrls(input: String): Pair<String, String>? {
@@ -72,7 +72,7 @@ data class Config(
 
 /** Persists [Config] in private SharedPreferences. */
 class ConfigStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("rdesk-agent", Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext.getSharedPreferences("tabdoor-agent", Context.MODE_PRIVATE)
 
     @Synchronized
     fun load(): Config? {

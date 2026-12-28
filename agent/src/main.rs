@@ -1,4 +1,4 @@
-//! rdesk-agent: runs on the user's machine and serves its desktop to browsers
+//! tabdoor-agent: runs on the user's machine and serves its desktop to browsers
 //! over WebRTC. It only makes outbound connections (to the signaling server,
 //! and WebRTC/TURN), so the machine needs no open ports. OS-specific parts
 //! live behind `platform::Desktop` (Linux/X11 and Windows today).
@@ -44,9 +44,9 @@ use config::Config;
 use media::{Encoder, IceServer, Links, MediaOpts, Peer};
 
 #[derive(Parser)]
-#[command(name = "rdesk-agent", version, about = "Stream this machine's desktop to your browser")]
+#[command(name = "tabdoor-agent", version, about = "Stream this machine's desktop to your browser")]
 struct Cli {
-    /// Environment profile; each has its own config ($XDG_CONFIG_HOME/rdesk/<profile>.json)
+    /// Environment profile; each has its own config ($XDG_CONFIG_HOME/tabdoor/<profile>.json)
     /// and default service. Debug builds default to "dev", release builds to "prod".
     #[arg(long, global = true, env = "RDESK_PROFILE", default_value = DEFAULT_PROFILE)]
     profile: String,
@@ -64,7 +64,7 @@ struct Cli {
 enum Cmd {
     /// Create a device id and key, and print the connect link.
     Init {
-        /// Signaling server base URL, e.g. wss://rdesk.example.com
+        /// Signaling server base URL, e.g. wss://tabdoor.example.com
         /// (default: the profile's service; see `default_signal_url`).
         #[arg(long)]
         signal_url: Option<String>,
@@ -211,7 +211,7 @@ enum Cmd {
 const DEFAULT_PROFILE: &str = if cfg!(debug_assertions) { "dev" } else { "prod" };
 
 /// Production service URL, baked in at build time so end users never type it:
-///   RDESK_PROD_SIGNAL_URL=wss://rdesk.example.com cargo build --release
+///   RDESK_PROD_SIGNAL_URL=wss://tabdoor.example.com cargo build --release
 const PROD_SIGNAL_URL: Option<&str> = option_env!("RDESK_PROD_SIGNAL_URL");
 
 fn default_signal_url(profile: &str) -> Result<String> {
@@ -375,7 +375,7 @@ fn main() -> Result<()> {
             match (cfg.link_only, cfg.account.is_some()) {
                 (true, _) => println!("Link only: only the connect link works; the dashboard shows status but can't connect. Restart the agent."),
                 (false, true) => println!("Members of the account can connect from the dashboard (the link works too). Restart the agent."),
-                (false, false) => println!("Saved. This desktop isn't in an account yet (`rdesk-agent enroll <token>`), so only the link works."),
+                (false, false) => println!("Saved. This desktop isn't in an account yet (`tabdoor-agent enroll <token>`), so only the link works."),
             }
         }
         Cmd::Install(o) => install::install(o)?,
@@ -455,7 +455,7 @@ fn main() -> Result<()> {
             println!("{platform}: version {} build {} ({}), {} bytes", m.version, m.build, m.commit, m.size);
         }
         Cmd::Run { display, encoder, fps, bitrate_kbps, fast_fps, fast_bitrate_kbps, no_resize, no_console, session_child, session_cmd } => {
-            // Linux: a newer build may be waiting in ~/.local/share/rdesk/updates.
+            // Linux: a newer build may be waiting in ~/.local/share/tabdoor/updates.
             #[cfg(unix)]
             update::forward_to_staged();
             #[cfg(windows)]
@@ -542,7 +542,7 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str,
     };
 
     tracing::info!(
-        "rdesk-agent {} (build {}, {}); device {}; signaling {}",
+        "tabdoor-agent {} (build {}, {}); device {}; signaling {}",
         update::VERSION,
         update::build(),
         update::commit(),
@@ -1347,7 +1347,7 @@ impl Agent<'_> {
             }
             "error" if s("code") == "taken" => tracing::error!(
                 "the signaling server says another agent owns this device id; \
-                 if this config was copied from another machine, run `rdesk-agent init --force` for a new id"
+                 if this config was copied from another machine, run `tabdoor-agent init --force` for a new id"
             ),
             "client-joined" => {
                 if media::RESIZING.load(Relaxed) {

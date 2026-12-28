@@ -1,4 +1,4 @@
-package com.rdesk.agent
+package com.tabdoor.agent
 
 import android.Manifest
 import android.app.Activity
@@ -59,7 +59,7 @@ class MainActivity : Activity() {
         status = label("")
         label("Server", bold = true)
         server = EditText(this).apply {
-            hint = "https://rdesk.example.com"
+            hint = "https://tabdoor.example.com"
             inputType = InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_CLASS_TEXT
             setSingleLine()
             setText(store.load()?.webUrl ?: BuildConfig.DEFAULT_SERVER)
@@ -127,7 +127,7 @@ class MainActivity : Activity() {
 
     private fun save() {
         val urls = Config.serverUrls(server.text.toString())
-            ?: return Toast.makeText(this, "Enter the server address, e.g. https://rdesk.example.com", Toast.LENGTH_LONG).show()
+            ?: return Toast.makeText(this, "Enter the server address, e.g. https://tabdoor.example.com", Toast.LENGTH_LONG).show()
         val t = token.text.toString().trim()
         val enroll = if (t.isEmpty()) null else Config.checkToken(t)
             ?: return Toast.makeText(this, "That isn't a dashboard token (they start with rdt_)", Toast.LENGTH_LONG).show()

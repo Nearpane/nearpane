@@ -34,10 +34,10 @@ const SECRET = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
 const UPDATES = mkdtempSync(join(tmpdir(), 'rdesk-updates-'));
 writeFileSync(
   join(UPDATES, 'linux-x86_64.json'),
-  JSON.stringify({ platform: 'linux-x86_64', version: '0.2.0', build: 1_800_000_000, commit: 'abc1234', file: 'rdesk-agent-linux-x86_64', size: 3, sha256: '0'.repeat(64) }),
+  JSON.stringify({ platform: 'linux-x86_64', version: '0.2.0', build: 1_800_000_000, commit: 'abc1234', file: 'tabdoor-agent-linux-x86_64', size: 3, sha256: '0'.repeat(64) }),
 );
 writeFileSync(join(UPDATES, 'linux-x86_64.json.sig'), 'c2ln');
-writeFileSync(join(UPDATES, 'rdesk-agent-linux-x86_64'), 'new');
+writeFileSync(join(UPDATES, 'tabdoor-agent-linux-x86_64'), 'new');
 // A private-network server's CA (install-server.sh --lan): surrounding text is ignored.
 const CA_PEM = '-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----';
 writeFileSync(join(UPDATES, '.ca.crt'), `junk\n${CA_PEM}\nmore`);
@@ -547,7 +547,7 @@ test('updates: release files are served, behind desktops are flagged, admins can
   assert.equal(manifest.status, 200);
   assert.equal(manifest.headers.get('cache-control'), 'no-cache');
   assert.equal(((await manifest.json()) as { build: number }).build, 1_800_000_000);
-  assert.equal(await (await fetch(`${http}/updates/rdesk-agent-linux-x86_64`)).text(), 'new');
+  assert.equal(await (await fetch(`${http}/updates/tabdoor-agent-linux-x86_64`)).text(), 'new');
   assert.equal((await fetch(`${http}/updates/missing.json`)).status, 404, 'no index.html fallback');
   assert.equal((await fetch(`${http}/updates/../package.json`)).status, 404);
 
@@ -791,7 +791,7 @@ test('agents install from this server: downloads and the setup info', async () =
   const dl = await fetch(`${http}/download/linux-x86_64`);
   assert.equal(dl.status, 200);
   assert.equal(await dl.text(), 'new');
-  assert.match(dl.headers.get('content-disposition') ?? '', /rdesk-agent-linux-x86_64/);
+  assert.match(dl.headers.get('content-disposition') ?? '', /tabdoor-agent-linux-x86_64/);
   assert.equal((await fetch(`${http}/download/windows-x86_64`)).status, 404, 'no Windows build offered');
   for (const path of ['/install.sh', '/download/install.sh']) {
     const script = await fetch(`${http}${path}`);
@@ -808,7 +808,7 @@ test('agents install from this server: downloads and the setup info', async () =
   const cookie = await signup('setup@example.com');
   const { body } = await api('GET', '/api/agent-setup', null, cookie);
   assert.deepEqual(body.downloads, [
-    { platform: 'linux-x86_64', version: '0.2.0', commit: 'abc1234', file: 'rdesk-agent-linux-x86_64', size: 3, sha256: '0'.repeat(64), url: '/download/linux-x86_64' },
+    { platform: 'linux-x86_64', version: '0.2.0', commit: 'abc1234', file: 'tabdoor-agent-linux-x86_64', size: 3, sha256: '0'.repeat(64), url: '/download/linux-x86_64' },
   ]);
   assert.equal(Buffer.from(body.ca, 'base64').toString(), `${CA_PEM}\n`);
 });

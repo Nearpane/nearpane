@@ -1938,43 +1938,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rdesk-agent"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "arboard",
- "base64",
- "clap",
- "futures-util",
- "gstreamer",
- "gstreamer-sdp",
- "gstreamer-webrtc",
- "hmac",
- "ksni",
- "png 0.17.16",
- "rand",
- "ring",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "sha2",
- "sysinfo",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "tracing-subscriber",
- "tray-icon",
- "ureq",
- "webpki-roots 0.26.11",
- "windows-service",
- "windows-sys 0.59.0",
- "x11-dl",
- "x11rb",
- "zip",
-]
-
-[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2345,6 +2308,43 @@ dependencies = [
  "pkg-config",
  "toml 1.2.1+spec-1.1.0",
  "version-compare",
+]
+
+[[package]]
+name = "tabdoor-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "base64",
+ "clap",
+ "futures-util",
+ "gstreamer",
+ "gstreamer-sdp",
+ "gstreamer-webrtc",
+ "hmac",
+ "ksni",
+ "png 0.17.16",
+ "rand",
+ "ring",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sysinfo",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
+ "tray-icon",
+ "ureq",
+ "webpki-roots 0.26.11",
+ "windows-service",
+ "windows-sys 0.59.0",
+ "x11-dl",
+ "x11rb",
+ "zip",
 ]
 
 [[package]]

@@ -26,7 +26,7 @@ To let someone in without an account, open the desktop's page, then **Sharing**.
 Every desktop also has a permanent link of its own. It works without an account and never expires, so keep it to yourself. Print it on the machine:
 
 ```
-rdesk-agent link
+tabdoor-agent link
 ```
 
 The key after `#` is never sent to our servers, and the page removes it from the address bar after reading it. If it leaks, see [A connect link leaked](/help/security/#leaked-link).

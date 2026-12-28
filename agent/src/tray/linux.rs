@@ -12,7 +12,7 @@ struct Tray {
 
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
-        "rdesk-agent".into()
+        "tabdoor-agent".into()
     }
 
     fn title(&self) -> String {

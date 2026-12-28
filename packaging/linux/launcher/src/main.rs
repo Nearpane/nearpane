@@ -1,4 +1,4 @@
-//! Single-file rdesk-agent for Linux.
+//! Single-file tabdoor-agent for Linux.
 //!
 //! This small program carries the real agent and the GStreamer runtime it
 //! needs (plugins and libraries) as a gzipped tar appended to itself:
@@ -6,8 +6,8 @@
 //!   [launcher ELF][payload.tar.gz][id: 16 hex][payload length: 20 digits]["RDESKPK1"]
 //!
 //! On first run it unpacks the payload to
-//! `$XDG_CACHE_HOME/rdesk/runtime/<id>/` (id = hash of the payload, so each
-//! build gets its own folder), then runs `bin/rdesk-agent` from there with
+//! `$XDG_CACHE_HOME/tabdoor/runtime/<id>/` (id = hash of the payload, so each
+//! build gets its own folder), then runs `bin/tabdoor-agent` from there with
 //! library and plugin search paths pointing only into that folder, so the
 //! system's own GStreamer (if any) is never mixed in. Arguments, stdin/stdout
 //! and the exit status pass straight through (the launcher execs the agent).
@@ -28,7 +28,7 @@ const KEEP_OLD: Duration = Duration::from_secs(7 * 24 * 3600);
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("rdesk-agent: {e}");
+        eprintln!("tabdoor-agent: {e}");
         std::process::exit(127);
     }
 }
@@ -56,9 +56,9 @@ fn run() -> Result<(), String> {
         ld_path.push(":");
         ld_path.push(&system_ld_path);
     }
-    let agent = dir.join("bin/rdesk-agent");
+    let agent = dir.join("bin/tabdoor-agent");
     let mut args = std::env::args_os();
-    let arg0 = args.next().unwrap_or_else(|| "rdesk-agent".into());
+    let arg0 = args.next().unwrap_or_else(|| "tabdoor-agent".into());
     let err = Command::new(&agent)
         .arg0(arg0)
         .args(args)
@@ -72,7 +72,7 @@ fn run() -> Result<(), String> {
         .env("GST_REGISTRY_FORK", "no")
         .env("GIO_MODULE_DIR", lib.join("gio/modules"))
         .env("RDESK_RUNTIME_DIR", &dir)
-        // This file, for `rdesk-agent install` to copy (not the unpacked agent).
+        // This file, for `tabdoor-agent install` to copy (not the unpacked agent).
         .env("RDESK_BUNDLE", &exe)
         // So the agent can start system tools (xrandr, …) with their own
         // libraries rather than the bundled ones.
@@ -84,7 +84,7 @@ fn run() -> Result<(), String> {
 /// Returns (id, payload offset, payload length).
 fn read_trailer(f: &mut File) -> io::Result<(String, u64, u64)> {
     let size = f.seek(SeekFrom::End(0))?;
-    let bad = || io::Error::new(io::ErrorKind::InvalidData, "no bundled runtime (not a packaged rdesk-agent?)");
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "no bundled runtime (not a packaged tabdoor-agent?)");
     if size < TRAILER as u64 {
         return Err(bad());
     }
@@ -100,7 +100,7 @@ fn read_trailer(f: &mut File) -> io::Result<(String, u64, u64)> {
     Ok((id.to_string(), offset, len))
 }
 
-/// `$XDG_CACHE_HOME/rdesk/runtime`, else `~/.cache/rdesk/runtime`, else a
+/// `$XDG_CACHE_HOME/tabdoor/runtime`, else `~/.cache/tabdoor/runtime`, else a
 /// private folder under /tmp (services without a home directory).
 fn runtime_base() -> Result<PathBuf, String> {
     let cache = std::env::var_os("XDG_CACHE_HOME")
@@ -108,13 +108,17 @@ fn runtime_base() -> Result<PathBuf, String> {
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")).filter(|p| p.is_absolute()));
     if let Some(cache) = cache {
-        let base = cache.join("rdesk/runtime");
-        if fs::create_dir_all(&base).is_ok() {
-            return Ok(base);
+        // The second is for a service installed before the rename to Tabdoor,
+        // which may write only there (dirs.rs in the agent does the same).
+        for app in ["tabdoor", "rdesk"] {
+            let base = cache.join(app).join("runtime");
+            if writable(&base) {
+                return Ok(base);
+            }
         }
     }
     let uid = fs::metadata("/proc/self").map(|m| m.uid()).map_err(|e| e.to_string())?;
-    let base = std::env::temp_dir().join(format!("rdesk-runtime-{uid}"));
+    let base = std::env::temp_dir().join(format!("tabdoor-runtime-{uid}"));
     match fs::create_dir(&base) {
         Ok(()) => fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -126,6 +130,14 @@ fn runtime_base() -> Result<PathBuf, String> {
         return Err(format!("{} isn't a private folder of ours; set XDG_CACHE_HOME", base.display()));
     }
     Ok(base)
+}
+
+/// Whether files can be made in `dir`, which is created if missing.
+fn writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".probe-{}", std::process::id()));
+    let ok = fs::create_dir_all(dir).is_ok() && File::create(&probe).is_ok();
+    let _ = fs::remove_file(&probe);
+    ok
 }
 
 /// Unpack into a temporary sibling and rename it into place, so a crash or a

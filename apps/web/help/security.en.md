@@ -16,8 +16,8 @@ This is chosen on the machine itself, so nobody can change it from the dashboard
 
 | Command | Who can connect |
 |---|---|
-| `rdesk-agent access account` | Members of the desktop's workspace, people with a share link, and anyone with the connect link. The default |
-| `rdesk-agent access link-only` | Only people with the connect link. The dashboard shows its status, but neither it nor our service can let anyone in |
+| `tabdoor-agent access account` | Members of the desktop's workspace, people with a share link, and anyone with the connect link. The default |
+| `tabdoor-agent access link-only` | Only people with the connect link. The dashboard shows its status, but neither it nor our service can let anyone in |
 
 [Restart the agent](/help/install/#restart) after changing it.
 
@@ -26,7 +26,7 @@ This is chosen on the machine itself, so nobody can change it from the dashboard
 Run this on the machine, then [restart the agent](/help/install/#restart). It prints the new link, and every old one stops working:
 
 ```
-rdesk-agent reset-key
+tabdoor-agent reset-key
 ```
 
 Access from the dashboard isn't affected. If it was a *share link*, just revoke it under **Sharing** on the desktop's page.

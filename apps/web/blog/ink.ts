@@ -1,4 +1,4 @@
-// The pen behind every rdesk illustration: black ink lines, flat white, yellow
+// The pen behind every Tabdoor illustration: black ink lines, flat white, yellow
 // and grey fills, and the figures and props the scenes are put together from.
 // Used by the blog, pricing and help art (art.ts) and the login page.
 

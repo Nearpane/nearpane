@@ -8,7 +8,7 @@
 // settle, then reads what the viewer measured (window.rdeskBench, see
 // apps/web/src/remote/session.ts) and prints a table.
 //
-//   --link URL          connect link (`rdesk-agent link`); required
+//   --link URL          connect link (`tabdoor-agent link`); required
 //   --dev IF            interface for netem (default lo: both ends on this machine)
 //   --scenarios LIST    comma-separated delay/loss[/rate], or "off"
 //                       (default: off,25ms/0%,75ms/1%,75ms/2%/3mbit)

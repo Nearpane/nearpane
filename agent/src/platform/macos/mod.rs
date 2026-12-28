@@ -35,12 +35,12 @@ impl MacDesktop {
             // SAFETY: plain call.
             unsafe { ffi::CGRequestScreenCaptureAccess() };
             tracing::warn!(
-                "rdesk-agent can't record the screen yet: allow it in System Settings > Privacy & Security > Screen Recording, then restart the agent"
+                "tabdoor-agent can't record the screen yet: allow it in System Settings > Privacy & Security > Screen Recording, then restart the agent"
             );
         }
         if !perms.input {
             ffi::prompt_accessibility();
-            tracing::warn!("rdesk-agent can't control the mouse and keyboard yet: allow it in System Settings > Privacy & Security > Accessibility");
+            tracing::warn!("tabdoor-agent can't control the mouse and keyboard yet: allow it in System Settings > Privacy & Security > Accessibility");
         }
         Ok(Self)
     }
@@ -70,7 +70,7 @@ fn use_bundled_gstreamer() {
     std::env::remove_var("GST_PLUGIN_PATH_1_0");
     std::env::remove_var("GST_PLUGIN_PATH");
     if let Ok(cache) = super::dirs::cache() {
-        let cache = cache.join("rdesk");
+        let cache = super::dirs::app(&cache);
         let _ = std::fs::create_dir_all(&cache);
         std::env::set_var("GST_REGISTRY_1_0", cache.join("gst-registry.bin"));
     }

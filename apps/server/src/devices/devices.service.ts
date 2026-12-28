@@ -279,7 +279,7 @@ export class DevicesService {
     return { deviceId: s.deviceId, name: d?.name || (d?.info as AgentInfo | undefined)?.hostname || 'Desktop', label: s.label, expiresAt: s.expiresAt };
   }
 
-  /** One-time token for `rdesk-agent install --token`. */
+  /** One-time token for `tabdoor-agent install --token`. */
   async createEnrollToken(userId: string, workspaceId?: string) {
     // Default: the user's personal workspace.
     const m = workspaceId
