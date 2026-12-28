@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
+import { AuthArt } from '@/components/AuthArt';
 import { Logo } from '@/components/Logo';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -69,7 +70,6 @@ export const AUTH_EN = {
   'show.t2': 'local.',
   'show.lede': 'The pointer is drawn on your side, so it never waits for the network. The agent only dials out, and the key in your link never reaches the server.',
   'show.chips': 'Direct WebRTC|Up to 60 fps|End-to-end encrypted|No open ports',
-  'show.route': 'direct · 18 ms',
 };
 type AuthKey = keyof typeof AUTH_EN;
 
@@ -118,7 +118,6 @@ export const AUTH_ZH: Partial<Record<AuthKey, string>> = {
   'show.t2': '本地。',
   'show.lede': '指针在你这边绘制，不等网络。agent 只往外连，链接里的密钥不会到达服务器。',
   'show.chips': 'WebRTC 直连|最高 60 帧|端到端加密|零开放端口',
-  'show.route': '直连 · 18 ms',
 };
 
 export const AUTH_RU: Partial<Record<AuthKey, string>> = {
@@ -166,7 +165,6 @@ export const AUTH_RU: Partial<Record<AuthKey, string>> = {
   'show.t2': 'локально.',
   'show.lede': 'Указатель рисуется на вашей стороне и не ждёт сети. Агент только подключается наружу, а ключ из ссылки не попадает на сервер.',
   'show.chips': 'Прямой WebRTC|До 60 к/с|Сквозное шифрование|Без открытых портов',
-  'show.route': 'напрямую · 18 мс',
 };
 
 const field = 'h-12 text-base';
@@ -180,6 +178,8 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
   // An open-source build (no plans, no prices) says nothing about free accounts.
   const m = (k: 'title' | 'h1' | 'h2' | 'lede' | 'submit' | 'busy' | 'switchText' | 'switchLink') =>
     !HOSTED && mode === 'signup' && k === 'lede' ? t('signup.ledeSelf') : !HOSTED && mode === 'login' && k === 'switchLink' ? t('login.switchLinkSelf') : t(`${mode}.${k}`);
+  // Chinese runs the two halves of a title together.
+  const gap = lang === 'zh' ? '' : ' ';
   const [mail, setMail] = useState<boolean | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -287,7 +287,9 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
         <div className="grid flex-1 content-center gap-6 py-8 sm:flex-none sm:py-0">
           <div className="grid gap-1.5">
             <h1 className="display text-[32px] sm:text-[36px]">
-              {m('h1')} {m('h2')}
+              {m('h1')}
+              {gap}
+              {m('h2')}
             </h1>
             <p className="text-[15px] text-ink-muted">{m('lede')}</p>
           </div>
@@ -408,50 +410,34 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
         <span>{t('oss')}</span>
       </footer>
     </div>
-      <Showcase t={t} />
+      <Showcase mode={mode} gap={gap} t={t} />
     </div>
   );
 }
 
-/** The dark panel beside the form on wide screens: the product in one picture. */
-function Showcase({ t }: { t: (k: AuthKey) => string }) {
+/** The yellow panel beside the form on wide screens: a drawing and what rdesk is about. */
+function Showcase({ mode, gap, t }: { mode: 'login' | 'signup'; gap: string; t: (k: AuthKey) => string }) {
+  const login = mode === 'login';
+  // The highlighted word, without its full stop.
+  const [, word, stop] = t('show.t2').match(/^(.*?)([.。]?)$/)!;
   return (
-    <aside className="relative hidden flex-[1.1] flex-col justify-center overflow-hidden rounded-3xl bg-[#111113] p-14 text-[#f4f4f4] lg:flex" aria-hidden>
-      <span className="pointer-events-none absolute -top-32 -right-32 size-[420px] rounded-full bg-[radial-gradient(circle,rgba(255,212,0,0.28),rgba(255,212,0,0)_70%)]" />
-      <div className="relative grid max-w-[560px] gap-7">
-        <div className="rounded-2xl border border-[#2a2a2e] bg-[#1b1b1e] p-2 shadow-[0_30px_60px_-20px_rgba(0,0,0,0.6)]">
-          <div className="flex items-center gap-2 px-1.5 pt-1 pb-2.5">
-            <span className="flex gap-1.5">
-              <span className="size-2.5 rounded-full bg-[#3a3a3f]" />
-              <span className="size-2.5 rounded-full bg-[#3a3a3f]" />
-              <span className="size-2.5 rounded-full bg-[#3a3a3f]" />
-            </span>
-            <span className="flex-1" />
-            <span className="rounded-full bg-tally/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-tally">{t('show.route')}</span>
-          </div>
-          <div className="relative aspect-video overflow-hidden rounded-[10px] bg-[linear-gradient(135deg,#1d2b3a,#2c4257)]">
-            <span className="absolute top-[12%] left-[34%] h-[60%] w-[56%] rounded-md bg-[#e8ecf1] shadow-[0_10px_24px_rgba(0,0,0,0.3)]">
-              <span className="block h-3 rounded-t-md bg-[#c6ced8]" />
-            </span>
-            <span className="absolute top-[50%] left-[8%] h-[34%] w-[34%] rounded-md bg-[#0f1720] shadow-[0_10px_24px_rgba(0,0,0,0.3)]" />
-            <svg width="18" height="24" viewBox="0 0 18 24" className="absolute top-[46%] left-[58%]">
-              <path d="M1 1v19l5-5 4 8 3-1.5-4-8h7z" fill="#ffd400" stroke="#0b0b0c" strokeWidth="1.5" strokeLinejoin="round" />
-            </svg>
-            <span className="absolute inset-x-0 bottom-0 h-3 bg-black/35" />
-          </div>
-        </div>
+    <aside className={`hidden min-w-0 flex-[1.1] flex-col justify-center rounded-3xl p-14 text-[#0b0b0c] lg:flex ${login ? 'bg-[#ffd400]' : 'bg-[#fff1a8]'}`} aria-hidden>
+      <div className="mx-auto grid w-full max-w-[632px] gap-8">
+        <AuthArt mode={mode} />
         <div className="grid gap-2.5">
-          <p className="display text-[32px]">
-            {t('show.t1')} <span className="text-tally">{t('show.t2')}</span>
+          <p className="display text-[32px] leading-[1.25]">
+            {t('show.t1')}
+            {gap}
+            <span className={`rounded-md px-1.5 ${login ? 'bg-white' : 'bg-[#ffd400]'}`}>{word}</span>
+            {stop}
           </p>
-          <p className="text-[15px] leading-relaxed text-[#a7a7ad]">{t('show.lede')}</p>
+          <p className="text-[15px] leading-relaxed text-[#3a3626]">{t('show.lede')}</p>
         </div>
         <div className="flex flex-wrap gap-2.5">
           {t('show.chips')
             .split('|')
             .map((c) => (
-              <span key={c} className="inline-flex items-center gap-2 rounded-full border border-[#2a2a2e] bg-[#1b1b1e] px-3 py-1.5 text-[13px] font-semibold">
-                <span className="size-1.5 rounded-full bg-tally" />
+              <span key={c} className="rounded-full border-2 border-[#0b0b0c] bg-white px-3 py-1.5 text-[13px] leading-5 font-semibold">
                 {c}
               </span>
             ))}
