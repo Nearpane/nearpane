@@ -55,7 +55,7 @@ export const AUTH_EN = {
   ruleNotEmail: 'Not your email address',
   errLen: 'Use at least {n} characters for the password.',
   errEmail: 'Don’t use your email address as the password.',
-  helpNoMail: 'This server can’t send email, so passwords can’t be reset by email. Ask the person who runs this rdesk service to reset yours.',
+  helpNoMail: 'This server can’t send email, so passwords can’t be reset by email. Ask the person who runs this Tabdoor service to reset yours.',
   helpMail: 'Forgot your password? {link}.',
   helpMailLink: 'Get a reset link by email',
   beta: ' · free plan, no card needed.',
@@ -104,7 +104,7 @@ export const AUTH_ZH: Partial<Record<AuthKey, string>> = {
   ruleNotEmail: '不能和邮箱相同',
   errLen: '密码至少需要 {n} 个字符。',
   errEmail: '不要用邮箱地址当密码。',
-  helpNoMail: '这台服务器不能发邮件，所以无法通过邮件重置密码。请联系运营这个 rdesk 服务的人帮你重置。',
+  helpNoMail: '这台服务器不能发邮件，所以无法通过邮件重置密码。请联系运营这个 Tabdoor 服务的人帮你重置。',
   helpMail: '忘记密码？{link}。',
   helpMailLink: '通过邮件获取重置链接',
   beta: ' · 有免费版，无需绑卡。',
@@ -152,7 +152,7 @@ export const AUTH_RU: Partial<Record<AuthKey, string>> = {
   ruleNotEmail: 'Не совпадает с email',
   errLen: 'Пароль должен быть не короче {n} символов.',
   errEmail: 'Не используйте email в качестве пароля.',
-  helpNoMail: 'Этот сервер не умеет отправлять письма, поэтому сбросить пароль по почте нельзя. Попросите того, кто управляет этим сервисом rdesk, сбросить его.',
+  helpNoMail: 'Этот сервер не умеет отправлять письма, поэтому сбросить пароль по почте нельзя. Попросите того, кто управляет этим сервисом Tabdoor, сбросить его.',
   helpMail: 'Забыли пароль? {link}.',
   helpMailLink: 'Получите ссылку для сброса по почте',
   beta: ' · есть бесплатный план, карта не нужна.',
@@ -209,7 +209,7 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
   const lockEmail = mode === 'signup' && !!invite;
 
   useEffect(() => {
-    document.title = `${m('title')} · rdesk`;
+    document.title = `${m('title')} · Tabdoor`;
     setError('');
     setHelp(false);
   }, [mode, lang]);
@@ -271,7 +271,7 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
     <div className="flex min-h-svh gap-3.5 bg-background lg:p-3.5">
     <div className="flex min-w-0 flex-1 flex-col px-5 pt-4 pb-5 sm:px-10 sm:py-6">
       <header className="flex items-center gap-4">
-        <Link to="/" className="w-fit" aria-label="rdesk home">
+        <Link to="/" className="w-fit" aria-label="Tabdoor home">
           <Logo />
         </Link>
         <span className="flex-1" />

@@ -3,6 +3,7 @@
 // module the browser uses), accounts, enrollment and passes.
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -792,6 +793,15 @@ test('agents install from this server: downloads and the setup info', async () =
   assert.equal(await dl.text(), 'new');
   assert.match(dl.headers.get('content-disposition') ?? '', /rdesk-agent-linux-x86_64/);
   assert.equal((await fetch(`${http}/download/windows-x86_64`)).status, 404, 'no Windows build offered');
+  for (const path of ['/install.sh', '/download/install.sh']) {
+    const script = await fetch(`${http}${path}`);
+    assert.equal(script.status, 200);
+    const text = await script.text();
+    assert.match(text, /^#!\/usr\/bin\/env bash\n/);
+    assert.match(text, new RegExp(`^SHA256='${'0'.repeat(64)}'$`, 'm'));
+    assert.match(text, /^SIGNAL='wss?:\/\/[^']+'$/m);
+    execFileSync('bash', ['-n'], { input: text });
+  }
   assert.equal((await fetch(`${http}/download/..%2f.ca.crt`)).status, 404);
 
   assert.equal((await api('GET', '/api/agent-setup')).status, 401);
@@ -1227,7 +1237,7 @@ test('plans: owners are emailed before the offer ends, once per reminder', async
   const me = (await api('GET', '/api/workspaces', null, cookie)).body.workspaces[0];
   const team = (await api('POST', '/api/workspaces', { name: 'Reminded team' }, cookie)).body.workspace;
   const given = (await api('POST', '/api/workspaces', { name: 'Given team' }, cookie)).body.workspace;
-  const got = () => mail.outbox.filter((m) => m.to === to && /free rdesk plan ends/.test(m.subject));
+  const got = () => mail.outbox.filter((m) => m.to === to && /free Tabdoor plan ends/.test(m.subject));
   const send = mail.send;
   try {
     for (const [id, plan] of [[me.id, 'pro'], [team.id, 'team']]) assert.equal((await api('PUT', `/api/workspaces/${id}/plan`, { plan }, cookie)).status, 200);
@@ -1338,7 +1348,7 @@ test('email: in the language the account uses, as HTML and text', async () => {
     const r = await api('POST', '/api/signup', { email: 'zh@example.com', password: 'correct horse battery', lang: 'zh' });
     const cookie = r.cookie!;
     const verify = last('zh@example.com');
-    assert.equal(verify.subject, '确认您的 rdesk 邮箱');
+    assert.equal(verify.subject, '确认您的 Tabdoor 邮箱');
     const token = mailedToken('zh@example.com', '/verify-email');
     assert.ok(verify.html!.includes(`/verify-email#t=${token}"`), 'the same link in the HTML');
     assert.equal((await api('GET', '/api/me', null, cookie)).body.user.lang, 'zh');
@@ -1348,15 +1358,15 @@ test('email: in the language the account uses, as HTML and text', async () => {
     assert.equal((await api('POST', '/api/me/lang', { lang: 'ru' }, cookie)).status, 200);
     // The account's own language, whatever the page that asks says.
     await api('POST', '/api/password-reset', { email: 'zh@example.com', lang: 'en' });
-    assert.equal(last('zh@example.com').subject, 'Сброс пароля rdesk');
+    assert.equal(last('zh@example.com').subject, 'Сброс пароля Tabdoor');
 
     // Not known: the page's language, else English. An unknown one doesn't stop a sign-up.
     const plain = await api('POST', '/api/signup', { email: 'nolang@example.com', password: 'correct horse battery', lang: 'xx' });
     assert.equal(plain.status, 200);
     assert.equal((await api('GET', '/api/me', null, plain.cookie)).body.user.lang, null);
-    assert.equal(last('nolang@example.com').subject, 'Confirm your email for rdesk');
+    assert.equal(last('nolang@example.com').subject, 'Confirm your email for Tabdoor');
     await api('POST', '/api/password-reset', { email: 'nolang@example.com', lang: 'zh' });
-    assert.equal(last('nolang@example.com').subject, '重置您的 rdesk 密码');
+    assert.equal(last('nolang@example.com').subject, '重置您的 Tabdoor 密码');
 
     // Names people choose can't add markup.
     const m = mails.planEnds('en', 'https://rdesk.example.com', { until: '2027-03-31', left: 1, workspaces: [{ name: '<img src=x>"&', plan: 'Pro' }], free: { devices: 2, members: 3, sharesPerDevice: 3 } });

@@ -10,7 +10,7 @@ Sooner or later someone else needs the machine. A teammate has to check the GPU 
 
 The old way is to hand out access: an SSH key, a VPN account, a VNC password that ends up in a chat message and stays valid for years. Each one is easy to give and easy to forget to take back.
 
-rdesk lets you share the **desktop** instead, with access that matches the job.
+Tabdoor lets you share the **desktop** instead, with access that matches the job.
 
 ## A workspace for the team
 

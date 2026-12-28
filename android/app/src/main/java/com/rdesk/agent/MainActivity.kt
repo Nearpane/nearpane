@@ -55,7 +55,7 @@ class MainActivity : Activity() {
             setOnClickListener { on() }
         }.also { col.addView(it) }
 
-        label("rdesk: share this phone's screen", bold = true).textSize = 20f
+        label("Tabdoor: share this phone's screen", bold = true).textSize = 20f
         status = label("")
         label("Server", bold = true)
         server = EditText(this).apply {
@@ -74,7 +74,7 @@ class MainActivity : Activity() {
         label("Permissions", bold = true)
         control = button("Turn on remote control") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            Toast.makeText(this, "Open \"rdesk remote control\" and turn it on", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Open \"Tabdoor remote control\" and turn it on", Toast.LENGTH_LONG).show()
         }
 
         label("Sharing", bold = true)
@@ -166,7 +166,7 @@ class MainActivity : Activity() {
 
     private fun copyLink() {
         val cfg = store.load() ?: return
-        val clip = ClipData.newPlainText("rdesk connect link", cfg.connectLink)
+        val clip = ClipData.newPlainText("Tabdoor connect link", cfg.connectLink)
         // Keep it out of clipboard previews (Android 13+).
         clip.description.extras = PersistableBundle().apply {
             putBoolean("android.content.extra.IS_SENSITIVE", true) // ClipDescription.EXTRA_IS_SENSITIVE

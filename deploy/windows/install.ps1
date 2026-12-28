@@ -138,7 +138,7 @@ $bin = "`"$Exe`" --log-file `"$(Join-Path $Data 'service.log')`" service"
 if (Get-Service $Service -ErrorAction SilentlyContinue) {
     sc.exe config $Service binPath= $bin start= auto | Out-Null
 } else {
-    New-Service -Name $Service -BinaryPathName $bin -DisplayName 'rdesk agent' -StartupType Automatic `
+    New-Service -Name $Service -BinaryPathName $bin -DisplayName 'Tabdoor agent' -StartupType Automatic `
         -Description 'Remote desktop agent: shares this computer''s screen with the browsers you allow.' | Out-Null
 }
 # Restart after 5 s if it stops (counter resets daily).

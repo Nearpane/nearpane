@@ -132,12 +132,12 @@ function useFragmentToken() {
 
 function Shell({ lang, setLang, t, title, h1, h2, lede, children }: { lang: Lang; setLang: (l: Lang) => void; t: Translate<Key>; title: string; h1: string; h2: string; lede?: ReactNode; children?: ReactNode }) {
   useEffect(() => {
-    document.title = `${title} · rdesk`;
+    document.title = `${title} · Tabdoor`;
   }, [title]);
   return (
     <div className="flex min-h-svh flex-col bg-background px-5 pt-4 pb-5 sm:px-10 sm:py-6">
       <header className="flex items-center gap-4">
-        <Link to="/" className="w-fit" aria-label="rdesk home">
+        <Link to="/" className="w-fit" aria-label="Tabdoor home">
           <Logo />
         </Link>
         <span className="flex-1" />

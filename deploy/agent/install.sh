@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# rdesk agent installer (Debian 12+/Ubuntu 22.04+).
+# Tabdoor agent installer (Debian 12+/Ubuntu 22.04+).
 #
 #   sudo ./install.sh --user alice [--signal wss://rdesk.example.com] [--binary ./rdesk-agent] [--desktop] [--ca-file rdesk-ca.crt] [--no-tray]
 #   sudo ./install.sh --uninstall [--user alice] [--purge]
@@ -79,14 +79,14 @@ if [[ $UNINSTALL -eq 1 ]]; then
     elif [[ ${#INSTALLED[@]} -eq 1 ]]; then
       USER_NAME="${INSTALLED[0]}"
     elif [[ ${#INSTALLED[@]} -gt 1 ]]; then
-      echo "rdesk is installed for several users (${INSTALLED[*]}); add --user <name>" >&2
+      echo "Tabdoor is installed for several users (${INSTALLED[*]}); add --user <name>" >&2
       exit 2
     elif [[ -z "${SUDO_USER:-}" ]]; then
-      echo "rdesk isn't installed as a service here (to clear a user's leftovers, add --user <name>)" >&2
+      echo "Tabdoor isn't installed as a service here (to clear a user's leftovers, add --user <name>)" >&2
       exit 1
     fi
   elif [[ ${#INSTALLED[@]} -gt 0 && " ${INSTALLED[*]} " != *" $USER_NAME "* ]]; then
-    echo "rdesk isn't installed for $USER_NAME, but for: ${INSTALLED[*]}" >&2
+    echo "Tabdoor isn't installed for $USER_NAME, but for: ${INSTALLED[*]}" >&2
     exit 1
   fi
 fi
@@ -106,7 +106,7 @@ SAVER_DEFAULTS_DIR="/etc/xdg/xfce4/xfconf/xfce-perchannel-xml"
 stop_tray() { pkill -u "$USER_NAME" -f '^/usr/local/bin/rdesk-agent( --profile [a-z0-9-]+)? tray$' 2>/dev/null || true; }
 
 if [[ $UNINSTALL -eq 1 ]]; then
-  echo "==> Removing the rdesk agent for $USER_NAME"
+  echo "==> Removing the Tabdoor agent for $USER_NAME"
   systemctl disable --now "rdesk-agent@$USER_NAME.service" "rdesk-desktop@$USER_NAME.service" 2>/dev/null || true
   rm -rf "/etc/systemd/system/rdesk-agent@$USER_NAME.service.d"
   rm -f "$POLKIT_RULE"
@@ -251,7 +251,7 @@ else
   cat >"$AUTOSTART" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
-Name=rdesk
+Name=Tabdoor
 Comment=Shows whether this computer is shared, and lets you stop it
 Exec=/usr/local/bin/rdesk-agent --profile prod tray
 Icon=preferences-desktop-remote-desktop

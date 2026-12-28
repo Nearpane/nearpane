@@ -3,7 +3,7 @@
 # rdesk-desktop@%i.service", allowed by a polkit rule install.sh writes), and
 # logging out ends it and the viewer's connection; the next one starts it again.
 [Unit]
-Description=rdesk desktop session for %i
+Description=Tabdoor desktop session for %i
 Requires=rdesk-xorg.service
 After=rdesk-xorg.service
 

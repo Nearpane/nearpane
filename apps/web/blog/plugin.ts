@@ -125,11 +125,11 @@ const UI = {
     features: 'Features', speed: 'Speed', pricing: 'Pricing', help: 'Help', blog: 'Blog', login: 'Log in', signup: 'Sign up',
     langs: 'Language', sections: 'Sections', footerLinks: 'Footer links', footer: 'Open source under AGPLv3',
     terms: 'Terms', privacy: 'Privacy', refunds: 'Refunds', updated: 'Last updated',
-    blogTitle: 'rdesk blog', kicker: 'News and stories', h1a: 'What we’re building,', h1b: 'and how people use it.',
-    lede: 'New features, beta updates, and the real problems developers and teams solve with rdesk.',
+    blogTitle: 'Tabdoor blog', kicker: 'News and stories', h1a: 'What we’re building,', h1b: 'and how people use it.',
+    lede: 'New features, beta updates, and the real problems developers and teams solve with Tabdoor.',
     all: 'All', categories: 'Categories', rss: 'RSS feed',
     cat: { launch: 'Product news', guide: 'Guides', story: 'Use cases' },
-    team: 'The rdesk team', read: (m: number) => `${m} min read`,
+    team: 'The Tabdoor team', read: (m: number) => `${m} min read`,
     subT: 'Hear about new posts', subD: 'Subscribe over RSS, or watch the repository’s releases on GitHub.', watch: '★ Watch on GitHub',
     finalA: 'Give your server', finalB: 'a screen.', start: 'Start in one command →', github: 'View on GitHub',
     crumb: 'Where you are', toc: 'In this post', share: 'Share', copy: 'Copy link', copied: 'Copied', shareX: 'Share on X',
@@ -142,11 +142,11 @@ const UI = {
     features: '功能', speed: '速度', pricing: '价格', help: '帮助', blog: '博客', login: '登录', signup: '注册',
     langs: '语言', sections: '页面导航', footerLinks: '页脚链接', footer: '以 AGPLv3 开源',
     terms: '服务条款', privacy: '隐私政策', refunds: '退款政策', updated: '最后更新',
-    blogTitle: 'rdesk 博客', kicker: '产品动态与使用故事', h1a: 'rdesk 在做什么，', h1b: '大家怎么用它。',
-    lede: '新功能、测试版进展，以及开发者和团队拿 rdesk 解决问题的真实场景。',
+    blogTitle: 'Tabdoor 博客', kicker: '产品动态与使用故事', h1a: 'Tabdoor 在做什么，', h1b: '大家怎么用它。',
+    lede: '新功能、测试版进展，以及开发者和团队拿 Tabdoor 解决问题的真实场景。',
     all: '全部', categories: '分类', rss: 'RSS 订阅',
     cat: { launch: '产品发布', guide: '指南', story: '使用场景' },
-    team: 'rdesk 团队', read: (m: number) => `阅读约 ${m} 分钟`,
+    team: 'Tabdoor 团队', read: (m: number) => `阅读约 ${m} 分钟`,
     subT: '新文章发布时告诉你', subD: '用 RSS 订阅，或者在 GitHub 上关注仓库的 Releases。', watch: '★ 在 GitHub 上关注',
     finalA: '给你的服务器', finalB: '一块屏幕。', start: '一条命令开始 →', github: '在 GitHub 上查看',
     crumb: '位置', toc: '本文目录', share: '分享', copy: '复制链接', copied: '已复制', shareX: '分享到 X',
@@ -162,11 +162,11 @@ const UI = {
     features: 'Возможности', speed: 'Скорость', pricing: 'Цены', help: 'Помощь', blog: 'Блог', login: 'Войти', signup: 'Регистрация',
     langs: 'Язык', sections: 'Разделы', footerLinks: 'Ссылки внизу страницы', footer: 'Открытый код под AGPLv3',
     terms: 'Условия', privacy: 'Конфиденциальность', refunds: 'Возврат средств', updated: 'Обновлено',
-    blogTitle: 'Блог rdesk', kicker: 'Новости и истории', h1a: 'Что мы делаем', h1b: 'и как этим пользуются.',
-    lede: 'Новые возможности, ход беты и реальные задачи, которые разработчики и команды решают с rdesk.',
+    blogTitle: 'Блог Tabdoor', kicker: 'Новости и истории', h1a: 'Что мы делаем', h1b: 'и как этим пользуются.',
+    lede: 'Новые возможности, ход беты и реальные задачи, которые разработчики и команды решают с Tabdoor.',
     all: 'Все', categories: 'Рубрики', rss: 'RSS',
     cat: { launch: 'Новости продукта', guide: 'Руководства', story: 'Сценарии' },
-    team: 'Команда rdesk', read: (m: number) => `${m} мин чтения`,
+    team: 'Команда Tabdoor', read: (m: number) => `${m} мин чтения`,
     subT: 'Узнавайте о новых статьях', subD: 'Подпишитесь через RSS или следите за релизами репозитория на GitHub.', watch: '★ Следить на GitHub',
     finalA: 'Дайте серверу', finalB: 'экран.', start: 'Начать одной командой →', github: 'Открыть на GitHub',
     crumb: 'Где вы', toc: 'В этой статье', share: 'Поделиться', copy: 'Скопировать ссылку', copied: 'Скопировано', shareX: 'Поделиться в X',
@@ -233,7 +233,7 @@ function readPosts(): Post[] {
   return posts.sort((a, b) => b.date.localeCompare(a.date) || Number(b.category === 'launch') - Number(a.category === 'launch'));
 }
 
-const logo = () => `<a class="logo" href="/" aria-label="rdesk"><i aria-hidden="true">›</i>rdesk</a>`;
+const logo = () => `<a class="logo" href="/" aria-label="Tabdoor"><i aria-hidden="true">›</i>Tabdoor</a>`;
 const mark = (cls: string) => `<i class="${cls}" aria-hidden="true">›</i>`;
 const RSS_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.4" fill="currentColor"/></svg>`;
 /** The cover: the post's illustration on its tint. Sizes: lead (the listing's top post), card, hero (the article) or thumb. */
@@ -273,7 +273,7 @@ function page(opts: { lang: Lang; path: string; section?: Section; css?: string;
     `<meta property="og:type" content="${opts.type}">`,
     `<meta property="og:title" content="${esc(opts.title)}">`,
     `<meta property="og:description" content="${esc(opts.description)}">`,
-    `<meta property="og:site_name" content="rdesk">`,
+    `<meta property="og:site_name" content="Tabdoor">`,
     `<meta property="og:locale" content="${{ en: 'en_US', zh: 'zh_CN', ru: 'ru_RU' }[opts.lang]}">`,
     `<meta name="twitter:card" content="summary">`,
     ...(opts.site ? [`<link rel="canonical" href="${abs(opts.path)}">`, `<meta property="og:url" content="${abs(opts.path)}">`] : []),
@@ -407,7 +407,7 @@ function legalPage(name: string, op: Operator, site: string) {
   <span></span>
 </div>
 </main>`;
-  return page({ lang: 'en', path: legalPath(name), title: `${meta.title} · rdesk`, description: meta.description, alternates: [{ lang: 'en', path: legalPath(name) }], site, body, type: 'website' });
+  return page({ lang: 'en', path: legalPath(name), title: `${meta.title} · Tabdoor`, description: meta.description, alternates: [{ lang: 'en', path: legalPath(name) }], site, body, type: 'website' });
 }
 
 function build(site: string): Map<string, string | Buffer> {
@@ -434,7 +434,7 @@ function build(site: string): Map<string, string | Buffer> {
     const mine = posts.filter((q) => q.lang === p.lang);
     const i = mine.indexOf(p);
     const next = mine[i + 1] ?? (i > 0 ? mine[0] : undefined);
-    out.set(`${postPath(p).slice(1)}index.html`, page({ lang: p.lang, path: postPath(p), section: 'blog', title: `${p.title.replace(/ /g, ' ')} · rdesk`, description: p.description.replace(/ /g, ' '), alternates, site, body: article(p, next, site), type: 'article' }));
+    out.set(`${postPath(p).slice(1)}index.html`, page({ lang: p.lang, path: postPath(p), section: 'blog', title: `${p.title.replace(/ /g, ' ')} · Tabdoor`, description: p.description.replace(/ /g, ' '), alternates, site, body: article(p, next, site), type: 'article' }));
   }
 
   for (const lang of LANGS) {

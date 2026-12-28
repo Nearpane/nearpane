@@ -1,6 +1,6 @@
 ---
 title: Shaving milliseconds off a remote desktop
-description: We spent a good part of December on rdesk's latency. Here's what we changed, one bug that's easy to miss, and how to measure your own connection.
+description: We spent a good part of December on Tabdoor's latency. Here's what we changed, one bug that's easy to miss, and how to measure your own connection.
 date: 2026-12-25
 category: launch
 cover: speed
@@ -8,7 +8,7 @@ cover: speed
 
 We spent a good part of December on latency. Most of the changes are small. One of them fixed a timestamp bug that's easy to miss, so it's worth writing down.
 
-First, the mouse pointer, since it affects the feel more than anything else. The video rdesk sends you has no pointer in it. The agent just tells your browser whether to show an arrow, a hand or a text cursor, and the browser changes your own pointer to match. So when you wave the mouse around, you're looking at your local pointer, and it doesn't matter where the server is. Clicks and typing still have to wait for a round trip.
+First, the mouse pointer, since it affects the feel more than anything else. The video Tabdoor sends you has no pointer in it. The agent just tells your browser whether to show an arrow, a hand or a text cursor, and the browser changes your own pointer to match. So when you wave the mouse around, you're looking at your local pointer, and it doesn't matter where the server is. Clicks and typing still have to wait for a round trip.
 
 ## Mouse moves were sitting around for up to 16 ms
 
@@ -30,7 +30,7 @@ The usual answer is yes. Then we ran into a connection that lost around 10% of i
 
 So now we look at the round-trip time too. If it hasn't grown, nothing is backed up, and we keep the bitrate and resend what was lost. If it's growing as well, we slow down. Above 30% loss we slow down regardless.
 
-If a direct connection keeps losing a lot (6% or more for 15 seconds) and your plan includes the relay, rdesk will switch over and try it, then switch back if it isn't much better. If you'd rather it didn't, the connection menu has a new option as of today: "Direct only (never the relay)".
+If a direct connection keeps losing a lot (6% or more for 15 seconds) and your plan includes the relay, Tabdoor will switch over and try it, then switch back if it isn't much better. If you'd rather it didn't, the connection menu has a new option as of today: "Direct only (never the relay)".
 
 ## Measuring yours
 
@@ -51,4 +51,4 @@ The scripts we use to compare changes are in the `bench` folder of [the repo](ht
 
 If your server is across an ocean, a click takes as long as it takes, and we can't do anything about that. If you get to choose, a closer data centre will do more for you than any setting. If you don't, try "Less delay" in the connection menu. The picture gets a bit softer.
 
-If you haven't used rdesk, you can [sign up](/signup) and run one command on your server to try it. It's free during the beta. And if something feels slow, paste those numbers into an issue on [GitHub](https://github.com/Nearpane/nearpane) so we know where to start looking.
+If you haven't used Tabdoor, you can [sign up](/signup) and run one command on your server to try it. It's free during the beta. And if something feels slow, paste those numbers into an issue on [GitHub](https://github.com/Nearpane/nearpane) so we know where to start looking.

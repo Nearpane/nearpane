@@ -312,7 +312,7 @@ class ShareService : Service() {
         val stop = PendingIntent.getService(this, 1, Intent(this, ShareService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL_SHARING)
             .setSmallIcon(R.drawable.ic_share)
-            .setContentTitle(if (ShareState.viewing) "Someone is viewing this screen" else "rdesk is sharing this screen")
+            .setContentTitle(if (ShareState.viewing) "Someone is viewing this screen" else "Tabdoor is sharing this screen")
             .setContentText("Viewers with the connect link can see and control it.")
             .setContentIntent(open)
             .setOngoing(true)

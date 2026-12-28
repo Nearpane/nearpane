@@ -45,7 +45,7 @@ fn message(from: &str, text: &str) -> Result<()> {
         .ok()
         .or_else(|| uid().map(|u| format!("unix:path=/run/user/{u}/bus")).filter(|a| std::path::Path::new(&a[10..]).exists()));
     let mut notify = system_command("notify-send");
-    notify.args(["--urgency=critical", "--app-name=rdesk", &title, text]);
+    notify.args(["--urgency=critical", "--app-name=Tabdoor", &title, text]);
     if let Some(bus) = &bus {
         notify.env("DBUS_SESSION_BUS_ADDRESS", bus);
     }
@@ -220,7 +220,7 @@ fn lock() -> Result<()> {
 
 #[cfg(windows)]
 fn reboot(from: &str) -> Result<()> {
-    crate::platform::windows::session::reboot(&format!("Restart requested by {from} (rdesk)"))
+    crate::platform::windows::session::reboot(&format!("Restart requested by {from} (Tabdoor)"))
 }
 
 #[cfg(target_os = "macos")]

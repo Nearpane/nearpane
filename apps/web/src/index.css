@@ -10,7 +10,7 @@
 @import "@fontsource/ibm-plex-mono/600.css";
 
 /*
- * rdesk app style: the landing page's black, white and one safety yellow
+ * Tabdoor app style: the landing page's black, white and one safety yellow
  * (always behind black text), in a calmer product shape: a warm grey canvas,
  * white panels with hairline borders and rounded corners, soft shadows,
  * upright heavy Archivo for titles, IBM Plex Mono for anything a machine says.
@@ -25,7 +25,7 @@
     --font-sans: 'Archivo Variable', 'Roboto Flex Variable', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
 
-    /* rdesk tokens as Tailwind colors: bg-tally, text-tally-text, bg-online, … */
+    /* Tabdoor tokens as Tailwind colors: bg-tally, text-tally-text, bg-online, … */
     --color-canvas: var(--canvas);
     --color-surface: var(--surface);
     --color-surface-sunken: var(--surface-sunken);

@@ -100,7 +100,7 @@ const EN = {
   malformedKey: 'The key in this link is malformed.',
   https: 'HTTPS required',
   httpsDetail:
-    'Browsers disable the crypto this page needs on plain http:// (except localhost). Serve rdesk over HTTPS, or tunnel it: ssh -L 8080:127.0.0.1:8080 <server> and open http://127.0.0.1:8080/c/…',
+    'Browsers disable the crypto this page needs on plain http:// (except localhost). Serve Tabdoor over HTTPS, or tunnel it: ssh -L 8080:127.0.0.1:8080 <server> and open http://127.0.0.1:8080/c/…',
   noAccess: 'No access',
   noAccessShare: 'This desktop accepts only its own connect link now, so share links don’t work. Ask whoever sent it.',
   noAccessAccount:
@@ -255,7 +255,7 @@ const ZH: Messages = {
   malformedKey: '此链接中的密钥格式不正确。',
   https: '需要 HTTPS',
   httpsDetail:
-    '在普通 http:// 页面上（localhost 除外），浏览器会禁用本页所需的加密功能。请通过 HTTPS 提供 rdesk，或使用隧道：ssh -L 8080:127.0.0.1:8080 <server>，然后打开 http://127.0.0.1:8080/c/…',
+    '在普通 http:// 页面上（localhost 除外），浏览器会禁用本页所需的加密功能。请通过 HTTPS 提供 Tabdoor，或使用隧道：ssh -L 8080:127.0.0.1:8080 <server>，然后打开 http://127.0.0.1:8080/c/…',
   noAccess: '无权访问',
   noAccessShare: '这台桌面现在只接受它自己的连接链接，分享链接无法使用。请联系发链接给你的人。',
   noAccessAccount: '你的账号无法从控制台打开这台桌面（它不在你的账号中，或已设为仅限链接）。请使用它的完整连接链接。',
@@ -402,7 +402,7 @@ const RU: Messages = {
   malformedKey: 'Ключ в этой ссылке повреждён.',
   https: 'Требуется HTTPS',
   httpsDetail:
-    'На обычном http:// (кроме localhost) браузеры отключают шифрование, нужное этой странице. Откройте rdesk по HTTPS или через туннель: ssh -L 8080:127.0.0.1:8080 <server>, затем http://127.0.0.1:8080/c/…',
+    'На обычном http:// (кроме localhost) браузеры отключают шифрование, нужное этой странице. Откройте Tabdoor по HTTPS или через туннель: ssh -L 8080:127.0.0.1:8080 <server>, затем http://127.0.0.1:8080/c/…',
   noAccess: 'Нет доступа',
   noAccessShare: 'Этот рабочий стол теперь принимает только свою ссылку для подключения, ссылки-приглашения не работают. Обратитесь к отправителю.',
   noAccessAccount:

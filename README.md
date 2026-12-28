@@ -1,4 +1,4 @@
-# rdesk
+# Tabdoor
 
 Low-latency remote desktop for your own computers and servers, in the browser.
 Install an agent on the machine, open it from the dashboard or with a link, and
@@ -470,7 +470,7 @@ that is missing, on any install (bundle, apt GStreamer, Windows package).
 
 The easy way: **Add desktop** in the dashboard shows one command per OS that
 does everything:
-- downloads the agent from your rdesk server
+- downloads the agent from your Tabdoor server
   (`/download/linux-x86_64` or `/download/windows-x86_64`, the same files
   agents update from);
 - checks the file's SHA-256, which the dashboard got over HTTPS;
@@ -480,6 +480,12 @@ On a server with its own CA, the command also writes that CA's certificate
 for the agent, and downloads over plain HTTP, which the SHA-256 check keeps
 safe. The server must offer agent builds for this to work:
 `install-server.sh --updates-from`, or the Docker `updates` profile.
+
+Without an account: `curl -fsSL https://<your domain>/install.sh | sudo bash`
+(the home page's command; `apps/server/src/updates/install-script.ts`) does the
+same without a token and prints the connect link. Options go after `bash -s --`,
+such as `--user alice` or `--token …`. A machine without a screen gets the
+virtual desktop too, unless you add `--no-desktop`.
 
 By hand: every successful build of `main` is published to the **nightly** release
 (GitHub Releases, tag `nightly`). The agent installs itself, so one file is
@@ -514,7 +520,7 @@ rdesk-agent status
 ```
 
 ```
-● rdesk agent: Online, being viewed
+● Tabdoor agent: Online, being viewed
   Viewer     Alice, for 12 min
   Service    https://rdesk.example.com
   Account    Acme (its members can connect from the dashboard)
@@ -637,7 +643,7 @@ gives the connect link (`<web>/c/<id>#k=<key>`); "New key" replaces it.
   consent be used only once). Sharing runs as a foreground service with a
   notification and a Stop button; Android's own screen-sharing indicator shows
   too.
-- *Remote control* (optional): turn on "rdesk remote control" under Settings >
+- *Remote control* (optional): turn on "Tabdoor remote control" under Settings >
   Accessibility. Without it, viewers can only watch. Android 13+ may first make
   you allow "restricted settings" for sideloaded apps (App info > ⋮).
 - *Notifications* (Android 13+): for the sharing notification and dashboard
@@ -670,7 +676,7 @@ Agents update themselves from builds CI signed:
   `windows-x86_64.json`: version, build number = commit time, file, size,
   SHA-256) and sign it. They publish both to the `nightly` release. Agents
   accept only manifests signed by a key in `agent/release-keys.txt`, which is
-  compiled in. A compromised rdesk server can hold updates back but can't push
+  compiled in. A compromised Tabdoor server can hold updates back but can't push
   code. Make a key pair with
   `rdesk-agent release-keygen --out <file>` (the public key goes into
   `release-keys.txt`, the private key into the secret; keep a backup of it).
@@ -854,7 +860,7 @@ doesn't cut the sound.
 
 ## License
 
-rdesk is free software under the GNU Affero General Public License, version 3
+Tabdoor is free software under the GNU Affero General Public License, version 3
 or (at your option) any later version: see [LICENSE](LICENSE). If you run a
 modified version as a service for others, you must offer them its source.
 

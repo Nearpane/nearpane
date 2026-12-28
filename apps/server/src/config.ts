@@ -71,7 +71,7 @@ export interface Config {
    * by email is off and unverified addresses aren't held back.
    */
   smtpUrl: string;
-  /** Sender, e.g. "rdesk <no-reply@rdesk.example.com>". */
+  /** Sender, e.g. "Tabdoor <no-reply@rdesk.example.com>". */
   mailFrom: string;
 }
 
@@ -114,6 +114,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     caUrl: env.CA_URL ?? '',
     publicUrl: (env.PUBLIC_URL || `http://127.0.0.1:${env.PORT ?? 8080}`).replace(/\/+$/, ''),
     smtpUrl: env.SMTP_URL ?? '',
-    mailFrom: env.MAIL_FROM ?? 'rdesk <no-reply@localhost>',
+    mailFrom: env.MAIL_FROM ?? 'Tabdoor <no-reply@localhost>',
   };
 }

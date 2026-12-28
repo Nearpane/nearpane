@@ -54,7 +54,7 @@ services:
       PLANS_FREE_UNTIL: ${PLANS_FREE_UNTIL-2027-03-31}
       PUBLIC_URL: https://${DOMAIN}
       SMTP_URL: ${SMTP_URL:-}
-      MAIL_FROM: ${MAIL_FROM:-rdesk <no-reply@${DOMAIN}>}
+      MAIL_FROM: ${MAIL_FROM:-Tabdoor <no-reply@${DOMAIN}>}
       # Private network: where to get Caddy's CA certificate (Caddyfile.lan),
       # which the dashboard puts into agent install commands.
       CA_URL: ${CA_URL:-}

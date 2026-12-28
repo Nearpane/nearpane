@@ -1,15 +1,15 @@
 ---
 title: Privacy Policy
-description: What the hosted rdesk service stores about you, and why.
+description: What the hosted Tabdoor service stores about you, and why.
 updated: 2026-12-21
 ---
 
-This policy explains what the rdesk service hosted at {{site}} (the
+This policy explains what the Tabdoor service hosted at {{site}} (the
 "Service") stores about you, why, and what you can do about it. {{name}}
 ("we", "us") is responsible for it (the data controller). Questions:
 {{email}}.
 
-If you run rdesk on your own servers, this policy doesn't apply: you control
+If you run Tabdoor on your own servers, this policy doesn't apply: you control
 that data yourself.
 
 ## What we can't see
