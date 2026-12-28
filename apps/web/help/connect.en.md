@@ -26,7 +26,7 @@ To let someone in without an account, open the desktop's page, then **Sharing**.
 Every desktop also has a permanent link of its own. It works without an account and never expires, so keep it to yourself. Print it on the machine:
 
 ```
-rdesk-agent link
+tabdoor-agent link
 ```
 
 The key after `#` is never sent to our servers, and the page removes it from the address bar after reading it. If it leaks, see [A connect link leaked](/help/security/#leaked-link).
@@ -42,6 +42,6 @@ Up to five browsers can watch one desktop. One of them is in control at a time:
 
 ## Direct or through the relay {#route}
 
-rdesk first tries to connect your browser and the machine directly, which is fastest. If the network blocks that, a relay can carry the connection. It stays end-to-end encrypted, so the relay can't see your screen.
+Tabdoor first tries to connect your browser and the machine directly, which is fastest. If the network blocks that, a relay can carry the connection. It stays end-to-end encrypted, so the relay can't see your screen.
 
 {{#hosted}}The relay is part of the Pro and Team plans; see [pricing](/pricing/). A workspace's admins turn it on or off on its plan card. {{/hosted}}{{#selfhosted}}Whether there is a relay depends on how your administrator set up this service. {{/selfhosted}}While connected, open the connection menu (the coloured dot in the toolbar, **More** on a phone) to choose the route yourself. If there are several relay regions, you can pick one there or on your account page.

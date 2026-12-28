@@ -136,7 +136,7 @@ pub fn pick() -> Option<Hw> {
     })
 }
 
-/// One line per candidate, for `rdesk-agent check`: missing, Windows' own
+/// One line per candidate, for `tabdoor-agent check`: missing, Windows' own
 /// software encoder, or the probe's result.
 pub fn report() -> Vec<String> {
     CANDIDATES

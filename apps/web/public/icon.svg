@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- The rdesk mark (components/Logo.tsx): a square slanted 12°, yellow,
+  <!-- The Tabdoor mark (components/Logo.tsx): a square slanted 12°, yellow,
        with a forward chevron; plain polygons so every renderer agrees. -->
   <rect width="512" height="512" fill="#0b0b0c"/>
   <polygon points="138,106 438,106 374,406 74,406" fill="#ffd400"/>

@@ -1,4 +1,4 @@
-package com.rdesk.agent
+package com.tabdoor.agent
 
 import android.Manifest
 import android.app.Activity
@@ -55,11 +55,11 @@ class MainActivity : Activity() {
             setOnClickListener { on() }
         }.also { col.addView(it) }
 
-        label("rdesk: share this phone's screen", bold = true).textSize = 20f
+        label("Tabdoor: share this phone's screen", bold = true).textSize = 20f
         status = label("")
         label("Server", bold = true)
         server = EditText(this).apply {
-            hint = "https://rdesk.example.com"
+            hint = "https://tabdoor.example.com"
             inputType = InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_CLASS_TEXT
             setSingleLine()
             setText(store.load()?.webUrl ?: BuildConfig.DEFAULT_SERVER)
@@ -74,7 +74,7 @@ class MainActivity : Activity() {
         label("Permissions", bold = true)
         control = button("Turn on remote control") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            Toast.makeText(this, "Open \"rdesk remote control\" and turn it on", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Open \"Tabdoor remote control\" and turn it on", Toast.LENGTH_LONG).show()
         }
 
         label("Sharing", bold = true)
@@ -127,7 +127,7 @@ class MainActivity : Activity() {
 
     private fun save() {
         val urls = Config.serverUrls(server.text.toString())
-            ?: return Toast.makeText(this, "Enter the server address, e.g. https://rdesk.example.com", Toast.LENGTH_LONG).show()
+            ?: return Toast.makeText(this, "Enter the server address, e.g. https://tabdoor.example.com", Toast.LENGTH_LONG).show()
         val t = token.text.toString().trim()
         val enroll = if (t.isEmpty()) null else Config.checkToken(t)
             ?: return Toast.makeText(this, "That isn't a dashboard token (they start with rdt_)", Toast.LENGTH_LONG).show()
@@ -166,7 +166,7 @@ class MainActivity : Activity() {
 
     private fun copyLink() {
         val cfg = store.load() ?: return
-        val clip = ClipData.newPlainText("rdesk connect link", cfg.connectLink)
+        val clip = ClipData.newPlainText("Tabdoor connect link", cfg.connectLink)
         // Keep it out of clipboard previews (Android 13+).
         clip.description.extras = PersistableBundle().apply {
             putBoolean("android.content.extra.IS_SENSITIVE", true) // ClipDescription.EXTRA_IS_SENSITIVE

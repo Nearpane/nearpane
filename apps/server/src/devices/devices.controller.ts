@@ -12,7 +12,7 @@
 //   GET    /api/shares/:token        what a share link opens (no login)
 //   POST   /api/devices/:id/update  ask the agent to update now (admin+)
 //   DELETE /api/devices/:id       remove from the workspace (the agent goes back to link only)
-//   POST   /api/enroll-tokens     {workspaceId?} -> one-time token for `rdesk-agent install --token`
+//   POST   /api/enroll-tokens     {workspaceId?} -> one-time token for `tabdoor-agent install --token`
 
 import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';

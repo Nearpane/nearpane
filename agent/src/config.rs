@@ -1,5 +1,5 @@
 //! Agent identity and settings, stored per profile at
-//! <config dir>/rdesk/<profile>.json (see `platform::dirs`; mode 0600 on Unix).
+//! <config dir>/tabdoor/<profile>.json (see `platform::dirs`; mode 0600 on Unix).
 //!
 //! Profiles keep environments apart: a developer's local agent ("dev") and a
 //! production install ("prod") never share a device id, key or service URL.
@@ -23,9 +23,9 @@ pub struct Config {
     /// learns the key, and so `reset-key` keeps the device id.
     #[serde(default)]
     pub register_secret: String,
-    /// Agent websocket endpoint, e.g. wss://rdesk.example.com
+    /// Agent websocket endpoint, e.g. wss://tabdoor.example.com
     pub signal_url: String,
-    /// Where the web client is served, e.g. https://rdesk.example.com
+    /// Where the web client is served, e.g. https://tabdoor.example.com
     pub web_url: String,
     /// Root certificate (PEM) of the service's own CA, for services on a
     /// private network that can't get a public certificate. Trusted in
@@ -112,11 +112,12 @@ impl Config {
                 return Ok(machine);
             }
         }
-        Ok(crate::platform::dirs::config()?.join("rdesk").join(format!("{profile}.json")))
+        let base = crate::platform::dirs::config()?;
+        Ok(in_base(&base, &format!("{profile}.json")))
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let meta = fs::metadata(path).with_context(|| format!("no config at {} (run `rdesk-agent init`)", path.display()))?;
+        let meta = fs::metadata(path).with_context(|| format!("no config at {} (run `tabdoor-agent init`)", path.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -151,5 +152,35 @@ impl Config {
         f.sync_all()?;
         fs::rename(&tmp, path)?;
         Ok(())
+    }
+}
+
+/// `name` in the agent's settings folder; a file from before the rename to
+/// Tabdoor stays in use where it is.
+fn in_base(base: &Path, name: &str) -> PathBuf {
+    use crate::platform::dirs::{APP, OLD_APP};
+    let (new, old) = (base.join(APP).join(name), base.join(OLD_APP).join(name));
+    if !new.exists() && old.exists() {
+        return old;
+    }
+    new
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_from_before_the_rename() {
+        let base = std::env::temp_dir().join(format!("tabdoor-config-test-{}", std::process::id()));
+        for app in ["tabdoor", "rdesk"] {
+            fs::create_dir_all(base.join(app)).unwrap();
+        }
+        assert_eq!(in_base(&base, "prod.json"), base.join("tabdoor/prod.json"));
+        fs::write(base.join("rdesk/prod.json"), "").unwrap();
+        assert_eq!(in_base(&base, "prod.json"), base.join("rdesk/prod.json"));
+        fs::write(base.join("tabdoor/prod.json"), "").unwrap();
+        assert_eq!(in_base(&base, "prod.json"), base.join("tabdoor/prod.json"));
+        fs::remove_dir_all(&base).unwrap();
     }
 }

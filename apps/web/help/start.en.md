@@ -1,11 +1,11 @@
 ---
 title: Getting started
-description: What rdesk is, what your machine needs, and how to get its desktop into a browser tab.
+description: What Tabdoor is, what your machine needs, and how to get its desktop into a browser tab.
 ---
 
-## What rdesk is {#what}
+## What Tabdoor is {#what}
 
-rdesk gives you the desktop of your own server or computer in a browser tab. You install a small agent on that machine. It only connects *out*, so the machine needs no open ports, no VPN and no port forwarding.
+Tabdoor gives you the desktop of your own server or computer in a browser tab. You install a small agent on that machine. It only connects *out*, so the machine needs no open ports, no VPN and no port forwarding.
 
 The picture travels over WebRTC, directly between your browser and the machine whenever the network allows it. Keyboard, mouse, clipboard and files go the same way, all end-to-end encrypted.
 

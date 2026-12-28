@@ -44,7 +44,7 @@ export class AppModule {
     // The React app (apps/web/dist); unknown paths get index.html so its
     // router handles /login, /c/<device> and the dashboard.
     const web = existsSync(join(cfg.webRoot, 'index.html'))
-      ? [ServeStaticModule.forRoot({ rootPath: cfg.webRoot, exclude: ['/api/{*rest}', '/healthz', '/ws/{*rest}', '/updates/{*rest}', '/download/{*rest}'] })]
+      ? [ServeStaticModule.forRoot({ rootPath: cfg.webRoot, exclude: ['/api/{*rest}', '/healthz', '/ws/{*rest}', '/updates/{*rest}', '/download/{*rest}', '/install.sh'] })]
       : [];
     return {
       module: AppModule,

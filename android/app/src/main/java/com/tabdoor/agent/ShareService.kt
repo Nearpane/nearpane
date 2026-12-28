@@ -1,4 +1,4 @@
-package com.rdesk.agent
+package com.tabdoor.agent
 
 import android.app.ActivityManager
 import android.app.Notification
@@ -120,7 +120,7 @@ class ShareService : Service() {
             }
         }).also { this.capturer = it }
         val source = factory.createVideoSource(true).also { this.source = it }
-        val helper = SurfaceTextureHelper.create("rdesk-capture", egl.eglBaseContext).also { this.helper = it }
+        val helper = SurfaceTextureHelper.create("tabdoor-capture", egl.eglBaseContext).also { this.helper = it }
         capturer.initialize(helper, this, source.capturerObserver)
         updateMap()
         capturer.startCapture(map.videoW, map.videoH, opts.fps)
@@ -312,7 +312,7 @@ class ShareService : Service() {
         val stop = PendingIntent.getService(this, 1, Intent(this, ShareService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL_SHARING)
             .setSmallIcon(R.drawable.ic_share)
-            .setContentTitle(if (ShareState.viewing) "Someone is viewing this screen" else "rdesk is sharing this screen")
+            .setContentTitle(if (ShareState.viewing) "Someone is viewing this screen" else "Tabdoor is sharing this screen")
             .setContentText("Viewers with the connect link can see and control it.")
             .setContentIntent(open)
             .setOngoing(true)
@@ -321,9 +321,9 @@ class ShareService : Service() {
     }
 
     companion object {
-        const val TAG = "rdesk"
-        const val ACTION_START = "com.rdesk.agent.START"
-        const val ACTION_STOP = "com.rdesk.agent.STOP"
+        const val TAG = "tabdoor"
+        const val ACTION_START = "com.tabdoor.agent.START"
+        const val ACTION_STOP = "com.tabdoor.agent.STOP"
         const val EXTRA_PROJECTION = "projection"
         const val NOTIFICATION_ID = 1
         const val MESSAGE_ID = 2

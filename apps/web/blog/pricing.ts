@@ -22,8 +22,8 @@ const ART: Record<PlanId | 'self', Scene> = { free: 'free', pro: 'pro', team: 'c
 
 const UI = {
   en: {
-    title: 'rdesk pricing: free, Pro and Team',
-    description: 'rdesk is free for 2 desktops. Pro is $4 a month and Team $16 a month for the whole team, with more desktops, people and a relay. Or host it yourself, free.',
+    title: 'Tabdoor pricing: free, Pro and Team',
+    description: 'Tabdoor is free for 2 desktops. Pro is $4 a month and Team $16 a month for the whole team, with more desktops, people and a relay. Or host it yourself, free.',
     kick: 'Pricing', kicker: 'No price per seat', h1a: 'Free to start,', h1b: 'pay as you grow.',
     lede: 'One price for a workspace, however many of you use it. Every plan has the whole product; you pay for more desktops, more people and the relay.',
     month: '/ month', forever: 'forever', whole: 'for the whole team', agpl: 'AGPLv3', recommended: 'Recommended',
@@ -58,8 +58,8 @@ const UI = {
     finalA: 'Two desktops,', finalB: 'free for good.', start: 'Sign up free →', github: 'View on GitHub',
   },
   zh: {
-    title: 'rdesk 价格：免费版、Pro 和 Team',
-    description: 'rdesk 免费版支持 2 台桌面。Pro 每月 $4，Team 整个团队每月 $16，桌面更多、成员更多，还带中继。也可以自己部署，完全免费。',
+    title: 'Tabdoor 价格：免费版、Pro 和 Team',
+    description: 'Tabdoor 免费版支持 2 台桌面。Pro 每月 $4，Team 整个团队每月 $16，桌面更多、成员更多，还带中继。也可以自己部署，完全免费。',
     kick: '价格', kicker: '不按人头收费', h1a: '免费开始，', h1b: '按需升级。',
     lede: '价格按工作区算，里面有多少人都一样。每个套餐的功能都是完整的，付费买的是更多桌面、更多成员和中继流量。',
     month: '/ 月', forever: '永久', whole: '整个团队', agpl: 'AGPLv3', recommended: '推荐',
@@ -94,8 +94,8 @@ const UI = {
     finalA: '两台桌面，', finalB: '一直免费。', start: '免费注册 →', github: '在 GitHub 上查看',
   },
   ru: {
-    title: 'Цены rdesk: Free, Pro и Team',
-    description: 'rdesk бесплатен для 2 рабочих столов. Pro стоит $4 в месяц, Team — $16 в месяц за всю команду: больше рабочих столов, людей и ретранслятор. Или разверните у себя бесплатно.',
+    title: 'Цены Tabdoor: Free, Pro и Team',
+    description: 'Tabdoor бесплатен для 2 рабочих столов. Pro стоит $4 в месяц, Team — $16 в месяц за всю команду: больше рабочих столов, людей и ретранслятор. Или разверните у себя бесплатно.',
     kick: 'Цены', kicker: 'Без платы за каждого', h1a: 'Начните бесплатно,', h1b: 'платите по мере роста.',
     lede: 'Одна цена за рабочее пространство, сколько бы людей в нём ни было. На каждом тарифе доступны все функции; платите вы за число рабочих столов, людей и ретранслятор.',
     month: '/ мес.', forever: 'навсегда', whole: 'за всю команду', agpl: 'AGPLv3', recommended: 'Рекомендуем',

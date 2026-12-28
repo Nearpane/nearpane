@@ -30,28 +30,30 @@ export function installCommand(os: Os, token: string, setup: AgentSetup | null, 
   const ca = setup?.ca ?? null;
   const base = `${ca || !secure ? 'http' : 'https'}://${location.host}`;
   if (os === 'linux') {
-    const install = `sudo ./rdesk-agent install${headless ? ' --desktop' : ''} --signal ${signal}${ca ? ' --ca-file rdesk-ca.crt' : ''} --token ${token}`;
-    if (!dl) return `${ca ? `echo ${ca} | base64 -d > rdesk-ca.crt && ` : ''}${install.replace('./rdesk-agent', './rdesk-agent-linux-x86_64')}`;
+    const install = `sudo ./tabdoor-agent install${headless ? ' --desktop' : ''} --signal ${signal}${ca ? ' --ca-file rdesk-ca.crt' : ''} --token ${token}`;
+    if (!dl) return `${ca ? `echo ${ca} | base64 -d > rdesk-ca.crt && ` : ''}${install.replace('./tabdoor-agent', './tabdoor-agent-linux-x86_64')}`;
     return [
       ca ? `echo ${ca} | base64 -d > rdesk-ca.crt` : null,
-      `curl -fsSLo rdesk-agent ${base}${dl.url}`,
-      `echo "${dl.sha256}  rdesk-agent" | sha256sum -c --quiet`,
-      'chmod +x rdesk-agent',
+      `curl -fsSLo tabdoor-agent ${base}${dl.url}`,
+      `echo "${dl.sha256}  tabdoor-agent" | sha256sum -c --quiet`,
+      'chmod +x tabdoor-agent',
       install,
     ]
       .filter(Boolean)
       .join(' && ');
   }
   const caFile = ca ? `[IO.File]::WriteAllBytes("$PWD\\rdesk-ca.crt", [Convert]::FromBase64String('${ca}')); ` : '';
-  const install = `.\\rdesk-agent.exe install --signal ${signal}${ca ? ' --ca-file rdesk-ca.crt' : ''} --token ${token}`;
+  // A server still offering a package from before the rename to Tabdoor.
+  const exe = dl?.file.startsWith('rdesk-') ? 'rdesk-agent.exe' : 'tabdoor-agent.exe';
+  const install = `.\\${exe} install --signal ${signal}${ca ? ' --ca-file rdesk-ca.crt' : ''} --token ${token}`;
   if (!dl) return `${caFile}${install}`;
   return [
     "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'",
     'cd $env:TEMP',
-    `Invoke-WebRequest ${base}${dl.url} -OutFile rdesk-agent.zip -UseBasicParsing`,
-    `if ((Get-FileHash rdesk-agent.zip -Algorithm SHA256).Hash -ne '${dl.sha256}') { throw 'download damaged' }`,
-    'Expand-Archive rdesk-agent.zip rdesk-agent -Force',
-    'cd rdesk-agent',
+    `Invoke-WebRequest ${base}${dl.url} -OutFile tabdoor-agent.zip -UseBasicParsing`,
+    `if ((Get-FileHash tabdoor-agent.zip -Algorithm SHA256).Hash -ne '${dl.sha256}') { throw 'download damaged' }`,
+    'Expand-Archive tabdoor-agent.zip tabdoor-agent -Force',
+    'cd tabdoor-agent',
     `${caFile}${install}`,
   ].join('; ');
 }

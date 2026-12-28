@@ -685,7 +685,7 @@ class Session {
         if (msg.reason === 'the share link was revoked') this.fatal = tr('shareRevoked');
         return this.done(msg.reason || 'agent ended the session');
       case 'error':
-        if (msg.code === 'offline') return this.done('Agent is offline. Is rdesk-agent running?');
+        if (msg.code === 'offline') return this.done('Agent is offline. Is tabdoor-agent running?');
         if (msg.code === 'share') {
           this.fatal = tr('shareExpired');
           return this.done('share link');

@@ -1,4 +1,4 @@
-package com.rdesk.agent
+package com.tabdoor.agent
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -13,7 +13,7 @@ import java.io.File
 
 /** Shared vectors from packages/protocol keep the browser, server and agents in sync. */
 class AuthTest {
-    private val protocol = File(System.getProperty("rdesk.protocol") ?: "../../packages/protocol")
+    private val protocol = File(System.getProperty("tabdoor.protocol") ?: "../../packages/protocol")
 
     @Test
     fun macMatchesBrowserVector() {

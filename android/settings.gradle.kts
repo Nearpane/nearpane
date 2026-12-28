@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "rdesk-agent-android"
+rootProject.name = "tabdoor-agent-android"
 include(":app")

@@ -1,0 +1,10 @@
+[Unit]
+Description=Tabdoor headless X server (:0, dummy driver)
+After=network.target
+
+[Service]
+ExecStart=/usr/lib/xorg/Xorg :0 -config /etc/X11/tabdoor-dummy.conf -noreset -nolisten tcp -logfile /var/log/tabdoor-xorg.log
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -1,4 +1,4 @@
-//! `rdesk-agent status`: how the agent on this machine is doing, in words.
+//! `tabdoor-agent status`: how the agent on this machine is doing, in words.
 //!
 //! What it's doing comes from the running agent over its local channel
 //! (src/ipc.rs); whether it's installed, and running at all, from the
@@ -123,9 +123,9 @@ impl Report {
         let mut out = String::new();
         let (code, headline) = self.headline();
         if color {
-            let _ = writeln!(out, "\x1b[{code}m●\x1b[0m rdesk agent: \x1b[1m{headline}\x1b[0m");
+            let _ = writeln!(out, "\x1b[{code}m●\x1b[0m Tabdoor agent: \x1b[1m{headline}\x1b[0m");
         } else {
-            let _ = writeln!(out, "● rdesk agent: {headline}");
+            let _ = writeln!(out, "● Tabdoor agent: {headline}");
         }
         let mut row = |name: &str, value: &str| {
             let _ = writeln!(out, "  {name:<11}{value}");
@@ -243,14 +243,29 @@ mod linux {
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|e| Some(e.file_name().to_str()?.strip_prefix("rdesk-agent@")?.strip_suffix(".service.d")?.to_string()))
+            .filter_map(|e| Some(user_of(e.file_name().to_str()?)?.to_string()))
             .collect();
         v.sort();
+        v.dedup();
         v
     }
 
+    /// The service's name, and the command's; the second is for installs from
+    /// before the rename to Tabdoor.
+    const NAMES: [&str; 2] = ["tabdoor-agent", "rdesk-agent"];
+
+    /// The user in a drop-in folder's name, `tabdoor-agent@alice.service.d`.
+    fn user_of(dropin: &str) -> Option<&str> {
+        NAMES.iter().find_map(|n| dropin.strip_prefix(n)?.strip_prefix('@')?.strip_suffix(".service.d"))
+    }
+
+    /// What the agent installed for `user` is called.
+    fn name_for(units: &Path, user: &str) -> &'static str {
+        NAMES.into_iter().find(|n| units.join(format!("{n}@{user}.service.d")).is_dir()).unwrap_or(NAMES[0])
+    }
+
     /// Root can't talk to the agent (its channel takes only its own user), so
-    /// `sudo rdesk-agent status` asks as that user. None: go on as we are.
+    /// `sudo tabdoor-agent status` asks as that user. None: go on as we are.
     pub fn as_the_agents_user(profile: &str, user: Option<&str>, json: bool) -> Result<Option<i32>> {
         if !is_root() {
             match user {
@@ -288,14 +303,14 @@ mod linux {
     pub fn point_to_other_installs() {
         let others = installed_for(Path::new(UNITS));
         if !others.is_empty() {
-            println!("  It is installed for: {} (sudo rdesk-agent status --user {})", others.join(", "), others[0]);
+            println!("  It is installed for: {} (sudo {} status --user {})", others.join(", "), name_for(Path::new(UNITS), &others[0]), others[0]);
         }
     }
 
     pub fn service() -> (Service, bool) {
         let user = me();
         let has_files = installed_for(Path::new(UNITS)).contains(&user);
-        let out = output("systemctl", &["show", &format!("rdesk-agent@{user}.service"), "-p", "ActiveState,UnitFileState"]);
+        let out = output("systemctl", &["show", &format!("{}@{user}.service", name_for(Path::new(UNITS), &user)), "-p", "ActiveState,UnitFileState"]);
         parse(has_files, &out.unwrap_or_default())
     }
 
@@ -314,14 +329,15 @@ mod linux {
 
     pub fn hints() -> Hints {
         let user = me();
-        let unit = format!("rdesk-agent@{user}");
+        let name = name_for(Path::new(UNITS), &user);
+        let unit = format!("{name}@{user}");
         let which = if installed_for(Path::new(UNITS)).len() > 1 { format!(" --user {user}") } else { String::new() };
         Hints {
-            link: "rdesk-agent link   (prints it; keep it secret)".into(),
+            link: format!("{name} link   (prints it; keep it secret)"),
             start: format!("sudo systemctl start {unit}"),
             restart: format!("sudo systemctl restart {unit}"),
             logs: format!("journalctl -u {unit} -e"),
-            uninstall: format!("sudo rdesk-agent uninstall{which}"),
+            uninstall: format!("sudo {name} uninstall{which}"),
         }
     }
 
@@ -342,11 +358,12 @@ mod linux {
 
         #[test]
         fn finds_installs() {
-            let dir = std::env::temp_dir().join(format!("rdesk-status-test-{}", std::process::id()));
-            for d in ["rdesk-agent@bob.service.d", "rdesk-agent@alice.service.d", "rdesk-desktop@carol.service.d", "ssh.service.d"] {
+            let dir = std::env::temp_dir().join(format!("tabdoor-status-test-{}", std::process::id()));
+            for d in ["tabdoor-agent@bob.service.d", "rdesk-agent@bob.service.d", "rdesk-agent@alice.service.d", "tabdoor-desktop@carol.service.d", "ssh.service.d"] {
                 std::fs::create_dir_all(dir.join(d)).unwrap();
             }
             assert_eq!(installed_for(&dir), ["alice", "bob"]);
+            assert_eq!(["alice", "bob", "dave"].map(|u| name_for(&dir, u)), ["rdesk-agent", "tabdoor-agent", "tabdoor-agent"]);
             std::fs::remove_dir_all(&dir).unwrap();
             assert!(installed_for(&dir).is_empty());
         }
@@ -355,21 +372,24 @@ mod linux {
 
 #[cfg(windows)]
 fn service() -> (Service, bool) {
+    let name = crate::platform::windows::service::service_name();
     // The state's name isn't translated, unlike the labels around it.
-    let Some(q) = output("sc.exe", &["query", "rdesk-agent"]) else { return (Service::NotInstalled, false) };
-    let auto = output("sc.exe", &["qc", "rdesk-agent"]).is_some_and(|c| c.contains("AUTO_START"));
+    let Some(q) = output("sc.exe", &["query", name]) else { return (Service::NotInstalled, false) };
+    let auto = output("sc.exe", &["qc", name]).is_some_and(|c| c.contains("AUTO_START"));
     (if q.contains("RUNNING") { Service::Running } else { Service::Stopped }, auto)
 }
 
 #[cfg(windows)]
 fn hints() -> Hints {
     // Not on PATH. `&` and quotes: for PowerShell.
-    let exe = r#"& "$env:ProgramFiles\rdesk\rdesk-agent.exe""#;
+    use crate::platform::windows::service::{app_name, service_name};
+    let (app, name) = (app_name(), service_name());
+    let exe = format!(r#"& "$env:ProgramFiles\{app}\{name}.exe""#);
     Hints {
         link: format!("{exe} link   (as Administrator; keep it secret)"),
-        start: "Start-Service rdesk-agent   (as Administrator)".into(),
-        restart: "Restart-Service rdesk-agent   (as Administrator)".into(),
-        logs: r"%ProgramData%\rdesk\agent.log and service.log".into(),
+        start: format!("Start-Service {name}   (as Administrator)"),
+        restart: format!("Restart-Service {name}   (as Administrator)"),
+        logs: format!(r"%ProgramData%\{app}\agent.log and service.log"),
         uninstall: format!("{exe} uninstall   (as Administrator)"),
     }
 }
@@ -391,12 +411,12 @@ fn service() -> (Service, bool) {
 #[cfg(target_os = "macos")]
 fn hints() -> Hints {
     let label = crate::install::LABEL;
-    let exe = r#""$HOME/Library/Application Support/rdesk/agent/rdesk-agent""#;
+    let exe = r#""$HOME/Library/Application Support/tabdoor/agent/tabdoor-agent""#;
     Hints {
         link: format!("{exe} link   (prints it; keep it secret)"),
         start: format!("launchctl bootstrap gui/$UID ~/Library/LaunchAgents/{label}.plist"),
         restart: format!("launchctl kickstart -k gui/$UID/{label}"),
-        logs: "~/Library/Logs/rdesk/agent.log".into(),
+        logs: "~/Library/Logs/tabdoor/agent.log".into(),
         uninstall: format!("{exe} uninstall"),
     }
 }
@@ -422,7 +442,7 @@ mod tests {
     }
 
     fn report(service: Service, agent: Option<Status>) -> Report {
-        let desktop = Desktop { id: "dev1".into(), web_url: "https://rdesk.example.com".into(), account: Some("Acme".into()), link_only: false };
+        let desktop = Desktop { id: "dev1".into(), web_url: "https://tabdoor.example.com".into(), account: Some("Acme".into()), link_only: false };
         Report { service, starts_with_machine: true, agent, desktop: Some(desktop) }
     }
 
@@ -438,7 +458,7 @@ mod tests {
         };
         let r = report(Service::Running, Some(agent));
         let t = r.text(&hints(), 4600, false);
-        assert!(t.starts_with("● rdesk agent: Online, being viewed\n"), "{t}");
+        assert!(t.starts_with("● Tabdoor agent: Online, being viewed\n"), "{t}");
         assert!(t.contains("Ann, for 1 h 0 min") && t.contains("someone with the connect link, for 1 min"), "{t}");
         assert!(t.contains("Acme") && t.contains("UNINSTALL") && t.contains("RESTART"), "{t}");
         assert!(r.online());

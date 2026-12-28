@@ -16,8 +16,8 @@ description: 连接怎么受到保护，谁能进来，链接泄露了怎么办�
 
 | 命令 | 谁可以连接 |
 |---|---|
-| `rdesk-agent access account` | 桌面所在工作区的成员、持有分享链接的人，以及持有连接链接的人。这是默认设置 |
-| `rdesk-agent access link-only` | 只有持有连接链接的人。控制台能看到它的状态，但控制台和我们的服务都无法放任何人进来 |
+| `tabdoor-agent access account` | 桌面所在工作区的成员、持有分享链接的人，以及持有连接链接的人。这是默认设置 |
+| `tabdoor-agent access link-only` | 只有持有连接链接的人。控制台能看到它的状态，但控制台和我们的服务都无法放任何人进来 |
 
 修改后请[重启 agent](/zh/help/install/#restart)。
 
@@ -26,7 +26,7 @@ description: 连接怎么受到保护，谁能进来，链接泄露了怎么办�
 在那台机器上运行下面的命令，然后[重启 agent](/zh/help/install/#restart)。它会打印新链接，旧链接全部失效：
 
 ```
-rdesk-agent reset-key
+tabdoor-agent reset-key
 ```
 
 从控制台连接不受影响。如果泄露的是*分享链接*，在桌面页面的**分享**里撤销它就行。

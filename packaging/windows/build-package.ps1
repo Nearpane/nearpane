@@ -1,10 +1,10 @@
 <#
-Build the Windows agent package: dist\rdesk-agent-windows-x86_64.zip
+Build the Windows agent package: dist\tabdoor-agent-windows-x86_64.zip
 
-  $env:RDESK_PROD_SIGNAL_URL = "wss://rdesk.example.com"
+  $env:RDESK_PROD_SIGNAL_URL = "wss://tabdoor.example.com"
   packaging\windows\build-package.ps1
 
-The zip holds rdesk-agent.exe, the GStreamer DLLs it and its plugins need
+The zip holds tabdoor-agent.exe, the GStreamer DLLs it and its plugins need
 (found by walking the PE import tables), the plugins in lib\gstreamer-1.0,
 install.ps1, and the Virtual Display Driver in vdd\. Users need nothing else
 installed.
@@ -19,7 +19,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$Out = Join-Path $Root 'dist\rdesk-agent-windows-x86_64.zip'
+$Out = Join-Path $Root 'dist\tabdoor-agent-windows-x86_64.zip'
 if (-not $GstRoot -or -not (Test-Path (Join-Path $GstRoot 'bin\gstreamer-1.0-0.dll'))) {
     throw "GStreamer not found; install the MSVC x86_64 runtime + devel packages or pass -GstRoot"
 }
@@ -109,11 +109,14 @@ cargo build --release --quiet
 if ($LASTEXITCODE) { throw 'cargo build failed' }
 Pop-Location
 
-$Stage = Join-Path ([IO.Path]::GetTempPath()) ("rdesk-pkg-" + [Guid]::NewGuid())
+$Stage = Join-Path ([IO.Path]::GetTempPath()) ("tabdoor-pkg-" + [Guid]::NewGuid())
 $StagePlugins = Join-Path $Stage 'lib\gstreamer-1.0'
 New-Item -ItemType Directory -Force $StagePlugins | Out-Null
 try {
-    Copy-Item (Join-Path $Root 'agent\target\release\rdesk-agent.exe') $Stage
+    Copy-Item (Join-Path $Root 'agent\target\release\tabdoor-agent.exe') $Stage
+    # Agents from before the rename to Tabdoor accept an update only if it has
+    # this name (OLD_EXE in agent/src/update.rs).
+    Copy-Item (Join-Path $Root 'agent\target\release\tabdoor-agent.exe') (Join-Path $Stage 'rdesk-agent.exe')
     Copy-Item (Join-Path $Root 'deploy\windows\install.ps1') $Stage
 
     Write-Host '==> Virtual Display Driver'
@@ -150,7 +153,7 @@ try {
     $System32 = [Environment]::GetFolderPath('System')
     $seen = @{}
     $queue = New-Object System.Collections.Queue
-    $queue.Enqueue((Join-Path $Stage 'rdesk-agent.exe'))
+    $queue.Enqueue((Join-Path $Stage 'tabdoor-agent.exe'))
     Get-ChildItem $StagePlugins -Filter *.dll | ForEach-Object { $queue.Enqueue($_.FullName) }
     while ($queue.Count) {
         foreach ($dll in Get-PeImports $queue.Dequeue()) {

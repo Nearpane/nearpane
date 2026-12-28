@@ -4,16 +4,16 @@
 //! (`linux-x86_64.json`: version, build number, file name, size, SHA-256) and
 //! signs it with the release key; the matching public keys are compiled in
 //! (release-keys.txt). The agent fetches `<web url>/updates/<platform>.json`
-//! and its `.sig` from its own rdesk server, but trusts only the signature: a
+//! and its `.sig` from its own Tabdoor server, but trusts only the signature: a
 //! compromised server can withhold updates, never push its own code.
 //!
 //! A newer build is downloaded and checked into `<updates>/<build>/`:
-//! - Linux: `~/.local/share/rdesk/updates/<build>/rdesk-agent` (the
+//! - Linux: `~/.local/share/tabdoor/updates/<build>/tabdoor-agent` (the
 //!   single-file build). The agent runs as the desktop user and can't replace
-//!   /usr/local/bin/rdesk-agent, so `run` hands over to the newest staged
+//!   /usr/local/bin/tabdoor-agent, so `run` hands over to the newest staged
 //!   build when it starts (`forward_to_staged`), and the agent exits once
 //!   nobody is connected so systemd starts it again.
-//! - Windows: `%ProgramData%\rdesk\updates\<build>\` (the unzipped package).
+//! - Windows: `%ProgramData%\tabdoor\updates\<build>\` (the unzipped package).
 //!   The session child exits with EXIT_FOR_UPDATE once idle; the service then
 //!   starts the child from there (`choose_exe`) and switches itself to it.
 //!
@@ -171,11 +171,16 @@ pub fn updates_dir() -> Result<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        Ok(crate::platform::dirs::data()?.join("rdesk/updates"))
+        Ok(crate::platform::dirs::app(&crate::platform::dirs::data()?).join("updates"))
     }
 }
 
-const EXE: &str = if cfg!(windows) { "rdesk-agent.exe" } else { "rdesk-agent" };
+const EXE: &str = if cfg!(windows) { "tabdoor-agent.exe" } else { "tabdoor-agent" };
+/// Its name before the rename to Tabdoor. On machines installed then, an old
+/// agent (/usr/local/bin/rdesk-agent, or the Windows service until it
+/// restarts) picks the staged build and knows only this name, so staged
+/// builds carry both.
+const OLD_EXE: &str = if cfg!(windows) { "rdesk-agent.exe" } else { "rdesk-agent" };
 
 /// Staged builds in `dir`, newest first: (build, its agent executable).
 fn staged(dir: &Path) -> Vec<(u64, PathBuf)> {
@@ -185,8 +190,8 @@ fn staged(dir: &Path) -> Vec<(u64, PathBuf)> {
         .flatten()
         .filter_map(|e| {
             let b: u64 = e.file_name().to_str()?.parse().ok()?;
-            let exe = e.path().join(EXE);
-            exe.is_file().then_some((b, exe))
+            let exe = [EXE, OLD_EXE].map(|n| e.path().join(n)).into_iter().find(|p| p.is_file())?;
+            Some((b, exe))
         })
         .collect();
     out.sort_by_key(|s| std::cmp::Reverse(s.0));
@@ -267,7 +272,7 @@ pub fn supervised() -> bool {
     #[cfg(target_os = "macos")]
     {
         // launchd names the job it started (install.rs: KeepAlive restarts it).
-        std::env::var("XPC_SERVICE_NAME").is_ok_and(|label| label == "com.rdesk.agent")
+        std::env::var("XPC_SERVICE_NAME").is_ok_and(|label| label == crate::install::LABEL || label == crate::install::OLD_LABEL)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -301,7 +306,7 @@ pub fn check(cfg: &Config) -> Result<Outcome> {
         .tls_config(crate::tls::client_config(cfg.ca_cert.as_deref())?)
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(60))
-        .user_agent(&format!("rdesk-agent/{VERSION}"))
+        .user_agent(&format!("tabdoor-agent/{VERSION}"))
         .build();
     let body = get(&http, &url, MAX_MANIFEST).map_err(|e| match e.downcast_ref::<ureq::Error>() {
         Some(ureq::Error::Status(404, _)) => anyhow::anyhow!("the server offers no updates ({url} not found)"),
@@ -391,6 +396,10 @@ fn stage(dir: &Path, file: &Path, m: &Manifest) -> Result<()> {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&exe, fs::Permissions::from_mode(0o755))?;
         }
+        let old = tmp.join(OLD_EXE);
+        if !old.exists() && fs::hard_link(&exe, &old).is_err() {
+            fs::copy(&exe, &old)?;
+        }
         Ok(())
     })();
     let home = dir.join(m.build.to_string());
@@ -458,7 +467,7 @@ mod tests {
             version: "0.1.0".into(),
             build: 1_800_000_000,
             commit: "abc1234".into(),
-            file: "rdesk-agent-linux-x86_64".into(),
+            file: "tabdoor-agent-linux-x86_64".into(),
             size: 3,
             sha256: hex(&Sha256::digest(b"new")),
         }
@@ -496,7 +505,7 @@ mod tests {
 
     #[test]
     fn staging_and_choosing() {
-        let dir = std::env::temp_dir().join(format!("rdesk-update-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tabdoor-update-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join(".dl");
@@ -506,6 +515,10 @@ mod tests {
         stage(&dir, &file, &Manifest { build: 1_700_000_000, ..manifest() }).unwrap();
         assert_eq!(staged(&dir).iter().map(|s| s.0).collect::<Vec<_>>(), [1_800_000_000, 1_700_000_000]);
         assert_eq!(fs::read(dir.join("1800000000").join(EXE)).unwrap(), b"new");
+        // An agent from before the rename finds it too, and one it staged is found.
+        assert_eq!(fs::read(dir.join("1800000000").join(OLD_EXE)).unwrap(), b"new");
+        fs::remove_file(dir.join("1700000000").join(EXE)).unwrap();
+        assert_eq!(staged(&dir)[1].1, dir.join("1700000000").join(OLD_EXE));
 
         // As build 1 (CI test builds carry a real build number, so not build()).
         assert!(choose_staged_over(&dir, 1_800_000_000).is_none(), "nothing newer than itself");
@@ -531,14 +544,14 @@ mod tests {
 
     #[test]
     fn unzip_refuses_escaping_entries() {
-        let dir = std::env::temp_dir().join(format!("rdesk-unzip-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tabdoor-unzip-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let zip_path = dir.join("p.zip");
         {
             let mut w = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
             let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-            w.start_file("rdesk-agent.exe", opts).unwrap();
+            w.start_file("tabdoor-agent.exe", opts).unwrap();
             w.write_all(b"exe").unwrap();
             w.start_file("lib/gstreamer-1.0/plugin.dll", opts).unwrap();
             w.write_all(b"dll").unwrap();

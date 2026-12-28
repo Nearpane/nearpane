@@ -1,4 +1,4 @@
-package com.rdesk.agent
+package com.tabdoor.agent
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
@@ -62,7 +62,7 @@ class InputService : AccessibilityService() {
             is Command.Global -> global(c.nav)
             is Command.SetClipboard -> try {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("rdesk", c.text))
+                cm.setPrimaryClip(ClipData.newPlainText("Tabdoor", c.text))
             } catch (e: Exception) {
                 Log.d(TAG, "clipboard: $e")
             }
@@ -181,7 +181,7 @@ class InputService : AccessibilityService() {
     }
 
     companion object {
-        const val TAG = "rdesk"
+        const val TAG = "tabdoor"
 
         @Volatile
         var instance: InputService? = null

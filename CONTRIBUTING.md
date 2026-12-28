@@ -1,4 +1,4 @@
-# Contributing to rdesk
+# Contributing to Tabdoor
 
 Thanks for helping. Bug reports, fixes, translations and docs are all welcome.
 
@@ -16,7 +16,7 @@ Before your first pull request can be merged, you sign the
 [Contributor License Agreement](CLA.md). A bot asks you on the pull request;
 you reply with one sentence, once.
 
-Why: rdesk is published under the AGPLv3, and the CLA also lets the project
+Why: Tabdoor is published under the AGPLv3, and the CLA also lets the project
 offer the code under other terms (for example a commercial licence for
 companies that can't use the AGPL). You keep the copyright in your work.
 

@@ -2,7 +2,7 @@
 
 What the site gives search engines, and the one-time steps to get it into
 Google and Bing once it runs at its final address. Nothing here is needed for
-rdesk to work.
+Tabdoor to work.
 
 ## What the site already does
 

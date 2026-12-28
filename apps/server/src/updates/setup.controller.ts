@@ -3,6 +3,8 @@
 //
 //   GET /download/<platform>   the newest agent this server offers (no login;
 //                              the same files agents update from at /updates/)
+//   GET /install.sh           the one-line installer from the home page; also at
+//                              /download/install.sh, which every proxy routes here
 //   GET /api/agent-setup       what the dashboard's "Add desktop" needs: the
 //                              downloads available, and this server's own CA
 //                              certificate if it has one (private networks)
@@ -12,6 +14,7 @@ import type { Response } from 'express';
 import { readFile } from 'node:fs/promises';
 import { SessionGuard } from '../auth/session.guard.js';
 import { CONFIG, type Config } from '../config.js';
+import { installScript } from './install-script.js';
 import { PLATFORMS, UpdatesService } from './updates.service.js';
 
 const CA_CACHE_MS = 3600_000;
@@ -25,6 +28,15 @@ export class SetupController {
     private readonly updates: UpdatesService,
     @Inject(CONFIG) private readonly cfg: Config,
   ) {}
+
+  // Before download/:platform, which would match it too.
+  @Get(['install.sh', 'download/install.sh'])
+  script(@Res() res: Response) {
+    const d = this.updates.download('linux-x86_64');
+    if (!d) throw new NotFoundException('No agent for linux-x86_64 on this server');
+    res.set('cache-control', 'no-cache');
+    res.type('text/plain').send(installScript(this.cfg.publicUrl, d.sha256));
+  }
 
   @Get('download/:platform')
   download(@Param('platform') platform: string, @Res() res: Response) {

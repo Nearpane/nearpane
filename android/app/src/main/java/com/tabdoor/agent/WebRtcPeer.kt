@@ -1,4 +1,4 @@
-package com.rdesk.agent
+package com.tabdoor.agent
 
 import android.util.Log
 import kotlinx.serialization.json.Json
@@ -61,7 +61,7 @@ class WebRtcPeer(
         pc = factory.createPeerConnection(config, Observer()) ?: error("createPeerConnection failed")
         transceiver = pc.addTransceiver(
             track,
-            RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, listOf("rdesk")),
+            RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, listOf("tabdoor")),
         )
         channel("input", DataChannel.Init())
         channel("mouse", DataChannel.Init().apply { ordered = false; maxRetransmits = 0 })
@@ -211,7 +211,7 @@ class WebRtcPeer(
     }
 
     companion object {
-        const val TAG = "rdesk"
+        const val TAG = "tabdoor"
 
         /** The server's [{urls, username?, credential?}] as libwebrtc ICE servers. */
         fun parseIce(a: JsonArray): List<PeerConnection.IceServer> = a.mapNotNull { e ->

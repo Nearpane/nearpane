@@ -6,7 +6,7 @@
 #   scripts/dev.sh            # Ctrl+C stops everything it started
 #   PORT=8090 DISPLAY_NUM=21 PROFILE=dev2 scripts/dev.sh   # a second, independent stack
 #
-# Everything binds to localhost and uses ~/.config/rdesk/dev.json, so it never
+# Everything binds to localhost and uses ~/.config/tabdoor/dev.json, so it never
 # touches a production config or service. Already-running pieces (an rdesk
 # server on $PORT, an X server on :$DISPLAY_NUM) are reused, not restarted.
 set -euo pipefail
@@ -20,7 +20,7 @@ PROFILE="${PROFILE:-dev}"
 # the Xvfb this script starts can't change size.
 RESIZE="${RESIZE:-0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-AGENT="$ROOT/agent/target/debug/rdesk-agent"
+AGENT="$ROOT/agent/target/debug/tabdoor-agent"
 DPY=":$DISPLAY_NUM"
 
 pids=()

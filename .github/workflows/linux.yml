@@ -1,4 +1,4 @@
-# Builds the single-file Linux agent (dist/rdesk-agent-linux-x86_64, uploaded
+# Builds the single-file Linux agent (dist/tabdoor-agent-linux-x86_64, uploaded
 # as a workflow artifact) and checks that it runs on clean systems without
 # GStreamer. Built on Debian 12, so it needs glibc 2.36 or newer: Debian 12+,
 # Ubuntu 23.04+, Fedora 37+, RHEL/Alma/Rocky 10.
@@ -7,7 +7,7 @@
 # without it, installs pass --signal.
 # Updates: with the RDESK_UPDATE_KEY secret (a release signing key, see
 # agent/release-keys.txt), the build also gets a signed linux-x86_64.json
-# manifest, published next to it for rdesk servers to offer (src/update.rs).
+# manifest, published next to it for Tabdoor servers to offer (src/update.rs).
 name: linux
 
 on:
@@ -64,7 +64,7 @@ jobs:
           RDESK_UPDATE_KEY: ${{ secrets.RDESK_UPDATE_KEY }}
         run: |
           if [ -z "$RDESK_UPDATE_KEY" ]; then echo "No RDESK_UPDATE_KEY secret: no update manifest"; exit 0; fi
-          dist/rdesk-agent-linux-x86_64 release-manifest --platform linux-x86_64 --file dist/rdesk-agent-linux-x86_64 --out-dir dist
+          dist/tabdoor-agent-linux-x86_64 release-manifest --platform linux-x86_64 --file dist/tabdoor-agent-linux-x86_64 --out-dir dist
 
       # Hands the build to the jobs below: the cache has its own quota, so this
       # works when artifact storage is full. Paths, and zstd being installed,
@@ -72,10 +72,10 @@ jobs:
       - uses: actions/cache/save@v6
         with:
           path: |
-            dist/rdesk-agent-linux-x86_64
+            dist/tabdoor-agent-linux-x86_64
             dist/linux-x86_64.json
             dist/linux-x86_64.json.sig
-          key: rdesk-agent-linux-x86_64-${{ github.run_id }}
+          key: tabdoor-agent-linux-x86_64-${{ github.run_id }}
 
       # Only a convenience (the build of a branch): when the account's artifact
       # storage is full, publishing goes on without it.
@@ -83,9 +83,9 @@ jobs:
         continue-on-error: true
         with:
           retention-days: 7
-          name: rdesk-agent-linux-x86_64
+          name: tabdoor-agent-linux-x86_64
           path: |
-            dist/rdesk-agent-linux-x86_64
+            dist/tabdoor-agent-linux-x86_64
             dist/linux-x86_64.json
             dist/linux-x86_64.json.sig
 
@@ -101,19 +101,19 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: |
-            dist/rdesk-agent-linux-x86_64
+            dist/tabdoor-agent-linux-x86_64
             dist/linux-x86_64.json
             dist/linux-x86_64.json.sig
-          key: rdesk-agent-linux-x86_64-${{ github.run_id }}
+          key: tabdoor-agent-linux-x86_64-${{ github.run_id }}
           fail-on-cache-miss: true
-      - name: rdesk-agent check
+      - name: tabdoor-agent check
         run: |
-          chmod +x dist/rdesk-agent-linux-x86_64
+          chmod +x dist/tabdoor-agent-linux-x86_64
           docker run --rm -v "$PWD/dist:/dist:ro" -w /tmp ${{ matrix.image }} \
-            sh -ec '/dist/rdesk-agent-linux-x86_64 --version; /dist/rdesk-agent-linux-x86_64 check'
+            sh -ec '/dist/tabdoor-agent-linux-x86_64 --version; /dist/tabdoor-agent-linux-x86_64 check'
 
   # Latest main build at a fixed address: the "nightly" release
-  # (gh release download nightly -R <repo> -p rdesk-agent-linux-x86_64).
+  # (gh release download nightly -R <repo> -p tabdoor-agent-linux-x86_64).
   publish:
     needs: smoke
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -124,10 +124,10 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: |
-            dist/rdesk-agent-linux-x86_64
+            dist/tabdoor-agent-linux-x86_64
             dist/linux-x86_64.json
             dist/linux-x86_64.json.sig
-          key: rdesk-agent-linux-x86_64-${{ github.run_id }}
+          key: tabdoor-agent-linux-x86_64-${{ github.run_id }}
           fail-on-cache-miss: true
       - name: Upload to the nightly release
         working-directory: dist
@@ -140,10 +140,10 @@ jobs:
             gh api -X PATCH "repos/$R/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true >/dev/null
           else
             gh release create nightly -R "$R" --prerelease --target "$GITHUB_SHA" --title "Nightly" \
-              --notes "Latest successful build of main. Linux: one file, run \`sudo ./rdesk-agent-linux-x86_64 install\`. Windows: unzip, run \`rdesk-agent.exe install\` as Administrator." ||
+              --notes "Latest successful build of main. Linux: one file, run \`sudo ./tabdoor-agent-linux-x86_64 install\`. Windows: unzip, run \`tabdoor-agent.exe install\` as Administrator." ||
               gh release view nightly -R "$R" >/dev/null # the Windows workflow may have created it meanwhile
           fi
-          gh release upload nightly rdesk-agent-linux-x86_64 -R "$R" --clobber
+          gh release upload nightly tabdoor-agent-linux-x86_64 -R "$R" --clobber
           # The manifest after the file it names.
           if [ -f linux-x86_64.json ]; then
             gh release upload nightly linux-x86_64.json.sig linux-x86_64.json -R "$R" --clobber

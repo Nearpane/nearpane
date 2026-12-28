@@ -1,10 +1,10 @@
 ---
 title: Refund Policy
-description: When and how you can get your money back for an rdesk subscription.
+description: When and how you can get your money back for a Tabdoor subscription.
 updated: 2026-12-21
 ---
 
-You can try rdesk on the Free plan for as long as you like before paying.
+You can try Tabdoor on the Free plan for as long as you like before paying.
 If a paid plan doesn't work out, this is how refunds work.
 
 ## 14 days, no questions asked

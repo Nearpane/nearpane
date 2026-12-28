@@ -1,4 +1,4 @@
-//! `rdesk-agent service`: the Windows service (LocalSystem, session 0).
+//! `tabdoor-agent service`: the Windows service (LocalSystem, session 0).
 //!
 //! Services can't see any desktop, so this one runs the actual agent as a
 //! child process inside the console session, as SYSTEM, on the desktop that
@@ -9,7 +9,7 @@
 //! desktop changes (session.rs); this loop restarts it there, and restarts it
 //! in the new session when the console session changes.
 //!
-//! Settings: C:\ProgramData\rdesk\prod.json (readable by SYSTEM and
+//! Settings: C:\ProgramData\tabdoor\prod.json (readable by SYSTEM and
 //! Administrators only); logs: agent.log and service.log next to it.
 
 use anyhow::{bail, Context, Result};
@@ -33,18 +33,40 @@ use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
+use super::super::dirs::{APP, OLD_APP};
 use super::session::{EXIT_TO_DEFAULT, EXIT_TO_SCREENSAVER, EXIT_TO_WINLOGON};
 use crate::update::{self, EXIT_CAPTURE_BROKEN, EXIT_FOR_UPDATE, EXIT_RESTART};
 
-pub const SERVICE_NAME: &str = "rdesk-agent";
+/// Whether this machine's install dates from before the rename to Tabdoor:
+/// then the service and folders keep their old names until install.ps1 runs
+/// again. Judged by Program Files, where only administrators can put things;
+/// anyone may make folders in ProgramData.
+fn old_install() -> bool {
+    static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OLD.get_or_init(|| {
+        let programs = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+        !programs.join(APP).exists() && programs.join(OLD_APP).join("rdesk-agent.exe").exists()
+    })
+}
+
+/// The agent's folder name in ProgramData and AppData.
+pub fn app_name() -> &'static str {
+    if old_install() { OLD_APP } else { APP }
+}
+
+/// The service's name, also that of its firewall rule and (with the profile) its pipe.
+pub fn service_name() -> &'static str {
+    if old_install() { "rdesk-agent" } else { "tabdoor-agent" }
+}
+
 const NO_SESSION: u32 = 0xFFFF_FFFF;
 
-/// C:\ProgramData\rdesk: the service's settings and logs.
+/// C:\ProgramData\tabdoor: the service's settings and logs.
 pub fn data_dir() -> PathBuf {
     std::env::var_os("ProgramData")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
-        .join("rdesk")
+        .join(app_name())
 }
 
 /// The service's settings file.
@@ -54,9 +76,9 @@ pub fn config_path() -> PathBuf {
 
 define_windows_service!(ffi_service_main, service_main);
 
-/// Entry point for `rdesk-agent service` (started by the Service Control Manager).
+/// Entry point for `tabdoor-agent service` (started by the Service Control Manager).
 pub fn run() -> Result<()> {
-    service_dispatcher::start(SERVICE_NAME, ffi_service_main).context("not started as a service (use install)")?;
+    service_dispatcher::start(service_name(), ffi_service_main).context("not started as a service (use install)")?;
     Ok(())
 }
 
@@ -76,7 +98,7 @@ fn run_service() -> Result<()> {
         ServiceControl::Interrogate | ServiceControl::SessionChange(_) => ServiceControlHandlerResult::NoError,
         _ => ServiceControlHandlerResult::NotImplemented,
     };
-    let status = service_control_handler::register(SERVICE_NAME, handler)?;
+    let status = service_control_handler::register(service_name(), handler)?;
     let set = |state: ServiceState, accept: ServiceControlAccept| {
         status.set_service_status(ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
@@ -210,7 +232,7 @@ fn wide(s: &str) -> Vec<u16> {
 /// The agent to start: the newest staged update (update.rs) if it's newer than
 /// this service, else the service's own executable.
 fn agent_exe(adopted: &mut Option<PathBuf>) -> PathBuf {
-    let own = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rdesk-agent.exe"));
+    let own = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("tabdoor-agent.exe"));
     let Some((build, exe)) = update::updates_dir().ok().and_then(|dir| update::choose_staged(&dir)) else { return own };
     if adopted.as_ref() != Some(&exe) {
         adopt(&exe, build);
@@ -224,11 +246,11 @@ fn agent_exe(adopted: &mut Option<PathBuf>) -> PathBuf {
 fn adopt(exe: &Path, build: u64) {
     tracing::info!("switching to build {build} ({})", exe.display());
     let rule = Command::new("netsh")
-        .args(["advfirewall", "firewall", "add", "rule", "name=rdesk-agent", "dir=in", "action=allow", "protocol=UDP", "enable=yes"])
+        .args(["advfirewall", "firewall", "add", "rule", &format!("name={}", service_name()), "dir=in", "action=allow", "protocol=UDP", "enable=yes"])
         .arg(format!("program={}", exe.display()))
         .output();
     let bin = format!("\"{}\" --log-file \"{}\" service", exe.display(), data_dir().join("service.log").display());
-    let config = Command::new("sc.exe").args(["config", SERVICE_NAME, "binPath="]).arg(&bin).output();
+    let config = Command::new("sc.exe").args(["config", service_name(), "binPath="]).arg(&bin).output();
     for (what, r) in [("firewall rule", rule), ("service path", config)] {
         match r {
             Ok(o) if o.status.success() => {}
@@ -238,7 +260,7 @@ fn adopt(exe: &Path, build: u64) {
     }
 }
 
-/// Start `rdesk-agent run --session-child` as SYSTEM in `session`, on `desktop`.
+/// Start `tabdoor-agent run --session-child` as SYSTEM in `session`, on `desktop`.
 fn launch(exe: &Path, session: u32, desktop: &str) -> Result<Child> {
     let dir = data_dir();
     let cmdline = format!(
