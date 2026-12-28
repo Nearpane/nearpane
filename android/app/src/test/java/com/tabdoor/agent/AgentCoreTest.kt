@@ -1,4 +1,4 @@
-package com.rdesk.agent
+package com.tabdoor.agent
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -67,7 +67,7 @@ class AgentCoreTest {
 
     private fun msg(vararg kv: Pair<String, Any>) = JsonObject(kv.associate { (k, v) -> k to if (v is Number) JsonPrimitive(v) else JsonPrimitive(v.toString()) }).toString()
 
-    private val cfg = Config.new("wss://rdesk.example.com", "https://rdesk.example.com")
+    private val cfg = Config.new("wss://tabdoor.example.com", "https://tabdoor.example.com")
 
     /** The browser's side of the handshake (session.ts), with [key]. */
     private fun handshake(core: AgentCore, io: FakeIo, sid: String, key: ByteArray, pass: String? = null): Boolean {
@@ -145,7 +145,7 @@ class AgentCoreTest {
 
     @Test
     fun serverPassesOnlyInAccountMode() {
-        val vector = Json.parseToJsonElement(File(System.getProperty("rdesk.protocol") ?: "../../packages/protocol", "pass-vector.json").readText()).jsonObject
+        val vector = Json.parseToJsonElement(File(System.getProperty("tabdoor.protocol") ?: "../../packages/protocol", "pass-vector.json").readText()).jsonObject
         fun v(k: String) = vector[k]!!.jsonPrimitive.content
         val sessionKey = Auth.unb64(v("sessionKey"))!!
         val base = cfg.copy(deviceId = v("deviceId"))
@@ -201,12 +201,12 @@ class AgentCoreTest {
 
     @Test
     fun configLinksAndUrls() {
-        val c = Config("dev12345", "k".repeat(43), "s".repeat(43), "wss://rdesk.example.com/", "https://rdesk.example.com/")
-        assertEquals("https://rdesk.example.com/c/dev12345#k=${"k".repeat(43)}", c.connectLink)
-        assertEquals("wss://rdesk.example.com/ws/agent?id=dev12345", c.agentWsUrl)
-        assertEquals("wss://rdesk.example.com" to "https://rdesk.example.com", Config.serverUrls("rdesk.example.com"))
+        val c = Config("dev12345", "k".repeat(43), "s".repeat(43), "wss://tabdoor.example.com/", "https://tabdoor.example.com/")
+        assertEquals("https://tabdoor.example.com/c/dev12345#k=${"k".repeat(43)}", c.connectLink)
+        assertEquals("wss://tabdoor.example.com/ws/agent?id=dev12345", c.agentWsUrl)
+        assertEquals("wss://tabdoor.example.com" to "https://tabdoor.example.com", Config.serverUrls("tabdoor.example.com"))
         assertEquals("ws://10.0.2.2:8080" to "http://10.0.2.2:8080", Config.serverUrls("http://10.0.2.2:8080/"))
-        assertEquals("wss://rdesk.example.com" to "https://rdesk.example.com", Config.serverUrls("wss://rdesk.example.com"))
+        assertEquals("wss://tabdoor.example.com" to "https://tabdoor.example.com", Config.serverUrls("wss://tabdoor.example.com"))
         assertNull(Config.serverUrls("ftp://x"))
         assertNull(Config.serverUrls(""))
         assertEquals("rdt_ab-_9", Config.checkToken(" rdt_ab-_9 "))

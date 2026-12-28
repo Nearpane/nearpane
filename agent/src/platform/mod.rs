@@ -146,7 +146,7 @@ pub trait Desktop: Send + Sync {
     fn set_clipboard_files(&self, paths: &[PathBuf]) -> Result<()>;
 }
 
-/// GStreamer elements `capture_source` uses here (`rdesk-agent check`).
+/// GStreamer elements `capture_source` uses here (`tabdoor-agent check`).
 #[cfg(target_os = "linux")]
 pub const CAPTURE_ELEMENTS: &[&str] = &["ximagesrc"];
 #[cfg(windows)]

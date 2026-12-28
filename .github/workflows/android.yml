@@ -1,6 +1,6 @@
 # Builds the Android app that shares a phone's screen (android/), runs its
 # unit tests (including the shared protocol vectors in packages/protocol),
-# starts it on an emulator, and publishes rdesk-agent-android.apk to the
+# starts it on an emulator, and publishes tabdoor-agent-android.apk to the
 # nightly release.
 #
 # Signing: with the RDESK_ANDROID_KEYSTORE_B64 secret (base64 of a .jks) and
@@ -70,10 +70,10 @@ jobs:
           mkdir -p ../dist
           if [ -n "$RDESK_ANDROID_KEYSTORE" ]; then
             gradle --no-daemon assembleRelease
-            cp app/build/outputs/apk/release/app-release.apk ../dist/rdesk-agent-android.apk
+            cp app/build/outputs/apk/release/app-release.apk ../dist/tabdoor-agent-android.apk
           else
             gradle --no-daemon assembleDebug
-            cp app/build/outputs/apk/debug/app-debug.apk ../dist/rdesk-agent-android.apk
+            cp app/build/outputs/apk/debug/app-debug.apk ../dist/tabdoor-agent-android.apk
           fi
           ls -l ../dist
 
@@ -89,8 +89,8 @@ jobs:
       # works when artifact storage is full.
       - uses: actions/cache/save@v6
         with:
-          path: dist/rdesk-agent-android.apk
-          key: rdesk-agent-android-${{ github.run_id }}
+          path: dist/tabdoor-agent-android.apk
+          key: tabdoor-agent-android-${{ github.run_id }}
 
       # Only a convenience (the build of a branch): when the account's artifact
       # storage is full, publishing goes on without it.
@@ -98,8 +98,8 @@ jobs:
         continue-on-error: true
         with:
           retention-days: 7
-          name: rdesk-agent-android
-          path: dist/rdesk-agent-android.apk
+          name: tabdoor-agent-android
+          path: dist/tabdoor-agent-android.apk
 
   # Installs and opens the app on an emulator; fails if it crashes. (Screen
   # capture needs a consent tap, so streaming itself isn't exercised here.)
@@ -109,8 +109,8 @@ jobs:
     steps:
       - uses: actions/cache/restore@v6
         with:
-          path: dist/rdesk-agent-android.apk
-          key: rdesk-agent-android-${{ github.run_id }}
+          path: dist/tabdoor-agent-android.apk
+          key: tabdoor-agent-android-${{ github.run_id }}
           fail-on-cache-miss: true
 
       - name: Enable KVM
@@ -126,12 +126,12 @@ jobs:
           target: google_apis
           disable-animations: true
           script: |
-            adb install -r dist/rdesk-agent-android.apk
+            adb install -r dist/tabdoor-agent-android.apk
             adb logcat -c
-            adb shell am start -W -n com.rdesk.agent/.MainActivity
+            adb shell am start -W -n com.tabdoor.agent/.MainActivity
             sleep 5
-            adb shell pidof com.rdesk.agent
-            ! adb logcat -d -b crash | grep -q com.rdesk.agent
+            adb shell pidof com.tabdoor.agent
+            ! adb logcat -d -b crash | grep -q com.tabdoor.agent
 
   # Latest main build at a fixed address: the "nightly" release.
   publish:
@@ -143,8 +143,8 @@ jobs:
     steps:
       - uses: actions/cache/restore@v6
         with:
-          path: dist/rdesk-agent-android.apk
-          key: rdesk-agent-android-${{ github.run_id }}
+          path: dist/tabdoor-agent-android.apk
+          key: tabdoor-agent-android-${{ github.run_id }}
           fail-on-cache-miss: true
       - name: Upload to the nightly release
         env:
@@ -155,4 +155,4 @@ jobs:
             gh release create nightly -R "$R" --prerelease --target "$GITHUB_SHA" --title "Nightly" --notes "Latest successful build of main." ||
               gh release view nightly -R "$R" >/dev/null # another workflow may have created it meanwhile
           fi
-          gh release upload nightly dist/rdesk-agent-android.apk -R "$R" --clobber
+          gh release upload nightly dist/tabdoor-agent-android.apk -R "$R" --clobber

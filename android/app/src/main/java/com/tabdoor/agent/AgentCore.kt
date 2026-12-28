@@ -1,4 +1,4 @@
-package com.rdesk.agent
+package com.tabdoor.agent
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject

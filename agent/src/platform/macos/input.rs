@@ -37,7 +37,7 @@ fn run(rx: Receiver<InputEvent>) {
     while let Ok(ev) = rx.recv() {
         // SAFETY: plain query.
         if !warned && !unsafe { AXIsProcessTrusted() } {
-            tracing::warn!("input is ignored until rdesk-agent has the Accessibility permission (System Settings > Privacy & Security > Accessibility)");
+            tracing::warn!("input is ignored until tabdoor-agent has the Accessibility permission (System Settings > Privacy & Security > Accessibility)");
             warned = true;
         }
         inj.handle(ev);
@@ -218,7 +218,7 @@ pub fn lock_screen() -> Result<()> {
     // SAFETY: plain queries and event constructors; events are released by post().
     unsafe {
         if !AXIsProcessTrusted() {
-            anyhow::bail!("rdesk-agent needs the Accessibility permission to lock the screen");
+            anyhow::bail!("tabdoor-agent needs the Accessibility permission to lock the screen");
         }
         let source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
         let flags = kCGEventFlagMaskControl | kCGEventFlagMaskCommand;

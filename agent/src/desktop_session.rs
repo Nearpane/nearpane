@@ -46,7 +46,7 @@ impl DesktopSession {
         if !cfg!(target_os = "linux") {
             bail!("--session-cmd is for Linux");
         }
-        let dir = crate::platform::dirs::cache()?.join("rdesk");
+        let dir = crate::platform::dirs::app(&crate::platform::dirs::cache()?);
         std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
         let name: String = display.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
         let pidfile = dir.join(format!("desktop-session{name}.pid"));
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn reads_pidfile() {
-        let dir = std::env::temp_dir().join(format!("rdesk-ds-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tabdoor-ds-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("p");
         std::fs::write(&f, "123 456\n").unwrap();

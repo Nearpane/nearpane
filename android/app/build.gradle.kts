@@ -6,21 +6,21 @@ plugins {
 // Like the Rust agent: build number = commit time, commit hash, and an
 // optional baked-in production server (RDESK_PROD_SIGNAL_URL, https:// or wss://).
 fun env(name: String) = System.getenv(name)?.takeIf { it.isNotBlank() }
-val rdeskBuild = env("RDESK_BUILD")?.toLongOrNull() ?: 0L
+val tabdoorBuild = env("RDESK_BUILD")?.toLongOrNull() ?: 0L
 val prodServer = env("RDESK_PROD_SIGNAL_URL")?.replaceFirst("wss://", "https://")?.replaceFirst("ws://", "http://") ?: ""
 
 android {
-    namespace = "com.rdesk.agent"
+    namespace = "com.tabdoor.agent"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.rdesk.agent"
+        applicationId = "com.tabdoor.agent"
         minSdk = 26
         targetSdk = 34
         // Build number as versionCode so nightly builds install over each other.
-        versionCode = if (rdeskBuild > 0) (rdeskBuild / 60).toInt() else 1
+        versionCode = if (tabdoorBuild > 0) (tabdoorBuild / 60).toInt() else 1
         versionName = "0.1.0"
-        buildConfigField("long", "RDESK_BUILD", "${rdeskBuild}L")
+        buildConfigField("long", "RDESK_BUILD", "${tabdoorBuild}L")
         buildConfigField("String", "RDESK_COMMIT", "\"${env("RDESK_COMMIT") ?: "dev"}\"")
         buildConfigField("String", "DEFAULT_SERVER", "\"$prodServer\"")
         ndk {
@@ -37,7 +37,7 @@ android {
             create("release") {
                 storeFile = file(ks)
                 storePassword = env("RDESK_ANDROID_KEYSTORE_PASSWORD")
-                keyAlias = env("RDESK_ANDROID_KEY_ALIAS") ?: "rdesk"
+                keyAlias = env("RDESK_ANDROID_KEY_ALIAS") ?: "tabdoor"
                 keyPassword = env("RDESK_ANDROID_KEY_PASSWORD") ?: env("RDESK_ANDROID_KEYSTORE_PASSWORD")
             }
         }
@@ -74,7 +74,7 @@ android {
 
 // Unit tests read the shared vectors in packages/protocol.
 tasks.withType<Test>().configureEach {
-    systemProperty("rdesk.protocol", rootProject.file("../packages/protocol").absolutePath)
+    systemProperty("tabdoor.protocol", rootProject.file("../packages/protocol").absolutePath)
 }
 
 dependencies {

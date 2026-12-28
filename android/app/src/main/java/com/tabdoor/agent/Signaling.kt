@@ -1,4 +1,4 @@
-package com.rdesk.agent
+package com.tabdoor.agent
 
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
  * on [loop], one thread.
  */
 class Signaling(private val url: String, private val onState: (String) -> Unit) {
-    val loop = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "rdesk-signaling") }.apply {
+    val loop = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "tabdoor-signaling") }.apply {
         // A pending reconnect must not hold up stop().
         executeExistingDelayedTasksAfterShutdownPolicy = false
     }
@@ -109,6 +109,6 @@ class Signaling(private val url: String, private val onState: (String) -> Unit) 
     }
 
     companion object {
-        const val TAG = "rdesk"
+        const val TAG = "tabdoor"
     }
 }

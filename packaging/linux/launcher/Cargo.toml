@@ -1,8 +1,8 @@
 [package]
-name = "rdesk-launcher"
+name = "tabdoor-launcher"
 version = "0.1.0"
 edition = "2021"
-description = "Single-file rdesk-agent for Linux: unpacks the bundled agent + GStreamer runtime and runs it"
+description = "Single-file tabdoor-agent for Linux: unpacks the bundled agent + GStreamer runtime and runs it"
 license = "AGPL-3.0-or-later"
 publish = false
 

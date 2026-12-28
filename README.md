@@ -47,7 +47,7 @@ browser ──WebRTC (UDP, DTLS-SRTP)── direct or via TURN ──► agent o
   side or intercept media. Spec: [`packages/protocol`](packages/protocol/src/index.ts), mirrored
   in [`agent/src/auth.rs`](agent/src/auth.rs).
 - After 5 failed auths in 10 minutes the agent refuses new attempts for 5 minutes.
-- `rdesk-agent reset-key` invalidates every old link (the device id stays).
+- `tabdoor-agent reset-key` invalidates every old link (the device id stays).
 - A device id belongs to the first agent that registers it: agents also hold a
   separate **registration secret**, and the server keeps its SHA-256 (in the
   database), so nobody who learns a device id can
@@ -64,7 +64,7 @@ Development and production never share configuration:
 | Signal server | `127.0.0.1:8080`, no TLS, no TURN | systemd `rdesk-signal`, behind Caddy (TLS) + coturn |
 | Settings | Built-in defaults | `/etc/rdesk/signal.env`, generated on the server |
 | Agent build | `cargo build` (debug) | `RDESK_PROD_SIGNAL_URL=wss://<domain> cargo build --release` |
-| Agent profile | `dev` → `~/.config/rdesk/dev.json` | `prod` → `~/.config/rdesk/prod.json` |
+| Agent profile | `dev` → `~/.config/tabdoor/dev.json` | `prod` → `~/.config/tabdoor/prod.json` |
 
 Debug builds default to the `dev` profile and release builds to `prod`
 (override with `--profile` or `RDESK_PROFILE`). Each profile has its own device
@@ -109,7 +109,7 @@ Tests: `TEST_DATABASE_URL=postgresql:///rdesk_test pnpm --filter @rdesk/server t
 (it wipes that database), `pnpm --filter @rdesk/web test` (type check) and
 `cargo test` in `agent/`.
 
-Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|software|openh264|x264|va|nvenc`,
+Agent options (`tabdoor-agent run --help`): `--display`, `--encoder auto|software|openh264|x264|va|nvenc`,
 `--fps` (default 30), `--bitrate-kbps` (default 4000), `--fast-fps` / `--fast-bitrate-kbps`
 (on a LAN, default 60 / 20000), `--no-resize`. Dashboard settings override these.
 
@@ -202,7 +202,7 @@ curl -o rdesk-ca.crt http://rdesk.example.com/rdesk-ca.crt   # compare the SHA-2
 - Browser machine: add it to the system trust store (macOS: `sudo security
   add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain
   rdesk-ca.crt`; Chrome uses the system store), then restart the browser.
-- Agents: `install.sh --ca-file rdesk-ca.crt`, or `rdesk-agent --profile prod
+- Agents: `install.sh --ca-file rdesk-ca.crt`, or `tabdoor-agent --profile prod
   trust-ca rdesk-ca.crt` and restart. The agent keeps it in its config and trusts
   it next to the public CAs.
 
@@ -342,17 +342,17 @@ Deleting a team takes its desktops out of the account; their connect links keep
 working.
 
 Adding a desktop: **Add desktop** shows an install command with a one-time
-token (valid an hour); `rdesk-agent install --token …` (or `rdesk-agent
+token (valid an hour); `tabdoor-agent install --token …` (or `tabdoor-agent
 enroll <token>` on an existing install) joins the desktop to the account.
 
 Who can connect is chosen per desktop, on that machine:
 
-- `rdesk-agent access account` (default once in an account): members of the
+- `tabdoor-agent access account` (default once in an account): members of the
   workspace connect from the dashboard. The server signs a short-lived pass
   (Ed25519; the agent pinned the server's key when it joined) carrying a fresh
   session key, and the handshake runs with that key (`apps/server/src/signaling/passes.ts`). The
   server can therefore let people in, like most hosted remote-desktop services.
-- `rdesk-agent access link-only`: only the connect link's key works; the
+- `tabdoor-agent access link-only`: only the connect link's key works; the
   dashboard still shows the status but can't connect, and neither can anyone
   who controls the server. Only changeable on the machine itself.
 
@@ -442,13 +442,13 @@ so it is an allowance, not billing-grade metering.
 
 ```bash
 RDESK_PROD_SIGNAL_URL=wss://rdesk.example.com packaging/linux/build-bundle.sh
-# -> dist/rdesk-agent-linux-x86_64 (~20 MB)
+# -> dist/tabdoor-agent-linux-x86_64 (~20 MB)
 ```
 
 One file that runs without GStreamer installed: a small launcher
 (`packaging/linux/launcher`, libc only) with the release agent, the 13
 GStreamer plugins it uses and their ~70 libraries appended as a .tar.gz. On
-first run it unpacks to `~/.cache/rdesk/runtime/<build id>/` (~47 MB, ~0.3 s),
+first run it unpacks to `~/.cache/tabdoor/runtime/<build id>/` (~47 MB, ~0.3 s),
 then runs the agent with library and plugin paths pointing only there; later
 starts reuse it, and runtimes of other builds unused for a week are removed.
 System tools the agent starts (xrandr, cvt) get the normal environment back.
@@ -457,13 +457,13 @@ The build fails if any element the pipeline or webrtcbin creates is missing.
 glibc isn't bundled, so the file runs on systems with the build machine's glibc
 or newer. CI (`.github/workflows/linux.yml`) builds it on Debian 12, so it
 runs on glibc 2.36+ (Debian 12+, Ubuntu 23.04+, Fedora 37+, RHEL/Alma/Rocky
-10), checks it with `rdesk-agent check` on clean Debian, Ubuntu and Fedora
+10), checks it with `tabdoor-agent check` on clean Debian, Ubuntu and Fedora
 images without GStreamer, and uploads it as the workflow artifact
-`rdesk-agent-linux-x86_64`. Ubuntu 22.04 (glibc 2.35) would need a build on
+`tabdoor-agent-linux-x86_64`. Ubuntu 22.04 (glibc 2.35) would need a build on
 an older base with GStreamer 1.22+ from source. Resizing still needs `xrandr`
 and `cvt` on the machine (install.sh installs them).
 
-`rdesk-agent check` loads GStreamer and reports any element the stream needs
+`tabdoor-agent check` loads GStreamer and reports any element the stream needs
 that is missing, on any install (bundle, apt GStreamer, Windows package).
 
 ## Install the agent (end user's machine)
@@ -492,9 +492,9 @@ By hand: every successful build of `main` is published to the **nightly** releas
 all a machine needs:
 
 ```bash
-gh release download nightly -R Nearpane/nearpane -p rdesk-agent-linux-x86_64   # or the release page
-chmod +x rdesk-agent-linux-x86_64
-sudo ./rdesk-agent-linux-x86_64 install --desktop
+gh release download nightly -R Nearpane/nearpane -p tabdoor-agent-linux-x86_64   # or the release page
+chmod +x tabdoor-agent-linux-x86_64
+sudo ./tabdoor-agent-linux-x86_64 install --desktop
 ```
 
 It installs the service for the user who ran sudo (or `--user alice`), creates
@@ -505,8 +505,8 @@ built in (repository variable `RDESK_PROD_SIGNAL_URL` unset), and `--ca-file
 rdesk-ca.crt` for a server installed with `--lan`. The agent runs with the
 `prod` profile.
 
-On Windows: unzip `rdesk-agent-windows-x86_64.zip` and run
-`rdesk-agent.exe install` (same `--signal` / `--ca-file`) in an Administrator
+On Windows: unzip `tabdoor-agent-windows-x86_64.zip` and run
+`tabdoor-agent.exe install` (same `--signal` / `--ca-file`) in an Administrator
 PowerShell; see "Windows agent".
 
 The installer the agent runs is `deploy/agent/install.sh` (built in), which
@@ -516,7 +516,7 @@ also works on its own with `--binary`: a single-file build, or a plain
 ### Is it working?
 
 ```bash
-rdesk-agent status
+tabdoor-agent status
 ```
 
 ```
@@ -528,10 +528,10 @@ rdesk-agent status
   Version    0.1.0
   At startup starts by itself
 
-  Link       rdesk-agent link   (prints it; keep it secret)
-  Restart    sudo systemctl restart rdesk-agent@alice
-  Logs       journalctl -u rdesk-agent@alice -e
-  Uninstall  sudo rdesk-agent uninstall
+  Link       tabdoor-agent link   (prints it; keep it secret)
+  Restart    sudo systemctl restart tabdoor-agent@alice
+  Logs       journalctl -u tabdoor-agent@alice -e
+  Uninstall  sudo tabdoor-agent uninstall
 ```
 
 The first line is one of: online, connecting, offline (with the reason),
@@ -542,17 +542,24 @@ is online. It never prints the connect link, so the output is safe to paste
 into an issue once you've checked the names in it. On Windows and macOS the
 agent isn't on the PATH:
 
-- Windows: `& "$env:ProgramFiles\rdesk\rdesk-agent.exe" status`
-- macOS: `"$HOME/Library/Application Support/rdesk/agent/rdesk-agent" status`
+- Windows: `& "$env:ProgramFiles\tabdoor\tabdoor-agent.exe" status`
+- macOS: `"$HOME/Library/Application Support/tabdoor/agent/tabdoor-agent" status`
 
 An agent installed before this command existed gets it by running the install
 command again with a current download; its device id stays.
 
+Before the rename to Tabdoor (2026-12-28) the agent was called `rdesk-agent`,
+and its service, folders and packages accordingly. Those installs keep updating
+themselves under their old names. Installing again moves one over to the new
+names, with its device id, key and account. The Android app has a new package
+name (`com.tabdoor.agent`), so it installs next to the old one: set it up as a
+new desktop, then uninstall the old app.
+
 ### Uninstall
 
 ```bash
-sudo rdesk-agent uninstall           # keeps the device id and key
-sudo rdesk-agent uninstall --purge   # deletes them too
+sudo tabdoor-agent uninstall           # keeps the device id and key
+sudo tabdoor-agent uninstall --purge   # deletes them too
 ```
 
 This stops and removes the service, the program, the tray icon, caches and
@@ -572,7 +579,7 @@ as a workflow artifact and takes the service URL from the repository variable
 ```powershell
 $env:RDESK_PROD_SIGNAL_URL = "wss://rdesk.example.com"
 packaging\windows\build-package.ps1
-# -> dist\rdesk-agent-windows-x86_64.zip: rdesk-agent.exe, GStreamer DLLs + plugins, install.ps1
+# -> dist\tabdoor-agent-windows-x86_64.zip: tabdoor-agent.exe, GStreamer DLLs + plugins, install.ps1
 ```
 
 Needs Rust (MSVC), the GStreamer 1.22+ MSVC x86_64 runtime and devel installers
@@ -580,21 +587,21 @@ Needs Rust (MSVC), the GStreamer 1.22+ MSVC x86_64 runtime and devel installers
 Administrator PowerShell:
 
 ```powershell
-.\rdesk-agent.exe install --token rdt_…   # runs install.ps1 next to it; uninstall to remove
+.\tabdoor-agent.exe install --token rdt_…   # runs install.ps1 next to it; uninstall to remove
 ```
 
-It installs to `%ProgramFiles%\rdesk` and registers the **service**
-`rdesk-agent` (starts with Windows). Services can't see any desktop, so the
+It installs to `%ProgramFiles%\tabdoor` and registers the **service**
+`tabdoor-agent` (starts with Windows). Services can't see any desktop, so the
 service runs the agent as SYSTEM inside the console session, on whichever
 desktop has the input, and restarts it when that changes: the login and lock
 screens, UAC prompts, switching users, and RDP taking the session away (the
 console then shows the login screen) are all reachable, and the toolbar's
 Ctrl+Alt+Del button sends the real secure attention sequence (the installer
 sets the `SoftwareSASGeneration` policy). Each desktop switch reconnects the
-browser (a second or two). Settings: `%ProgramData%\rdesk\prod.json`, readable by
+browser (a second or two). Settings: `%ProgramData%\tabdoor\prod.json`, readable by
 SYSTEM and Administrators only (an earlier per-user install's device id and key
 are taken over). Uploads go to the signed-in user's Downloads. Logs:
-`%ProgramData%\rdesk\agent.log` and `service.log`. Windows 10 1703+ / Server 2019+.
+`%ProgramData%\tabdoor\agent.log` and `service.log`. Windows 10 1703+ / Server 2019+.
 
 ## Phones and tablets (Android, iPhone)
 
@@ -624,7 +631,7 @@ phone has no H.264 encoder) and takes input through an accessibility service.
 Viewing it works from any browser, desktop or phone.
 
 **Install (sideload).** `.github/workflows/android.yml` runs the unit tests,
-starts the app on an emulator and publishes `rdesk-agent-android.apk` to the
+starts the app on an emulator and publishes `tabdoor-agent-android.apk` to the
 `nightly` release. Copy it to the phone and open it (allow "Install unknown
 apps" for the browser or file manager when asked). Android 8.0+.
 Without a signing-key secret (see the workflow) the APK is a debug build with
@@ -678,7 +685,7 @@ Agents update themselves from builds CI signed:
   accept only manifests signed by a key in `agent/release-keys.txt`, which is
   compiled in. A compromised Tabdoor server can hold updates back but can't push
   code. Make a key pair with
-  `rdesk-agent release-keygen --out <file>` (the public key goes into
+  `tabdoor-agent release-keygen --out <file>` (the public key goes into
   `release-keys.txt`, the private key into the secret; keep a backup of it).
 - **Serving:** the server serves `UPDATES_DIR` (default `/opt/rdesk/updates`)
   at `/updates/`. `install-server.sh --updates-from owner/repo` fills it from
@@ -688,9 +695,9 @@ Agents update themselves from builds CI signed:
   "Install updates automatically" is off in the desktop's settings.
   "Update now" (dashboard, desktop settings) checks right away. A newer build
   is downloaded, checked and staged:
-  - Linux: in `~/.local/share/rdesk/updates`. Once nobody is connected, the
+  - Linux: in `~/.local/share/tabdoor/updates`. Once nobody is connected, the
     agent exits, systemd restarts it, and it hands over to the staged build.
-  - Windows: in `%ProgramData%\rdesk\updates`. The service restarts the agent
+  - Windows: in `%ProgramData%\tabdoor\updates`. The service restarts the agent
     from there and switches itself to it.
 
   A staged build that keeps failing to start is set aside. Local builds (no
@@ -718,7 +725,7 @@ a list of network conditions (netem on `lo` when everything runs on this
 machine, via sudo) and prints a table:
 
 ```bash
-node bench/latency.mjs --link "$(RDESK_PROFILE=dev agent/target/debug/rdesk-agent link)" --animate :20 --out bench/run.json
+node bench/latency.mjs --link "$(RDESK_PROFILE=dev agent/target/debug/tabdoor-agent link)" --animate :20 --out bench/run.json
 ```
 
 `--animate :20` opens `bench/clock.html` on the remote display so every frame
@@ -779,7 +786,7 @@ doesn't cut the sound.
 - **Encoders**: `--encoder auto` (the default) uses the GPU's H.264 encoder
   when one works: NVENC or VA-API (Intel/AMD) on Linux; NVENC, Quick Sync,
   AMD AMF or Media Foundation on Windows; VideoToolbox on macOS. Each is tried
-  on a few frames when the agent starts (`rdesk-agent check` shows the
+  on a few frames when the agent starts (`tabdoor-agent check` shows the
   result); one that fails then, or later in a session, is dropped and the
   session reconnects with software. The stats overlay names the encoder.
   `--encoder software` keeps to x264. GPU encoders spare the CPU on big
@@ -789,7 +796,7 @@ doesn't cut the sound.
 - **Files**: drop files on the page or use the ⇪ button to upload to
   `~/Downloads` on the remote. Cmd/Ctrl+V of files copied in Finder/Explorer
   pastes them as files on the remote (they're uploaded to
-  `~/.cache/rdesk/paste/`, kept a day, and put on the remote clipboard as
+  `~/.cache/tabdoor/paste/`, kept a day, and put on the remote clipboard as
   `text/uri-list` + `x-special/gnome-copied-files`, so file managers paste
   them). Copying files on the remote offers them for download in the browser;
   only files the remote clipboard offers can be fetched. Transfers use their own
@@ -826,14 +833,14 @@ doesn't cut the sound.
     - actions: message (a dialog) and lock (Ctrl+Cmd+Q).
   - *Setup:* the agent uses Homebrew's GStreamer (`brew install gstreamer
     libnice-gstreamer`),
-    and CI publishes `rdesk-agent-macos-arm64` to the nightly release.
-    `rdesk-agent install` (no sudo) copies it to
-    `~/Library/Application Support/rdesk/agent` and adds a LaunchAgent
-    (`com.rdesk.agent`).
+    and CI publishes `tabdoor-agent-macos-arm64` to the nightly release.
+    `tabdoor-agent install` (no sudo) copies it to
+    `~/Library/Application Support/tabdoor/agent` and adds a LaunchAgent
+    (`com.tabdoor.agent`).
   - *Permissions:* the first start asks for Screen Recording and
-    Accessibility. `rdesk-agent check` shows whether they are granted.
+    Accessibility. `tabdoor-agent check` shows whether they are granted.
     Restart the agent after granting:
-    `launchctl kickstart -k gui/$UID/com.rdesk.agent`.
+    `launchctl kickstart -k gui/$UID/com.tabdoor.agent`.
   - *Not yet:* a package with GStreamer inside, code signing (without a
     Developer ID, macOS may ask for the permissions again after each update;
     auto-update is off on macOS for now), cursor shapes, resizing, files on

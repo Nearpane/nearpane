@@ -415,7 +415,7 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
   );
 }
 
-/** The yellow panel beside the form on wide screens: a drawing and what rdesk is about. */
+/** The yellow panel beside the form on wide screens: a drawing and what Tabdoor is about. */
 function Showcase({ mode, gap, t }: { mode: 'login' | 'signup'; gap: string; t: (k: AuthKey) => string }) {
   const login = mode === 'login';
   // The highlighted word, without its full stop.

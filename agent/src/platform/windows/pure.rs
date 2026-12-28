@@ -159,9 +159,11 @@ pub fn pick_mode(modes: &[(u32, u32)], want: (u32, u32)) -> Option<(u32, u32)> {
         .copied()
 }
 
-/// Marks the resolutions rdesk added to the Virtual Display Driver's
+/// Marks the resolutions Tabdoor added to the Virtual Display Driver's
 /// `vdd_settings.xml` (the others are the user's own and stay).
-const VDD_MARK: &str = "<!--rdesk-->";
+const VDD_MARK: &str = "<!--tabdoor-->";
+/// The same, from before the rename to Tabdoor.
+const OLD_VDD_MARK: &str = "<!--rdesk-->";
 
 /// The `<resolution>` blocks of a `vdd_settings.xml`, as (start, end) byte ranges.
 fn vdd_blocks(xml: &str) -> Vec<(usize, usize)> {
@@ -188,14 +190,14 @@ pub fn vdd_has_mode(xml: &str, w: u32, h: u32) -> bool {
 }
 
 /// Add `w`x`h` to the driver's settings (the global refresh rates apply to
-/// it too), keeping at most `keep` of the sizes rdesk added: the oldest go.
+/// it too), keeping at most `keep` of the sizes Tabdoor added: the oldest go.
 /// None if the file has no `<resolutions>` list.
 pub fn vdd_add_mode(xml: &str, w: u32, h: u32, keep: usize) -> Option<String> {
     let close = xml.find("</resolutions>")?;
     let block = format!("<resolution>{VDD_MARK}<width>{w}</width><height>{h}</height><refresh_rate>60</refresh_rate></resolution>\n    ");
     let mut out = format!("{}{block}{}", &xml[..close], &xml[close..]);
     loop {
-        let ours: Vec<_> = vdd_blocks(&out).into_iter().filter(|&(s, e)| out[s..e].contains(VDD_MARK)).collect();
+        let ours: Vec<_> = vdd_blocks(&out).into_iter().filter(|&(s, e)| [VDD_MARK, OLD_VDD_MARK].iter().any(|m| out[s..e].contains(m))).collect();
         if ours.len() <= keep.max(1) {
             return Some(out);
         }

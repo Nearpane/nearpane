@@ -1,4 +1,4 @@
-//! `rdesk-agent install` / `uninstall`: the agent installs itself, so users
+//! `tabdoor-agent install` / `uninstall`: the agent installs itself, so users
 //! need only this one file (the single-file build on Linux).
 //!
 //! Linux: the installer (deploy/agent/install.sh) and its systemd units and
@@ -7,7 +7,7 @@
 //! started through the single-file launcher, "this file" is the launcher's
 //! own (`RDESK_BUNDLE`), not the unpacked agent inside it.
 //! Windows: runs install.ps1 from the package folder next to the exe.
-//! macOS: copies itself to ~/Library/Application Support/rdesk/agent and
+//! macOS: copies itself to ~/Library/Application Support/tabdoor/agent and
 //! registers a LaunchAgent (no sudo: the agent runs as the signed-in user).
 
 use anyhow::{bail, Context, Result};
@@ -21,7 +21,7 @@ pub struct Opts {
     /// Linux: also install a headless X server + XFCE (for servers without a desktop).
     #[arg(long)]
     desktop: bool,
-    /// Service URL, if this build has none built in (wss://rdesk.example.com).
+    /// Service URL, if this build has none built in (wss://tabdoor.example.com).
     #[arg(long)]
     signal: Option<String>,
     /// The service's own CA root certificate (server installed with --lan).
@@ -31,7 +31,7 @@ pub struct Opts {
     /// to that account. Works on an existing install too.
     #[arg(long)]
     token: Option<String>,
-    /// Don't start the tray icon at login (`rdesk-agent tray`); the agent
+    /// Don't start the tray icon at login (`tabdoor-agent tray`); the agent
     /// still runs as a service. For servers and people who don't want it.
     #[arg(long)]
     no_tray: bool,
@@ -41,9 +41,9 @@ pub struct Opts {
 const FILES: &[(&str, &str, u32)] = &[
     ("install.sh", include_str!("../../deploy/agent/install.sh"), 0o755),
     ("xorg-dummy.conf", include_str!("../../deploy/agent/xorg-dummy.conf"), 0o644),
-    ("systemd/rdesk-agent@.service", include_str!("../../deploy/agent/systemd/rdesk-agent@.service"), 0o644),
-    ("systemd/rdesk-desktop@.service", include_str!("../../deploy/agent/systemd/rdesk-desktop@.service"), 0o644),
-    ("systemd/rdesk-xorg.service", include_str!("../../deploy/agent/systemd/rdesk-xorg.service"), 0o644),
+    ("systemd/tabdoor-agent@.service", include_str!("../../deploy/agent/systemd/tabdoor-agent@.service"), 0o644),
+    ("systemd/tabdoor-desktop@.service", include_str!("../../deploy/agent/systemd/tabdoor-desktop@.service"), 0o644),
+    ("systemd/tabdoor-xorg.service", include_str!("../../deploy/agent/systemd/tabdoor-xorg.service"), 0o644),
 ];
 
 /// The file to install: the single-file bundle if we run from one.
@@ -75,7 +75,7 @@ fn run(uninstall: Option<Uninstall>, o: Opts) -> Result<()> {
     if std::fs::metadata("/proc/self")?.uid() != 0 {
         bail!("run it as root: sudo {} {}", this_file()?.display(), if uninstall.is_some() { "uninstall" } else { "install" });
     }
-    let dir = std::env::temp_dir().join(format!("rdesk-install-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("tabdoor-install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir)?;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
@@ -163,7 +163,10 @@ fn run(uninstall: Option<Uninstall>, o: Opts) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub const LABEL: &str = "com.rdesk.agent";
+pub const LABEL: &str = "com.tabdoor.agent";
+/// Its name before the rename to Tabdoor.
+#[cfg(target_os = "macos")]
+pub const OLD_LABEL: &str = "com.rdesk.agent";
 
 #[cfg(target_os = "macos")]
 fn run(uninstall: Option<Uninstall>, o: Opts) -> Result<()> {
@@ -177,18 +180,33 @@ fn run(uninstall: Option<Uninstall>, o: Opts) -> Result<()> {
     // No tray icon on macOS yet, so nothing to leave out.
     let _ = o.no_tray;
     let home = crate::platform::dirs::home()?;
-    let dir = home.join("Library/Application Support/rdesk/agent");
+    let dir = home.join("Library/Application Support/tabdoor/agent");
     let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
-    let logs = home.join("Library/Logs/rdesk");
+    let logs = home.join("Library/Logs/tabdoor");
     // SAFETY: getuid has no preconditions.
     let domain = format!("gui/{}", unsafe { libc_getuid() });
     // Stop a running copy (fine if there is none).
     let _ = Command::new("launchctl").args(["bootout", &format!("{domain}/{LABEL}")]).output();
 
+    // An install from before the rename to Tabdoor: remove it, except for its
+    // settings (device id, key and account), which move to the new folder.
+    let _ = Command::new("launchctl").args(["bootout", &format!("{domain}/{OLD_LABEL}")]).output();
+    let support = home.join("Library/Application Support");
+    let old = |p: &str| home.join(p).join(crate::platform::dirs::OLD_APP);
+    let _ = std::fs::remove_file(home.join(format!("Library/LaunchAgents/{OLD_LABEL}.plist")));
+    for d in [old("Library/Application Support").join("agent"), old("Library/Caches"), old("Library/Logs")] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    let (from, to) = (old("Library/Application Support").join("prod.json"), support.join(crate::platform::dirs::APP).join("prod.json"));
+    if from.exists() && !to.exists() {
+        std::fs::create_dir_all(to.parent().unwrap())?;
+        std::fs::rename(&from, &to).context("take over the settings")?;
+    }
+
     if let Some(u) = uninstall {
         let _ = std::fs::remove_file(&plist);
         let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(home.join("Library/Caches/rdesk"));
+        let _ = std::fs::remove_dir_all(home.join("Library/Caches/tabdoor"));
         let _ = std::fs::remove_dir_all(&logs);
         let config = crate::config::Config::path_for("prod")?;
         if u.purge {
@@ -205,7 +223,7 @@ fn run(uninstall: Option<Uninstall>, o: Opts) -> Result<()> {
     let exe = this_file()?;
     let src = exe.parent().context("agent folder")?;
     std::fs::create_dir_all(&dir)?;
-    let installed = dir.join("rdesk-agent");
+    let installed = dir.join("tabdoor-agent");
     if exe != installed {
         std::fs::copy(&exe, &installed).context("copy the agent")?;
         if src.join("lib").is_dir() {
@@ -220,7 +238,7 @@ fn run(uninstall: Option<Uninstall>, o: Opts) -> Result<()> {
     let agent = |args: &[&std::ffi::OsStr]| -> Result<()> {
         let status = Command::new(&installed).args(["--profile", "prod"]).args(args).stdout(std::process::Stdio::null()).status()?;
         if !status.success() {
-            bail!("rdesk-agent {:?} failed", args);
+            bail!("tabdoor-agent {:?} failed", args);
         }
         Ok(())
     };
@@ -284,7 +302,7 @@ fn run(uninstall: Option<Uninstall>, o: Opts) -> Result<()> {
     println!("Installed to {} (starts at login).", dir.display());
     println!("Logs: {}", logs.join("agent.log").display());
     println!();
-    println!("macOS asks for two permissions the first time; allow rdesk-agent in");
+    println!("macOS asks for two permissions the first time; allow tabdoor-agent in");
     println!("System Settings > Privacy & Security > Screen Recording and > Accessibility,");
     println!("then restart it: launchctl kickstart -k {domain}/{LABEL}");
     println!();

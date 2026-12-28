@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build the single-file Linux agent: dist/rdesk-agent-linux-<arch>
+# Build the single-file Linux agent: dist/tabdoor-agent-linux-<arch>
 #
 #   packaging/linux/build-bundle.sh                   # agent built for the dev service
-#   RDESK_PROD_SIGNAL_URL=wss://rdesk.example.com packaging/linux/build-bundle.sh
+#   RDESK_PROD_SIGNAL_URL=wss://tabdoor.example.com packaging/linux/build-bundle.sh
 #
 # The file is a small launcher (packaging/linux/launcher) with the release
 # agent, the GStreamer plugins it uses and every library they need appended
@@ -17,7 +17,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ARCH="$(uname -m)"
-OUT="$ROOT/dist/rdesk-agent-linux-$ARCH"
+OUT="$ROOT/dist/tabdoor-agent-linux-$ARCH"
 
 # GStreamer plugins (libgst<name>.so) the agent's pipeline uses.
 PLUGINS=(
@@ -56,7 +56,7 @@ echo "==> Building launcher"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/bin" "$STAGE/lib/gstreamer-1.0" "$STAGE/lib/gio/modules"
-install -m 0755 "$ROOT/agent/target/release/rdesk-agent" "$STAGE/bin/"
+install -m 0755 "$ROOT/agent/target/release/tabdoor-agent" "$STAGE/bin/"
 
 echo "==> Plugins from $PLUGIN_DIR"
 for p in "${PLUGINS[@]}"; do
@@ -72,7 +72,7 @@ done
 echo "==> Libraries"
 # Everything the agent and the plugins load, transitively (ldd resolves the
 # whole tree), minus the system libraries above.
-ldd "$STAGE/bin/rdesk-agent" "$STAGE"/lib/gstreamer-1.0/*.so |
+ldd "$STAGE/bin/tabdoor-agent" "$STAGE"/lib/gstreamer-1.0/*.so |
   awk '/=> \// { print $1, $3 }' | sort -u |
   while read -r name path; do
     [[ "$name" =~ $SYSTEM_LIBS ]] && continue
@@ -98,9 +98,9 @@ if [[ -f "$STAGE/lib/libnss3.so" ]]; then
       install -m 0644 "$(readlink -f "$path")" "$STAGE/lib/$name"
     done
 fi
-if ldd "$STAGE/bin/rdesk-agent" "$STAGE"/lib/gstreamer-1.0/*.so | grep -q "not found"; then
+if ldd "$STAGE/bin/tabdoor-agent" "$STAGE"/lib/gstreamer-1.0/*.so | grep -q "not found"; then
   echo "unresolved libraries:" >&2
-  ldd "$STAGE/bin/rdesk-agent" "$STAGE"/lib/gstreamer-1.0/*.so | grep "not found" | sort -u >&2
+  ldd "$STAGE/bin/tabdoor-agent" "$STAGE"/lib/gstreamer-1.0/*.so | grep "not found" | sort -u >&2
   exit 1
 fi
 echo "    $(ls "$STAGE/lib" | grep -c '\.so') libraries, ${#PLUGINS[@]} plugins"
@@ -158,7 +158,7 @@ ID="$(sha256sum "$PAYLOAD" | cut -c1-16)"
 LEN="$(stat -c %s "$PAYLOAD")"
 mkdir -p "$ROOT/dist"
 {
-  cat "$ROOT/packaging/linux/launcher/target/release/rdesk-launcher" "$PAYLOAD"
+  cat "$ROOT/packaging/linux/launcher/target/release/tabdoor-launcher" "$PAYLOAD"
   printf '%s%020d%s' "$ID" "$LEN" RDESKPK1 # trailer read by the launcher
 } >"$OUT.tmp"
 chmod 0755 "$OUT.tmp"

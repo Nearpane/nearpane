@@ -22,7 +22,7 @@
 # signed with a release key compiled into them.
 #
 # This is the operator's server. It must not be a developer machine: nothing
-# here reads or writes a developer's ~/.config/rdesk.
+# here reads or writes a developer's ~/.config/tabdoor.
 set -euo pipefail
 
 DOMAIN=""
@@ -234,5 +234,5 @@ if [[ "$LAN" == 1 ]]; then
   echo "  curl -o rdesk-ca.crt http://$DOMAIN/rdesk-ca.crt"
   echo "and check it matches:"
   echo "  $(openssl x509 -in "$CA_DIR/rdesk-ca.crt" -noout -fingerprint -sha256)"
-  echo "Agents: install.sh --ca-file rdesk-ca.crt (or rdesk-agent --profile prod trust-ca rdesk-ca.crt)."
+  echo "Agents: install.sh --ca-file rdesk-ca.crt (or tabdoor-agent --profile prod trust-ca rdesk-ca.crt)."
 fi

@@ -1,28 +1,28 @@
 # The agent runs as the desktop user so it can read their X session.
-#   systemctl enable --now rdesk-agent@alice
+#   systemctl enable --now tabdoor-agent@alice
 [Unit]
 Description=Tabdoor agent for %i
-After=network-online.target rdesk-desktop@%i.service
+After=network-online.target tabdoor-desktop@%i.service
 Wants=network-online.target
 
 [Service]
 User=%i
 Environment=DISPLAY=:0
 Environment=RUST_LOG=info
-ExecStart=/usr/local/bin/rdesk-agent --profile prod run
+ExecStart=/usr/local/bin/tabdoor-agent --profile prod run
 Restart=always
 RestartSec=3
-# /run/rdesk-<user>: the socket the tray icon talks to (src/ipc.rs).
-RuntimeDirectory=rdesk-%i
+# /run/tabdoor-<user>: the socket the tray icon talks to (src/ipc.rs).
+RuntimeDirectory=tabdoor-%i
 RuntimeDirectoryMode=0700
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
-# The agent writes only to ~/.config/rdesk (settings), ~/.cache/rdesk (the
-# single-file build's unpacked runtime, pasted files), ~/.local/share/rdesk
+# The agent writes only to ~/.config/tabdoor (settings), ~/.cache/tabdoor (the
+# single-file build's unpacked runtime, pasted files), ~/.local/share/tabdoor
 # (updates it downloaded; it exits with 13 to switch to one, and Restart=
 # brings it back) and ~/Downloads (uploads). install.sh allows exactly those in a per-user drop-in
-# (rdesk-agent@<user>.service.d/paths.conf): %h here would be root's home,
+# (tabdoor-agent@<user>.service.d/paths.conf): %h here would be root's home,
 # since it means the service manager's user, not User=.
 
 [Install]

@@ -1,4 +1,4 @@
-//! `rdesk-agent tray`: a tray icon for the agent running on this machine.
+//! `tabdoor-agent tray`: a tray icon for the agent running on this machine.
 //!
 //! It's a separate process from the agent (which runs as a service, often
 //! with no one looking, and on Windows restarts on every desktop switch). It
@@ -197,7 +197,7 @@ pub fn watch(profile: String, on_change: impl Fn(View) + Send + 'static) {
     });
 }
 
-/// The running agent's status right now, for `rdesk-agent status`.
+/// The running agent's status right now, for `tabdoor-agent status`.
 pub fn query(profile: &str) -> std::io::Result<Status> {
     let stream = connect(profile)?;
     // It answers at once; don't hang on one that's stuck.

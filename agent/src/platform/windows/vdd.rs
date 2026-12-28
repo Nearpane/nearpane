@@ -13,7 +13,7 @@
 //!
 //! The driver ships in the agent's package (`vdd\`, see
 //! packaging/windows/build-package.ps1). Turning the setting on installs it if
-//! the machine has none; turning it off removes it again, but only when rdesk
+//! the machine has none; turning it off removes it again, but only when Tabdoor
 //! installed it (a driver someone installed themselves stays).
 
 use anyhow::{bail, Context, Result};
@@ -45,7 +45,7 @@ const BROKEN_PAUSE: Duration = Duration::from_secs(10 * 60);
 const NO_MONITOR_PAUSE: Duration = Duration::from_secs(6 * 60 * 60);
 /// The pause's reason for a monitor without modes (see `notice`).
 const NO_MONITOR: &str = "no-monitor";
-/// Sizes rdesk keeps listed in the driver's settings.
+/// Sizes Tabdoor keeps listed in the driver's settings.
 const KEEP: usize = 12;
 /// How long a driver reload (or a restart of its device) may take before
 /// giving up.
@@ -65,7 +65,7 @@ static INSTALL: Mutex<()> = Mutex::new(());
 
 /// Apply the setting. On: install the driver now if there is none, so the
 /// first resize is quick. Off: bring the other displays back, and remove the
-/// driver if rdesk installed it.
+/// driver if Tabdoor installed it.
 pub fn set_enabled(on: bool) {
     let was = ENABLED.swap(on, Relaxed);
     // Turned off: a pause (and its notice) ends with it, so turning it back
@@ -150,7 +150,7 @@ pub fn changes() -> u64 {
 
 /// Make the virtual monitor the only one, at `w`x`h`. Returns the size set.
 ///
-/// If that fails even after restarting the driver's device and (when rdesk
+/// If that fails even after restarting the driver's device and (when Tabdoor
 /// installed it) reinstalling the driver, the other displays come back and the virtual display rests for
 /// `BROKEN_PAUSE`: the caller then uses the real display's modes, so the
 /// desktop stays reachable.
@@ -303,22 +303,34 @@ fn settings_file() -> Option<PathBuf> {
     Some(PathBuf::from(dir).join("vdd_settings.xml")).filter(|p| p.is_file())
 }
 
-/// The driver files in this agent's package (`vdd\` next to rdesk-agent.exe).
+/// The driver files in this agent's package (`vdd\` next to tabdoor-agent.exe).
 fn package() -> Option<PathBuf> {
     let dir = std::env::current_exe().ok()?.parent()?.join("vdd");
     dir.join("MttVDD.inf").is_file().then_some(dir)
 }
 
-/// The settings folder when rdesk installs the driver. Not under
-/// %ProgramData%\rdesk, which only SYSTEM and Administrators may read: the
+/// The settings folder when Tabdoor installs the driver. Not under
+/// %ProgramData%\tabdoor, which only SYSTEM and Administrators may read: the
 /// driver runs as LOCAL SERVICE.
 fn own_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into())).join("rdesk-display")
+    let data = PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()));
+    // A driver installed before the rename to Tabdoor stays where it is: its
+    // settings folder is recorded in the registry.
+    let old = data.join("rdesk-display");
+    if old.join(OLD_MARK).is_file() {
+        return old;
+    }
+    data.join("tabdoor-display")
 }
 
-/// rdesk installed the driver (so it removes it again).
+/// The file in it that says we installed the driver.
+const MARK: &str = "installed-by-tabdoor";
+const OLD_MARK: &str = "installed-by-rdesk";
+
+/// Tabdoor installed the driver (so it removes it again).
 fn ours() -> bool {
-    own_dir().join("installed-by-rdesk").is_file()
+    let dir = own_dir();
+    [MARK, OLD_MARK].iter().any(|m| dir.join(m).is_file())
 }
 
 /// Install the driver from the package, unless the machine has it already.
@@ -354,12 +366,12 @@ pub fn install() -> Result<()> {
         remove_devices();
         bail!("installing the Virtual Display Driver: {err}");
     }
-    std::fs::write(dir.join("installed-by-rdesk"), b"").context("marking the driver as rdesk's")?;
+    std::fs::write(dir.join(MARK), b"").context("marking the driver as Tabdoor's")?;
     tracing::info!("virtual display: driver installed in {:.1} s{}", started.elapsed().as_secs_f32(), if reboot != 0 { " (Windows asks for a restart)" } else { "" });
     Ok(())
 }
 
-/// Remove the driver's device and install it again (rdesk's own install only).
+/// Remove the driver's device and install it again (Tabdoor's own install only).
 fn reinstall() -> Result<()> {
     {
         let _one = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
@@ -368,7 +380,7 @@ fn reinstall() -> Result<()> {
     install()
 }
 
-/// Bring the other displays back and remove the driver, if rdesk installed it.
+/// Bring the other displays back and remove the driver, if Tabdoor installed it.
 pub fn remove() -> Result<()> {
     let _one = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
     if !ours() {
