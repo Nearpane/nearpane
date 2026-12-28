@@ -222,8 +222,6 @@ impl Stream {
     fn start(opts: &MediaOpts, links: &Links) -> Result<Self> {
         CAPTURED.store(true, Relaxed);
         let EncoderDesc { launch: enc, format: fmt, unit: bitrate_unit, name: encoder_name, hardware } = encoder_desc(opts)?;
-        // Long GOP (10 s at the fastest rate); browsers request keyframes via PLI when needed.
-        let gop = opts.fast_fps.max(opts.fps) * 10;
         // Nothing past the converter may hold a capture buffer, so the queue
         // comes after it. ximagesrc's buffers are shared memory tied to its X
         // connection; restarting it for a resize opens a new one, and a buffer
@@ -256,7 +254,6 @@ impl Stream {
              ! tee name=vtee allow-not-linked=true{audio_branch}",
             src = opts.desktop.capture_source(),
             fps = opts.fps,
-            enc = enc.replace("{gop}", &gop.to_string()),
         );
         tracing::debug!("pipeline: {desc}");
         tracing::info!("encoding with {encoder_name}");
@@ -335,7 +332,6 @@ impl Stream {
         let enc = EncCtl {
             pipeline: pipeline.downgrade(),
             x264: enc.factory().is_some_and(|f| f.name() == "x264enc"),
-            gop,
             unit: bitrate_unit,
             max_kbps: opts.bitrate_kbps,
             fps_caps: fps_caps.downgrade(),
@@ -399,6 +395,7 @@ impl GstPeer {
         // stream would stop for everyone when a second browser joins.
         webrtc.set_property("async-handling", true);
         configure_ice(&webrtc, ice);
+        replace_lost_picture(&webrtc, &stream, sid);
 
         // Set up apart from the running pipeline, then added and linked once
         // it can take data (a tee pushing into a pad that can't would stall
@@ -543,8 +540,7 @@ impl GstPeer {
         let tap = branch("vtee", &[], &vsink)?;
         // A keyframe now, for the newcomer, and a frame even if the screen is
         // still: the caps it brings let the offer be made.
-        let key = gst::event::CustomUpstream::new(gst::Structure::builder("GstForceKeyUnit").field("all-headers", true).build());
-        tap.send_event(key);
+        tap.send_event(force_keyframe());
         stream.wake.store(true, Relaxed);
 
         stream.peers.lock().unwrap().push(Arc::new(RatePeer {
@@ -754,8 +750,6 @@ struct EncCtl {
     pipeline: gst::glib::WeakRef<gst::Pipeline>,
     /// The encoder is x264, which a LAN switches to one slice per core.
     x264: bool,
-    /// Keyframe interval in frames.
-    gop: u32,
     /// Bits per second per unit of the encoder's `bitrate` property.
     unit: u32,
     max_kbps: u32,
@@ -1017,6 +1011,84 @@ struct Feedback {
     nack: u64,
     /// The ICE pair in use, e.g. "relay 1.2.3.4:3478 (udp) -> srflx 5.6.7.8:9 (udp)".
     path: Option<String>,
+}
+
+fn force_keyframe() -> gst::Event {
+    gst::event::CustomUpstream::new(gst::Structure::builder("GstForceKeyUnit").field("all-headers", true).build())
+}
+
+/// Finds the retransmission requests that can't be met: packets already gone
+/// from the retransmission buffer, which holds the last `kept`.
+struct LostForGood {
+    kept: u16,
+    /// The newest packet when a keyframe was last made up for some, and when.
+    asked: Option<(u16, std::time::Instant)>,
+}
+
+impl LostForGood {
+    /// If the browser still wants packets from before a keyframe after this
+    /// long, the keyframe got lost too.
+    const RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+    /// The browser wants packet `seq` again and the newest one is `newest`:
+    /// does it take a keyframe? One makes up for every packet before it.
+    fn needs_keyframe(&mut self, seq: u16, newest: u16, now: std::time::Instant) -> bool {
+        let age = newest.wrapping_sub(seq);
+        // Over half the range is a packet newer than `newest`, not an old one.
+        if age < self.kept || age > u16::MAX / 2 {
+            return false;
+        }
+        if let Some((covered, at)) = self.asked {
+            if now.duration_since(at) < Self::RETRY && covered.wrapping_sub(seq) <= u16::MAX / 2 {
+                return false;
+            }
+        }
+        self.asked = Some((newest, now));
+        true
+    }
+}
+
+/// After an outage of a few seconds the browser asks for the packets it
+/// missed. When they are no longer there to resend, its picture can't move on
+/// without a keyframe, but Chrome only asks for one 3 s after its last frame,
+/// and every 3 s from then on. So send it as soon as such a request comes.
+fn replace_lost_picture(webrtc: &gst::Element, stream: &Stream, sid: &str) {
+    let (Some(bin), Some(pay)) = (webrtc.downcast_ref::<gst::Bin>(), stream.pipeline.by_name("pay")) else { return };
+    let (pay, wake, sid) = (pay.downgrade(), stream.wake.clone(), sid.to_string());
+    // webrtcbin makes its retransmitter while negotiating.
+    bin.connect_deep_element_added(move |_, _, rtx| {
+        if rtx.factory().is_none_or(|f| f.name() != "rtprtxsend") {
+            return;
+        }
+        let Some(src) = rtx.static_pad("src") else { return };
+        let (pay, wake, sid, rtx) = (pay.clone(), wake.clone(), sid.clone(), rtx.downgrade());
+        let lost = Mutex::new(LostForGood { kept: 0, asked: None });
+        src.add_probe(gst::PadProbeType::EVENT_UPSTREAM, move |_, info| {
+            let Some(gst::PadProbeData::Event(ev)) = &info.data else { return gst::PadProbeReturn::Ok };
+            let Some(want) = ev.structure().filter(|s| s.name() == "GstRTPRetransmissionRequest") else { return gst::PadProbeReturn::Ok };
+            let (Some(rtx), Some(pay)) = (rtx.upgrade(), pay.upgrade()) else { return gst::PadProbeReturn::Ok };
+            let sent = pay.property::<gst::Structure>("stats");
+            let (Ok(seq), Ok(newest)) = (want.get::<u32>("seqnum"), sent.get::<u32>("seqnum")) else { return gst::PadProbeReturn::Ok };
+            // Sound shares the connection; only the video needs keyframes.
+            if want.get::<u32>("ssrc").ok() != sent.get::<u32>("ssrc").ok() {
+                return gst::PadProbeReturn::Ok;
+            }
+            let needed = {
+                let mut lost = lost.lock().unwrap();
+                // Read here, as webrtcbin sets it after adding the element.
+                lost.kept = rtx.property::<u32>("max-size-packets").min(u16::MAX as u32 / 2) as u16;
+                lost.kept > 0 && lost.needs_keyframe(seq as u16, newest as u16, std::time::Instant::now())
+            };
+            if needed {
+                tracing::debug!("[{sid}] packet {seq} is too old to resend (newest {newest}): sending a keyframe");
+                if let Some(sink) = rtx.static_pad("sink") {
+                    sink.push_event(force_keyframe());
+                }
+                // A frame to carry it, even if the screen is still.
+                wake.store(true, Relaxed);
+            }
+            gst::PadProbeReturn::Ok
+        });
+    });
 }
 
 /// Pull the video stream's send counters and the receiver's report out of `get-stats`.
@@ -1373,23 +1445,31 @@ fn wire_data_channel(
     });
 }
 
+/// x264's "infinite" keyframe interval (X264_KEYINT_MAX_INFINITE).
+///
+/// Encoders don't send keyframes on a timer (or as rarely as they allow, see
+/// `hwenc`): each one adds traffic, and nothing needs it. A viewer that joins gets one (`Peer::start`),
+/// a browser that lost the picture asks for one (PLI, passed up to the encoder
+/// by webrtcbin), and a new size or frame rate restarts the encoder with one.
+const X264_NO_GOP: u32 = 1 << 30;
+
 /// The x264 element. `sliced`: one slice per core (threads encode parts of
 /// one frame, so no added delay) for a LAN, where nothing is lost; one slice
 /// and one thread otherwise (see `encoder_desc` for why).
-fn x264_launch(kbps: u32, gop: &str, sliced: bool) -> String {
+fn x264_launch(kbps: u32, sliced: bool) -> String {
     let threads = if sliced { "sliced-threads=true threads=0" } else { "sliced-threads=false threads=1" };
-    format!("x264enc name=enc tune=zerolatency speed-preset=ultrafast {threads} bitrate={kbps} vbv-buf-capacity=150 key-int-max={gop} bframes=0")
+    format!("x264enc name=enc tune=zerolatency speed-preset=ultrafast {threads} bitrate={kbps} vbv-buf-capacity=150 key-int-max={X264_NO_GOP} bframes=0")
 }
 
 /// Replace the running x264 encoder with one set for `sliced` (see
 /// `x264_launch`), between the queue and the caps after it, without stopping
 /// the stream: data is held at the queue while the elements change, the new
 /// encoder starts with a keyframe.
-fn swap_x264(pipeline: &gst::Pipeline, kbps: u32, gop: u32, sliced: bool) -> Result<()> {
+fn swap_x264(pipeline: &gst::Pipeline, kbps: u32, sliced: bool) -> Result<()> {
     let old = pipeline.by_name("enc").context("no encoder")?;
     let upstream = old.static_pad("sink").and_then(|p| p.peer()).context("encoder not linked")?;
     let downstream = old.static_pad("src").and_then(|p| p.peer()).context("encoder not linked")?;
-    let new = gst::parse::launch(&x264_launch(kbps, &gop.to_string(), sliced))?;
+    let new = gst::parse::launch(&x264_launch(kbps, sliced))?;
     let pipeline = pipeline.clone();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     upstream.add_probe(gst::PadProbeType::BLOCK_DOWNSTREAM, move |pad, _| {
@@ -1414,7 +1494,7 @@ fn swap_x264(pipeline: &gst::Pipeline, kbps: u32, gop: u32, sliced: bool) -> Res
 
 /// The encoder part of the pipeline.
 struct EncoderDesc {
-    /// Launch fragment; `{gop}` still to fill in.
+    /// Launch fragment.
     launch: String,
     /// Raw format(s) it takes.
     format: &'static str,
@@ -1432,7 +1512,7 @@ fn encoder_desc(opts: &MediaOpts) -> Result<EncoderDesc> {
     let kbps = rate::Controller::new(MIN_KBPS, opts.bitrate_kbps).target_kbps();
     if opts.encoder == Encoder::Auto {
         if let Some(hw) = crate::hwenc::pick() {
-            let launch = format!("{} ! {}", crate::hwenc::fragment(&hw, kbps, "{gop}"), crate::hwenc::CAPS);
+            let launch = format!("{} ! {}", crate::hwenc::fragment(&hw, kbps), crate::hwenc::CAPS);
             return Ok(EncoderDesc { launch, format: "NV12", unit: 1000, name: hw.element, hardware: true });
         }
     }
@@ -1444,7 +1524,7 @@ fn encoder_desc(opts: &MediaOpts) -> Result<EncoderDesc> {
     };
     let (launch, format, unit, name) = match enc {
         Encoder::Openh264 => (
-            format!("openh264enc name=enc usage-type=screen complexity=low rate-control=bitrate bitrate={} gop-size={{gop}}", kbps * 1000),
+            format!("openh264enc name=enc usage-type=screen complexity=low rate-control=bitrate bitrate={} gop-size=0", kbps * 1000),
             "I420",
             1,
             "openh264enc",
@@ -1463,14 +1543,14 @@ fn encoder_desc(opts: &MediaOpts) -> Result<EncoderDesc> {
             // packets. Costs encoding speed: 1080p in one thread, ~70 fps here.
             // On a LAN (no loss) the session switches to one slice per core
             // (`swap_x264`): see `x264_launch`.
-            format!("{} ! video/x-h264,profile=constrained-baseline", x264_launch(kbps, "{gop}", false)),
+            format!("{} ! video/x-h264,profile=constrained-baseline", x264_launch(kbps, false)),
             // NV12 too: GPU capture paths deliver it, and videoconvert then passes it through.
             "(string){I420,NV12}", // no spaces: parse::launch splits on them
             1000,
             "x264enc",
         ),
-        Encoder::Va => (format!("vah264enc name=enc rate-control=cbr bitrate={kbps} key-int-max={{gop}} b-frames=0"), "NV12", 1000, "vah264enc"),
-        Encoder::Nvenc => (format!("nvh264enc name=enc bitrate={kbps} gop-size={{gop}} zerolatency=true bframes=0"), "NV12", 1000, "nvh264enc"),
+        Encoder::Va => (format!("vah264enc name=enc rate-control=cbr bitrate={kbps} key-int-max=1024 b-frames=0"), "NV12", 1000, "vah264enc"),
+        Encoder::Nvenc => (format!("nvh264enc name=enc bitrate={kbps} gop-size=-1 zerolatency=true bframes=0"), "NV12", 1000, "nvh264enc"),
         Encoder::Auto | Encoder::Software => unreachable!(),
     };
     Ok(EncoderDesc { launch, format, unit, name, hardware: false })
@@ -1588,7 +1668,29 @@ mod view_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{pct, ClockSync, Pinger};
+    use super::{pct, ClockSync, LostForGood, Pinger};
+
+    #[test]
+    fn keyframe_for_packets_too_old_to_resend() {
+        let t = std::time::Instant::now();
+        let ms = |n| t + std::time::Duration::from_millis(n);
+        let mut l = LostForGood { kept: 500, asked: None };
+        // Still in the buffer, or not sent yet: nothing to do.
+        assert!(!l.needs_keyframe(1000, 1499, t));
+        assert!(!l.needs_keyframe(1001, 1000, t));
+        // Gone. One keyframe covers all that came before it.
+        assert!(l.needs_keyframe(1000, 1500, t));
+        assert!(!l.needs_keyframe(1001, 1510, ms(1)));
+        assert!(!l.needs_keyframe(1000, 1600, ms(100)));
+        // Lost after that keyframe: another.
+        assert!(l.needs_keyframe(1520, 2100, ms(500)));
+        // Still asking for the same: that keyframe was lost too.
+        assert!(l.needs_keyframe(1520, 2500, ms(1600)));
+        // Sequence numbers wrap.
+        let mut l = LostForGood { kept: 500, asked: None };
+        assert!(!l.needs_keyframe(65_500, 100, t));
+        assert!(l.needs_keyframe(65_500, 600, t));
+    }
 
     #[test]
     fn clock_offset_from_the_fastest_recent_probe() {

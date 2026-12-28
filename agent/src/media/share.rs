@@ -44,7 +44,7 @@ impl SharedEncoder {
         }
         if let (true, true, Some(pipeline)) = (want.lan != now.lan, ctl.x264, ctl.pipeline.upgrade()) {
             // A LAN loses nothing: one slice per core is safe there.
-            match swap_x264(&pipeline, now.kbps, ctl.gop, want.lan) {
+            match swap_x264(&pipeline, now.kbps, want.lan) {
                 Ok(()) => tracing::info!("x264: {}", if want.lan { "one slice per core" } else { "one slice, one thread" }),
                 Err(e) => tracing::warn!("x264 swap failed: {e:#}"),
             }

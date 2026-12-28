@@ -18,8 +18,9 @@ use gst::prelude::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hw {
     pub element: &'static str,
-    /// `{kbps}` and `{gop}` are filled in by the caller. Low latency, no
-    /// B-frames, constant bitrate (the rate controller moves it).
+    /// `{kbps}` is filled in by the caller. Low latency, no B-frames, constant
+    /// bitrate (the rate controller moves it), and keyframes only on request
+    /// (see `media::X264_NO_GOP`), or as far apart as the element allows.
     pub fragment: &'static str,
     /// The element can also be a software encoder (Media Foundation names
     /// Windows' own CPU encoder the same way, on a machine without a GPU's):
@@ -33,18 +34,18 @@ pub struct Hw {
 const CANDIDATES: &[Hw] = &[
     Hw {
         element: "nvh264enc",
-        fragment: "nvh264enc name=enc preset=low-latency-hq rc-mode=cbr zerolatency=true bframes=0 bitrate={kbps} gop-size={gop}",
+        fragment: "nvh264enc name=enc preset=low-latency-hq rc-mode=cbr zerolatency=true bframes=0 bitrate={kbps} gop-size=-1",
         software_too: false,
     },
     Hw {
         element: "vah264enc",
-        fragment: "vah264enc name=enc rate-control=cbr b-frames=0 ref-frames=1 bitrate={kbps} key-int-max={gop}",
+        fragment: "vah264enc name=enc rate-control=cbr b-frames=0 ref-frames=1 bitrate={kbps} key-int-max=1024",
         software_too: false,
     },
     // Intel's low-power engine, where it's the only one.
     Hw {
         element: "vah264lpenc",
-        fragment: "vah264lpenc name=enc rate-control=cbr b-frames=0 ref-frames=1 bitrate={kbps} key-int-max={gop}",
+        fragment: "vah264lpenc name=enc rate-control=cbr b-frames=0 ref-frames=1 bitrate={kbps} key-int-max=1024",
         software_too: false,
     },
 ];
@@ -53,28 +54,30 @@ const CANDIDATES: &[Hw] = &[
 const CANDIDATES: &[Hw] = &[
     Hw {
         element: "nvd3d11h264enc",
-        fragment: "nvd3d11h264enc name=enc preset=low-latency-hq rc-mode=cbr zerolatency=true bframes=0 bitrate={kbps} gop-size={gop}",
+        fragment: "nvd3d11h264enc name=enc preset=low-latency-hq rc-mode=cbr zerolatency=true bframes=0 bitrate={kbps} gop-size=-1",
         software_too: false,
     },
     Hw {
         element: "nvh264enc",
-        fragment: "nvh264enc name=enc preset=low-latency-hq rc-mode=cbr zerolatency=true bframes=0 bitrate={kbps} gop-size={gop}",
+        fragment: "nvh264enc name=enc preset=low-latency-hq rc-mode=cbr zerolatency=true bframes=0 bitrate={kbps} gop-size=-1",
         software_too: false,
     },
     Hw {
         element: "qsvh264enc",
-        fragment: "qsvh264enc name=enc rate-control=cbr b-frames=0 ref-frames=1 bitrate={kbps} gop-size={gop}",
+        fragment: "qsvh264enc name=enc rate-control=cbr b-frames=0 ref-frames=1 bitrate={kbps} gop-size=65535",
         software_too: false,
     },
+    // AMF and Media Foundation: what a very long or zero interval does is up to
+    // the driver, so these two keep a plain one (10 s at 60 fps).
     Hw {
         element: "amfh264enc",
-        fragment: "amfh264enc name=enc usage=ultra-low-latency rate-control=cbr bitrate={kbps} gop-size={gop}",
+        fragment: "amfh264enc name=enc usage=ultra-low-latency rate-control=cbr bitrate={kbps} gop-size=600",
         software_too: false,
     },
     // Media Foundation: whatever encoder Windows offers (a GPU's, if any).
     Hw {
         element: "mfh264enc",
-        fragment: "mfh264enc name=enc low-latency=true rc-mode=cbr bframes=0 bitrate={kbps} gop-size={gop}",
+        fragment: "mfh264enc name=enc low-latency=true rc-mode=cbr bframes=0 bitrate={kbps} gop-size=600",
         software_too: true,
     },
 ];
@@ -82,7 +85,7 @@ const CANDIDATES: &[Hw] = &[
 #[cfg(target_os = "macos")]
 const CANDIDATES: &[Hw] = &[Hw {
     element: "vtenc_h264_hw",
-    fragment: "vtenc_h264_hw name=enc realtime=true allow-frame-reordering=false bitrate={kbps} max-keyframe-interval={gop}",
+    fragment: "vtenc_h264_hw name=enc realtime=true allow-frame-reordering=false bitrate={kbps} max-keyframe-interval=2147483647",
     software_too: false,
 }];
 
@@ -156,9 +159,9 @@ pub fn mark_broken() {
     }
 }
 
-/// Fill in a fragment's bitrate and keyframe interval.
-pub fn fragment(hw: &Hw, kbps: u32, gop: &str) -> String {
-    hw.fragment.replace("{kbps}", &kbps.to_string()).replace("{gop}", gop)
+/// Fill in a fragment's bitrate.
+pub fn fragment(hw: &Hw, kbps: u32) -> String {
+    hw.fragment.replace("{kbps}", &kbps.to_string())
 }
 
 /// Size of the probe's frames: large enough for every encoder's minimum.
@@ -173,7 +176,7 @@ fn probe(hw: &Hw) -> Result<(), String> {
     let desc = format!(
         "appsrc name=frames format=time caps=video/x-raw,format=NV12,width={PROBE_W},height={PROBE_H},framerate=30/1 \
          ! {} ! {CAPS} ! h264parse ! fakesink",
-        fragment(hw, 2000, "60")
+        fragment(hw, 2000)
     );
     let pipeline = gst::parse::launch(&desc).map_err(|e| e.to_string())?;
     let result = (|| {
@@ -230,9 +233,9 @@ mod tests {
     #[test]
     fn fragments_fill_in() {
         for c in CANDIDATES {
-            let f = fragment(c, 1500, "300");
+            let f = fragment(c, 1500);
             assert!(f.starts_with(c.element), "{f}");
-            assert!(f.contains("name=enc") && f.contains("1500") && f.contains("300"), "{f}");
+            assert!(f.contains("name=enc") && f.contains("1500"), "{f}");
             assert!(!f.contains('{'), "{f}");
         }
     }
@@ -245,9 +248,9 @@ mod tests {
         if gst::ElementFactory::find("x264enc").is_none() {
             return; // no encoder to stand in on this machine
         }
-        let works = Hw { element: "x264enc", fragment: "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} key-int-max={gop}", software_too: false };
+        let works = Hw { element: "x264enc", fragment: "x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps}", software_too: false };
         assert_eq!(probe(&works), Ok(()));
-        let broken = Hw { element: "x264enc", fragment: "x264enc name=enc no-such-property=1 bitrate={kbps} key-int-max={gop}", software_too: false };
+        let broken = Hw { element: "x264enc", fragment: "x264enc name=enc no-such-property=1 bitrate={kbps}", software_too: false };
         assert!(probe(&broken).is_err());
     }
 
