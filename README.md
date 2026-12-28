@@ -113,7 +113,7 @@ Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|software|
 `--fps` (default 30), `--bitrate-kbps` (default 4000), `--fast-fps` / `--fast-bitrate-kbps`
 (on a LAN, default 60 / 20000), `--no-resize`. Dashboard settings override these.
 `--transport str0m` tries the transport being built to replace GStreamer's `webrtcbin`
-(the default): direct connections only for now, no STUN or TURN, no sound.
+(the default): no sound yet.
 
 ## Deploy the hosted service
 

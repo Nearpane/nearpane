@@ -6,10 +6,14 @@
 //! `Feed`, and what happens goes out through `Hooks`. `media/fanout.rs` joins
 //! the two.
 //!
-//! Host candidates only for now: no STUN, no TURN.
+//! Addresses offered: this machine's own at once; those found with the help of
+//! servers (`gather.rs`, `relay.rs`) when they come in, so that a slow or dead
+//! server holds nothing up.
 
 use anyhow::{bail, Context, Result};
-use std::collections::VecDeque;
+use crate::gather::{Asked, Server, Via};
+use crate::relay::{self, News, Queue};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, SyncSender};
@@ -21,9 +25,10 @@ use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 use str0m::media::{Direction, Frequency, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::rtp::Extension;
-use str0m::{Candidate, IceConnectionState, Input, Output, Rtc, RtcConfig};
+use str0m::{Candidate, CandidateKind, IceConnectionState, Input, Output, Rtc, RtcConfig};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::task::JoinSet;
 
 /// The oldest unsent packet has waited this long: the link is behind, and
 /// frames are skipped before the encoder until it catches up.
@@ -44,6 +49,10 @@ const LOST_AFTER: Duration = Duration::from_secs(10);
 const CONNECT_WITHIN: Duration = Duration::from_secs(30);
 /// How long a closing connection may take to say goodbye.
 const CLOSE_WITHIN: Duration = Duration::from_millis(500);
+/// And then giving back its relay addresses.
+const RELEASE_WITHIN: Duration = Duration::from_millis(500);
+/// Most relays used (each address of a relay counts: udp, tcp, tls).
+const MAX_RELAYS: usize = 12;
 /// Largest data channel message sent (what browsers accept).
 const MAX_MESSAGE: usize = 256 * 1024;
 /// What str0m may hold for all data channels together, and how much of it the
@@ -109,7 +118,7 @@ pub struct Stats {
     pub plis: u64,
     pub nacks: u64,
     pub rtt: Option<Duration>,
-    /// The addresses in use.
+    /// The way the packets go, for the log.
     pub path: Option<String>,
 }
 
@@ -354,6 +363,14 @@ impl Channel {
     }
 }
 
+/// The servers that help to connect.
+#[derive(Clone)]
+pub struct Net {
+    pub servers: Vec<Server>,
+    /// For relays reached over TLS.
+    pub tls: Arc<rustls::ClientConfig>,
+}
+
 /// One browser's connection. Set the channels' handlers, then `launch`.
 /// Dropping it closes the connection.
 pub struct Peer {
@@ -384,11 +401,11 @@ impl Peer {
     }
 
     /// Make the offer, open the sockets, and run.
-    pub fn launch(&mut self, sid: &str, start_kbps: u32, hooks: Hooks) -> Result<()> {
-        self.launch_on(sid, start_kbps, hooks, &local_addresses())
+    pub fn launch(&mut self, sid: &str, start_kbps: u32, net: Net, hooks: Hooks) -> Result<()> {
+        self.launch_on(sid, start_kbps, net, hooks, &local_addresses())
     }
 
-    fn launch_on(&mut self, sid: &str, start_kbps: u32, hooks: Hooks, addresses: &[IpAddr]) -> Result<()> {
+    fn launch_on(&mut self, sid: &str, start_kbps: u32, net: Net, hooks: Hooks, addresses: &[IpAddr]) -> Result<()> {
         let rx = self.rx.take().context("already running")?;
         let mut exts = str0m::rtp::ExtensionMap::standard();
         // Tells the browser to show each frame as soon as it is decoded.
@@ -422,7 +439,7 @@ impl Peer {
             s.set_nonblocking(true)?;
             socks.push((s.local_addr()?, s));
         }
-        if socks.is_empty() {
+        if socks.is_empty() && net.servers.is_empty() {
             bail!("no network address to use");
         }
 
@@ -447,6 +464,11 @@ impl Peer {
             chans,
             shared: self.shared.clone(),
             hooks,
+            asked: Asked::default(),
+            mapped: HashMap::new(),
+            relays: HashMap::new(),
+            source: None,
+            remotes: HashMap::new(),
             deadline: Some(Instant::now() + CONNECT_WITHIN),
             ended: None,
             closing: false,
@@ -456,7 +478,7 @@ impl Peer {
                 Ok(rt) => rt,
                 Err(e) => return tracing::error!("rtc runtime: {e}"), // dropping the driver reports the end
             };
-            rt.block_on(driver.run(rx, socks));
+            rt.block_on(driver.run(rx, socks, net));
         })?;
         Ok(())
     }
@@ -533,6 +555,14 @@ struct Packet {
     data: Vec<u8>,
 }
 
+/// An address a relay lends us.
+struct Relay {
+    server: String,
+    via: Via,
+    candidate: Candidate,
+    queue: Arc<Queue>,
+}
+
 struct Driver {
     sid: String,
     rtc: Rtc,
@@ -545,6 +575,15 @@ struct Driver {
     chans: Vec<Lane>,
     shared: Arc<Shared>,
     hooks: Hooks,
+    asked: Asked,
+    /// Our sockets' addresses as seen from outside.
+    mapped: HashMap<SocketAddr, SocketAddr>,
+    /// By the address lent.
+    relays: HashMap<SocketAddr, Relay>,
+    /// Where media and data leave from: a socket's address or a relay's.
+    source: Option<SocketAddr>,
+    /// The browser's candidates, for the log.
+    remotes: HashMap<SocketAddr, CandidateKind>,
     /// Give up at this time unless connected (again).
     deadline: Option<Instant>,
     /// Why it ended.
@@ -567,7 +606,7 @@ impl Drop for Driver {
 }
 
 impl Driver {
-    async fn run(mut self, mut cmds: UnboundedReceiver<Cmd>, socks: Vec<(SocketAddr, std::net::UdpSocket)>) {
+    async fn run(mut self, mut cmds: UnboundedReceiver<Cmd>, socks: Vec<(SocketAddr, std::net::UdpSocket)>, net: Net) {
         let (ptx, mut packets) = tokio::sync::mpsc::channel::<Packet>(1024);
         let mut out = Vec::new();
         for (addr, s) in socks {
@@ -581,8 +620,34 @@ impl Driver {
             out.push((addr, sock.clone()));
             tokio::spawn(receive(addr, sock, ptx.clone()));
         }
+        let (ntx, mut news) = tokio::sync::mpsc::channel::<News>(1024);
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let mut relays = JoinSet::new();
+        for server in net.servers {
+            if server.url.relay.is_none() {
+                tokio::spawn(self.asked.clone().ask(server.url, out.clone()));
+            } else if relays.len() < MAX_RELAYS {
+                relays.spawn(relay::run(server, net.tls.clone(), ntx.clone(), stopped.clone()));
+            }
+        }
+        drop((ntx, stopped));
+        self.serve(&mut cmds, &mut packets, &mut news, &out).await;
+        // The session is over for everyone else before the relays let go.
+        drop(self);
+        drop(news);
+        let _ = stop.send(true);
+        let _ = tokio::time::timeout(RELEASE_WITHIN, async { while relays.join_next().await.is_some() {} }).await;
+    }
+
+    async fn serve(
+        &mut self,
+        cmds: &mut UnboundedReceiver<Cmd>,
+        packets: &mut tokio::sync::mpsc::Receiver<Packet>,
+        news: &mut tokio::sync::mpsc::Receiver<News>,
+        out: &[(SocketAddr, Arc<UdpSocket>)],
+    ) {
         while self.ended.is_none() {
-            let Some(wake) = self.drain(&out).await else { break };
+            let Some(wake) = self.drain(out).await else { break };
             let now = Instant::now();
             if self.deadline.is_some_and(|d| now >= d) {
                 self.ended = Some("connection lost");
@@ -599,6 +664,7 @@ impl Driver {
                 // One at a time: str0m wants its output taken after each (its
                 // DTLS layer drops what doesn't fit a short queue).
                 Some(p) = packets.recv() => self.receive(p),
+                Some(n) = news.recv() => self.news(n),
                 _ = tokio::time::sleep_until(wake.into()) => {}
             }
             if let Err(e) = self.rtc.handle_input(Input::Timeout(Instant::now())) {
@@ -620,7 +686,14 @@ impl Driver {
                 match self.rtc.poll_output() {
                     Ok(Output::Timeout(t)) => break t,
                     Ok(Output::Transmit(t)) => {
-                        if let Some((_, s)) = socks.iter().find(|(a, _)| *a == t.source) {
+                        // Not the connectivity checks (STUN starts with 0 or
+                        // 1): those go every way there is.
+                        if t.contents.first().is_some_and(|b| *b > 3) {
+                            self.source = Some(t.source);
+                        }
+                        if let Some(r) = self.relays.get(&t.source) {
+                            r.queue.push(t.destination, t.contents.to_vec());
+                        } else if let Some((_, s)) = socks.iter().find(|(a, _)| *a == t.source) {
                             if let Err(e) = s.send_to(&t.contents, t.destination).await {
                                 tracing::trace!("[{}] send to {}: {e}", self.sid, t.destination);
                             }
@@ -685,7 +758,7 @@ impl Driver {
             str0m::Event::PeerStats(s) => {
                 let mut st = self.shared.stats.lock().unwrap();
                 st.rtt = s.rtt;
-                st.path = s.selected_candidate_pair.map(|p| format!("{} -> {} (udp)", p.local.addr, p.remote.addr));
+                st.path = s.selected_candidate_pair.map(|p| self.path(p.local.addr, p.remote.addr));
             }
             str0m::Event::MediaEgressStats(s) => {
                 let mut st = self.shared.stats.lock().unwrap();
@@ -721,12 +794,12 @@ impl Driver {
                     self.ended = Some("bad answer");
                     return;
                 }
-                for c in self.early.drain(..) {
-                    self.rtc.add_remote_candidate(c);
+                for c in std::mem::take(&mut self.early) {
+                    self.remote(c);
                 }
             }
             Cmd::Remote(c) if self.pending.is_some() => self.early.push(c),
-            Cmd::Remote(c) => self.rtc.add_remote_candidate(c),
+            Cmd::Remote(c) => self.remote(c),
             Cmd::Frame(f) => {
                 self.shared.waiting.fetch_sub(1, Relaxed);
                 self.write(&f);
@@ -747,6 +820,64 @@ impl Driver {
                 }
             }
         }
+    }
+
+    fn remote(&mut self, c: Candidate) {
+        for r in self.relays.values() {
+            r.queue.permit(c.addr().ip());
+        }
+        self.remotes.insert(c.addr(), c.kind());
+        self.rtc.add_remote_candidate(c);
+    }
+
+    fn news(&mut self, n: News) {
+        match n {
+            News::Packet { at, from, relayed, data } => self.receive(Packet { at, from, to: relayed, data }),
+            News::Up { relayed, server, via, queue } => {
+                let c = relay_candidate(relayed, via, self.relays.len() as u32);
+                tracing::debug!("[{}] relay {server} ({}) lends {relayed}", self.sid, via.name());
+                let ips: HashSet<IpAddr> = self.remotes.keys().map(|a| a.ip()).collect();
+                ips.into_iter().for_each(|ip| queue.permit(ip));
+                if let Some(c) = self.rtc.add_local_candidate(c.clone()) {
+                    (self.hooks.candidate)(c.to_sdp_string());
+                }
+                self.relays.insert(relayed, Relay { server, via, candidate: c, queue });
+            }
+            News::Down { relayed } => {
+                if let Some(r) = self.relays.remove(&relayed) {
+                    tracing::info!("[{}] relay {} ({}) is gone", self.sid, r.server, r.via.name());
+                    self.rtc.direct_api().invalidate_candidate(&r.candidate);
+                }
+            }
+        }
+    }
+
+    /// A STUN server says how one of our sockets looks from outside. str0m
+    /// needn't know: packets to that address arrive at the socket.
+    fn mapped(&mut self, base: SocketAddr, seen: SocketAddr) {
+        if seen == base || self.mapped.insert(base, seen) == Some(seen) {
+            return;
+        }
+        match Candidate::server_reflexive(seen, base, "udp") {
+            Ok(c) => (self.hooks.candidate)(c.to_sdp_string()),
+            Err(e) => tracing::debug!("[{}] address {seen}: {e}", self.sid),
+        }
+    }
+
+    fn path(&self, local: SocketAddr, remote: SocketAddr) -> String {
+        let kind = self.remotes.get(&remote).copied();
+        if let Some(r) = self.relays.get(&local) {
+            return format!("relay ({}) {} -> {remote}, through {}", r.via.name(), local, r.server);
+        }
+        let of = |k| self.remotes.iter().any(|(a, kind)| *kind == k && a.ip() == remote.ip());
+        let how = match kind {
+            Some(CandidateKind::Relayed) => "relay (the browser's)",
+            Some(CandidateKind::Host) => "direct",
+            // Known by its address from outside: found through STUN.
+            _ if of(CandidateKind::ServerReflexive) => "STUN",
+            _ => "direct",
+        };
+        format!("{how} (udp) {local} -> {remote}")
     }
 
     fn write(&mut self, f: &Frame) {
@@ -775,6 +906,9 @@ impl Driver {
     }
 
     fn receive(&mut self, p: Packet) {
+        if let Some((base, seen)) = self.asked.answer(&p.data) {
+            return self.mapped(base, seen);
+        }
         let Ok(contents) = p.data.as_slice().try_into() else { return };
         let input = Input::Receive(p.at, Receive { proto: Protocol::Udp, source: p.from, destination: p.to, contents });
         if self.rtc.accepts(&input) {
@@ -822,8 +956,26 @@ impl Driver {
     fn publish_backlog(&mut self) {
         let mut api = self.rtc.direct_api();
         let info = api.stream_tx_by_mid(self.mid, None).and_then(|s| s.queue_info());
-        self.shared.set_oldest(info.filter(|q| q.byte_size() > 0).and_then(|q| q.first_unsent()));
+        let unsent = info.filter(|q| q.byte_size() > 0).and_then(|q| q.first_unsent());
+        // Or it waits for a relay's slow connection.
+        let relay = self.source.and_then(|s| self.relays.get(&s)).and_then(|r| r.queue.oldest());
+        self.shared.set_oldest(unsent.into_iter().chain(relay).min());
     }
+}
+
+/// An address on a relay, as a candidate. What comes out of a relay is always
+/// UDP; how we reach it decides the priority, as in browsers: udp, tcp, tls.
+/// Among equals, the relay that answered first (`before`: how many did).
+fn relay_candidate(relayed: SocketAddr, via: Via, before: u32) -> Candidate {
+    let kind = match via {
+        Via::Udp => 2,
+        Via::Tcp => 1,
+        Via::Tls => 0,
+    };
+    let prio = kind << 24 | (65_535 - before) << 8 | 255;
+    let hidden = if relayed.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { std::net::Ipv6Addr::UNSPECIFIED.into() };
+    let raddr = Some(SocketAddr::new(hidden, 9));
+    Candidate::from_parts(format!("relay{before}"), 1, Protocol::Udp, prio, relayed, CandidateKind::Relayed, raddr, None, None)
 }
 
 async fn receive(to: SocketAddr, sock: Arc<UdpSocket>, tx: tokio::sync::mpsc::Sender<Packet>) {
@@ -1033,7 +1185,7 @@ mod tests {
         }
         let feed = peer.feed();
         let (hooks, news) = hooks();
-        peer.launch_on("s", 2000, hooks, &["127.0.0.1".parse().unwrap()]).unwrap();
+        peer.launch_on("s", 2000, net(vec![], None), hooks, &["127.0.0.1".parse().unwrap()]).unwrap();
         let Ok(News::Offer(offer)) = news.recv() else { panic!("no offer first") };
         assert!(!offer.contains("a=candidate"), "candidates are trickled");
         let Ok(News::Candidate(cand)) = news.recv() else { panic!("no candidate") };
@@ -1087,7 +1239,7 @@ mod tests {
     fn the_browser_closing_ends_it() {
         let mut peer = Peer::new();
         let (hooks, news) = hooks();
-        peer.launch_on("s", 2000, hooks, &["127.0.0.1".parse().unwrap()]).unwrap();
+        peer.launch_on("s", 2000, net(vec![], None), hooks, &["127.0.0.1".parse().unwrap()]).unwrap();
         let (Ok(News::Offer(offer)), Ok(News::Candidate(cand))) = (news.recv(), news.recv()) else { panic!() };
         let mut client = Client::new();
         let answer = client.rtc.sdp_api().accept_offer(SdpOffer::from_sdp_string(&offer).unwrap()).unwrap();
@@ -1104,5 +1256,108 @@ mod tests {
         });
         assert_eq!(ended, Some("connection lost"));
         assert!(!peer.connected() && !peer.chans[INPUT].is_open());
+    }
+
+    fn net(servers: Vec<Server>, ca: Option<&str>) -> Net {
+        Net { servers, tls: crate::tls::client_config(ca).unwrap() }
+    }
+
+    /// Start a session where the client sees only candidates `take` accepts.
+    fn connect(net: Net, addresses: &[IpAddr], take: impl Fn(&str) -> bool) -> (Peer, Client, mpsc::Receiver<News>) {
+        let mut peer = Peer::new();
+        let (hooks, news) = hooks();
+        peer.launch_on("s", 2000, net, hooks, addresses).unwrap();
+        let Ok(News::Offer(offer)) = news.recv() else { panic!("no offer first") };
+        let mut client = Client::new();
+        let answer = client.rtc.sdp_api().accept_offer(SdpOffer::from_sdp_string(&offer).unwrap()).unwrap();
+        peer.add_ice(&Candidate::host(client.sock.local_addr().unwrap(), "udp").unwrap().to_sdp_string());
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            match news.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(News::Candidate(c)) if take(&c) => {
+                    client.rtc.add_remote_candidate(Candidate::from_sdp_string(&c).unwrap());
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => panic!("no such candidate"),
+            }
+        }
+        peer.set_answer(&answer.to_sdp_string()).unwrap();
+        (peer, client, news)
+    }
+
+    /// The agent has no address of its own here: it must be the relay.
+    fn through_a_relay(via: Via) {
+        let turn = relay::testing::start(via);
+        let net = net(vec![turn.server.clone()], turn.ca.as_deref());
+        let (peer, mut client, _news) = connect(net, &[], |c| c.contains("typ relay"));
+        for c in &peer.chans {
+            assert!(!c.is_open());
+        }
+        client.until("channels", |c| c.channels.len() == 3);
+        let feed = peer.feed();
+        // Big frames: many packets in one read, on TCP.
+        for i in 0..30 {
+            let f = Arc::new(Frame { data: unit(true).data.iter().copied().chain(vec![0x55; 30_000]).collect(), rtp: i * 3000, key: true });
+            feed.push(&f);
+            client.step();
+        }
+        client.until("frames", |c| c.frames.len() >= 28);
+        client.until("the path in the log", |_| peer.shared.stats.lock().unwrap().path.is_some());
+        let path = peer.shared.stats.lock().unwrap().path.clone().unwrap();
+        assert!(path.starts_with(&format!("relay ({}) ", via.name())), "{path}");
+        drop(peer);
+        client.until("close", |c| c.closed);
+        client.until("the address given back", |_| turn.released.load(Relaxed));
+    }
+
+    #[test]
+    fn through_a_relay_udp() {
+        through_a_relay(Via::Udp);
+    }
+
+    #[test]
+    fn through_a_relay_tcp() {
+        through_a_relay(Via::Tcp);
+    }
+
+    #[test]
+    fn through_a_relay_tls() {
+        through_a_relay(Via::Tls);
+    }
+
+    #[test]
+    fn a_dead_relay_holds_nothing_up() {
+        // One that never answers, one that refuses, one whose certificate
+        // nobody vouches for, and a name that doesn't exist.
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let at = |s: &str| Server { url: crate::gather::Url::parse(s).unwrap(), username: "u".into(), password: "p".into() };
+        let port = silent.local_addr().unwrap().port();
+        let untrusted = relay::testing::start(Via::Tls);
+        let servers = vec![
+            at(&format!("turn:127.0.0.1:{port}")),
+            at("turn:127.0.0.1:1?transport=tcp"),
+            at("turn:nowhere.invalid"),
+            at(&format!("stun:127.0.0.1:{port}")),
+            untrusted.server.clone(),
+        ];
+        let begun = Instant::now();
+        let (peer, mut client, news) = connect(net(servers, None), &["127.0.0.1".parse().unwrap()], |c| c.contains("typ host"));
+        client.until("channels", |c| c.channels.len() == 3);
+        assert!(begun.elapsed() < MS(1500), "{:?}", begun.elapsed());
+        client.until("a while", |_| begun.elapsed() > MS(2000));
+        assert!(!news.try_iter().any(|n| matches!(n, News::Candidate(_))), "none of them gave an address");
+        drop(peer);
+    }
+
+    #[test]
+    fn relays_rank_by_how_they_are_reached() {
+        let a = "198.51.100.1:5000".parse().unwrap();
+        let prio = |via, n| relay_candidate(a, via, n).prio();
+        assert!(prio(Via::Udp, 0) > prio(Via::Udp, 1));
+        assert!(prio(Via::Udp, 11) > prio(Via::Tcp, 0) && prio(Via::Tcp, 11) > prio(Via::Tls, 0));
+        assert!(Candidate::host(a, "udp").unwrap().prio() > prio(Via::Udp, 0));
+        let sdp = relay_candidate(a, Via::Tls, 0).to_sdp_string();
+        assert!(sdp.contains(" udp ") && sdp.contains("typ relay raddr 0.0.0.0 rport 9"), "{sdp}");
     }
 }

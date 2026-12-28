@@ -48,7 +48,7 @@ pub type Peer = Box<dyn Connection>;
 pub fn start_peer(transport: Transport, sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Peer> {
     Ok(match transport {
         Transport::Webrtcbin => Box::new(GstPeer::start(sid, opts, ice, links)?),
-        Transport::Str0m => Box::new(fanout::RtcPeer::start(sid, opts, links)?),
+        Transport::Str0m => Box::new(fanout::RtcPeer::start(sid, opts, ice, links)?),
     })
 }
 
@@ -76,8 +76,8 @@ pub enum Encoder {
 pub enum Transport {
     /// GStreamer's webrtcbin.
     Webrtcbin,
-    /// The str0m library (`rtc.rs`, `media/fanout.rs`). Being built: direct
-    /// connections only (no STUN or TURN), no sound.
+    /// The str0m library (`rtc.rs`, `media/fanout.rs`). Being built: no
+    /// sound yet.
     Str0m,
 }
 
@@ -146,6 +146,9 @@ pub struct Links {
     pub gates: Arc<Gates>,
     /// The stream all peers share, while any is up.
     pub stream: Arc<Mutex<Weak<Stream>>>,
+    /// Which certificates to trust, for relays reached over TLS (str0m;
+    /// webrtcbin uses the system's).
+    pub tls: Arc<rustls::ClientConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -160,6 +163,15 @@ pub struct IceServer {
     urls: Urls,
     username: Option<String>,
     credential: Option<String>,
+}
+
+impl IceServer {
+    fn urls(&self) -> &[String] {
+        match &self.urls {
+            Urls::One(u) => std::slice::from_ref(u),
+            Urls::Many(v) => v,
+        }
+    }
 }
 
 /// What the rate controller needs of each peer (see `spawn_rate_control`).

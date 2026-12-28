@@ -16,6 +16,7 @@ mod cursor;
 mod desktop_session;
 mod display;
 mod files;
+mod gather;
 mod hwenc;
 mod input;
 mod install;
@@ -24,6 +25,7 @@ mod machine;
 mod media;
 mod platform;
 mod rate;
+mod relay;
 mod rtc;
 mod status;
 mod tls;
@@ -152,8 +154,8 @@ enum Cmd {
         display: Option<String>,
         #[arg(long, value_enum, default_value_t = Encoder::Auto)]
         encoder: Encoder,
-        /// What carries the stream to a new session. str0m is being built: direct connections
-        /// only (no STUN or TURN relay), no sound.
+        /// What carries the stream to a new session. str0m is being built: no
+        /// sound yet.
         #[arg(long, value_enum, default_value_t = Transport::Webrtcbin)]
         transport: Transport,
         /// Frame rate over the internet.
@@ -326,7 +328,7 @@ pub enum Ctl {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,arboard=warn".into());
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,arboard=warn,turn_client_proto=warn".into());
     match &cli.log_file {
         Some(path) => {
             if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -513,6 +515,7 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str,
     let gates = Arc::new(media::Gates::new(opts.allow_resize));
     let room: Arc<collab::Room> = Arc::new(collab::Room::new(opts.desktop.spawn_input()?));
     let stream: Arc<Mutex<std::sync::Weak<media::Stream>>> = Arc::default();
+    let relay_tls = tls::client_config(cfg.ca_cert.as_deref()).context("CA certificate in the config")?;
     // What's copied on the remote goes to whoever controls it.
     let clip = {
         let room = room.clone();
@@ -636,6 +639,7 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str,
             cursor: cursor.clone(),
             gates: gates.clone(),
             stream: stream.clone(),
+            tls: relay_tls.clone(),
         };
         let mut agent = Agent {
             opts: current_opts.clone(),

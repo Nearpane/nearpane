@@ -9,6 +9,7 @@
 
 use super::*;
 use super::annexb::{Layout, Packer};
+use crate::gather::{Server, Url};
 use crate::rtc::{self, Feed, Frame, Health};
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,7 @@ pub(super) struct RtcPeer {
 }
 
 impl RtcPeer {
-    pub(super) fn start(sid: &str, opts: &MediaOpts, links: &Links) -> Result<Self> {
+    pub(super) fn start(sid: &str, opts: &MediaOpts, ice: &[IceServer], links: &Links) -> Result<Self> {
         let stream = Stream::shared(opts, links)?;
         let fanout = stream.fanout.clone();
         let peer = rtc::Peer::new();
@@ -73,9 +74,22 @@ impl RtcPeer {
             }
         };
         let start_kbps = rate::Controller::new(MIN_KBPS, opts.bitrate_kbps).target_kbps();
-        me.peer.launch(sid, start_kbps, rtc::Hooks { offer: Box::new(offer), candidate: Box::new(candidate), event: Box::new(event) })?;
+        let net = rtc::Net { servers: servers(ice), tls: links.tls.clone() };
+        me.peer.launch(sid, start_kbps, net, rtc::Hooks { offer: Box::new(offer), candidate: Box::new(candidate), event: Box::new(event) })?;
         Ok(me)
     }
+}
+
+fn servers(ice: &[IceServer]) -> Vec<Server> {
+    let each = ice.iter().flat_map(|s| s.urls().iter().map(move |u| (s, u)));
+    each.filter_map(|(s, u)| {
+        let url = Url::parse(u);
+        if url.is_none() {
+            tracing::debug!("not a server str0m can use: {u}");
+        }
+        Some(Server { url: url?, username: s.username.clone().unwrap_or_default(), password: s.credential.clone().unwrap_or_default() })
+    })
+    .collect()
 }
 
 impl Connection for RtcPeer {
