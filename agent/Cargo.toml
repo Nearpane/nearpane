@@ -30,6 +30,11 @@ rustls-pki-types = "1"
 # Ed25519 checks of connect passes (src/auth.rs); already in the build via rustls.
 ring = "0.17"
 webpki-roots = "0.26"
+# The other WebRTC transport (`--transport str0m`, src/rtc.rs). Its crypto is
+# RustCrypto: plain Rust, so Linux, Windows and macOS all build it with cargo
+# alone. aws-lc-rs and OpenSSL need a C toolchain (and NASM on Windows, or a
+# library to ship); the CNG and Apple backends would be one per system to test.
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

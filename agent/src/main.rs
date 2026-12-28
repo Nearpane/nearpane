@@ -8,6 +8,7 @@
 
 mod actions;
 mod auth;
+mod chan;
 mod clipboard;
 mod collab;
 mod config;
@@ -23,6 +24,7 @@ mod machine;
 mod media;
 mod platform;
 mod rate;
+mod rtc;
 mod status;
 mod tls;
 mod tray;
@@ -41,7 +43,8 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 use config::Config;
-use media::{Encoder, IceServer, Links, MediaOpts, Peer};
+use collab::Chan;
+use media::{Encoder, IceServer, Links, MediaOpts, Peer, Transport};
 
 #[derive(Parser)]
 #[command(name = "rdesk-agent", version, about = "Stream this machine's desktop to your browser")]
@@ -149,6 +152,10 @@ enum Cmd {
         display: Option<String>,
         #[arg(long, value_enum, default_value_t = Encoder::Auto)]
         encoder: Encoder,
+        /// What carries the stream. str0m is being built: direct connections
+        /// only (no STUN or TURN relay), no sound.
+        #[arg(long, value_enum, default_value_t = Transport::Webrtcbin)]
+        transport: Transport,
         /// Frame rate over the internet.
         #[arg(long, default_value_t = 30)]
         fps: u32,
@@ -454,7 +461,7 @@ fn main() -> Result<()> {
             std::fs::write(out_dir.join(format!("{platform}.json.sig")), &sig)?;
             println!("{platform}: version {} build {} ({}), {} bytes", m.version, m.build, m.commit, m.size);
         }
-        Cmd::Run { display, encoder, fps, bitrate_kbps, fast_fps, fast_bitrate_kbps, no_resize, no_console, session_child, session_cmd } => {
+        Cmd::Run { display, encoder, transport, fps, bitrate_kbps, fast_fps, fast_bitrate_kbps, no_resize, no_console, session_child, session_cmd } => {
             // Linux: a newer build may be waiting in ~/.local/share/rdesk/updates.
             #[cfg(unix)]
             update::forward_to_staged();
@@ -482,6 +489,7 @@ fn main() -> Result<()> {
             let opts = MediaOpts {
                 desktop: platform::open(display)?,
                 encoder,
+                transport,
                 fps: fps.clamp(5, 60),
                 bitrate_kbps: bitrate_kbps.clamp(300, 50_000),
                 fast_fps: fast_fps.clamp(5, MAX_FAST_FPS),
@@ -525,7 +533,7 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str,
             let dc = chans.input;
             match data {
                 clipboard::ClipData::Text(text) => {
-                    dc.send_string(Some(&json!({ "t": "clip", "text": text }).to_string()));
+                    dc.send(&json!({ "t": "clip", "text": text }).to_string());
                 }
                 // Images take a while to send; don't hold up the clipboard thread.
                 clipboard::ClipData::Png(png) => {
@@ -1209,7 +1217,7 @@ impl Agent<'_> {
                 let first = self.active().next().is_none();
                 let sess = self.sessions.get_mut(&sid).unwrap();
                 tracing::info!("[{sid}] authenticated; streaming to {}", sess.who);
-                self.links.room.join(&sid, &sess.who, peer.chans.clone());
+                self.links.room.join(&sid, &sess.who, peer.chans().clone());
                 sess.state = State::Active(peer);
                 sess.viewer = ipc::Viewer {
                     who: sess.who.clone(),

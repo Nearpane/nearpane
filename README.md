@@ -112,6 +112,8 @@ Tests: `TEST_DATABASE_URL=postgresql:///rdesk_test pnpm --filter @rdesk/server t
 Agent options (`rdesk-agent run --help`): `--display`, `--encoder auto|software|openh264|x264|va|nvenc`,
 `--fps` (default 30), `--bitrate-kbps` (default 4000), `--fast-fps` / `--fast-bitrate-kbps`
 (on a LAN, default 60 / 20000), `--no-resize`. Dashboard settings override these.
+`--transport str0m` tries the transport being built to replace GStreamer's `webrtcbin`
+(the default): direct connections only for now, no STUN or TURN, no sound.
 
 ## Deploy the hosted service
 

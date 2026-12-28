@@ -16,13 +16,17 @@ use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::auth;
+use crate::chan::DataChan;
 use crate::clipboard::{self, ClipCmd};
-use crate::collab::{Channels, Room};
+use crate::collab::{Chan, Channels, Room};
 use crate::display;
 use crate::platform::Desktop;
 use crate::input::InputEvent;
 use crate::rate;
 use crate::Ctl;
+
+mod fanout;
+pub use fanout::Peer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Encoder {
@@ -43,11 +47,22 @@ pub enum Encoder {
     Nvenc,
 }
 
+/// What carries the stream to the browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Transport {
+    /// GStreamer's webrtcbin.
+    Webrtcbin,
+    /// The str0m library (`rtc.rs`, `media/fanout.rs`). Being built: direct
+    /// connections only (no STUN or TURN), no sound.
+    Str0m,
+}
+
 #[derive(Clone)]
 pub struct MediaOpts {
     /// The desktop to capture and control.
     pub desktop: Arc<dyn Desktop>,
     pub encoder: Encoder,
+    pub transport: Transport,
     pub fps: u32,
     pub bitrate_kbps: u32,
     /// Frame rate and bitrate cap once the link proves to be a fast local
@@ -139,6 +154,8 @@ pub struct Stream {
     encoder_name: &'static str,
     audio: bool,
     peers: Arc<Mutex<Vec<Arc<RatePeer>>>>,
+    /// The peers on the str0m transport, if that is the one in use.
+    fanout: Option<Arc<fanout::Fanout>>,
     /// Let the next frame through even on a still screen: a new peer needs one.
     wake: Arc<AtomicBool>,
 }
@@ -168,7 +185,7 @@ impl Stream {
         // picture (at whatever sizes the timing hit).
         // Sound, when there's a working source. Each peer gets it only while
         // its browser asks for it ({"t":"audio","on":true}): see its valve.
-        let audio = opts.desktop.audio_source().filter(|src| {
+        let audio = opts.desktop.audio_source().filter(|_| opts.transport == Transport::Webrtcbin).filter(|src| {
             ["opusenc", "rtpopuspay", "audioresample"].iter().all(|e| gst::ElementFactory::find(e).is_some())
                 && crate::platform::audio_works(src)
         });
@@ -181,15 +198,22 @@ impl Stream {
                  ! tee name=atee allow-not-linked=true"
             )
         });
+        let fanout = (opts.transport == Transport::Str0m).then(Arc::<fanout::Fanout>::default);
+        let tail = match fanout {
+            Some(_) => fanout::TAIL.to_string(),
+            None => format!(
+                "h264parse ! rtph264pay name=pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
+                 ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 \
+                 ! tee name=vtee allow-not-linked=true{audio_branch}"
+            ),
+        };
         let desc = format!(
             "{src} \
              ! capsfilter name=fps caps=video/x-raw,framerate={fps}/1 \
              ! videoconvert name=convert n-threads=0 ! video/x-raw,format={fmt} \
              ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream \
              ! {enc} \
-             ! h264parse ! rtph264pay name=pay config-interval=-1 aggregate-mode=zero-latency pt=96 \
-             ! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 \
-             ! tee name=vtee allow-not-linked=true{audio_branch}",
+             ! {tail}",
             src = opts.desktop.capture_source(),
             fps = opts.fps,
             enc = enc.replace("{gop}", &gop.to_string()),
@@ -199,7 +223,13 @@ impl Stream {
         let pipeline = gst::parse::launch(&desc)?
             .downcast::<gst::Pipeline>()
             .map_err(|_| anyhow!("launch line did not produce a pipeline"))?;
+        if let Some(f) = &fanout {
+            f.attach(&pipeline)?;
+        }
         let wake = skip_still_frames(&pipeline)?;
+        if let Some(f) = &fanout {
+            f.set_wake(wake.clone());
+        }
         if opts.desktop.restamp_capture() {
             restamp_capture(&pipeline)?;
         }
@@ -281,8 +311,11 @@ impl Stream {
             boost_fps: (opts.fps * 2).min(fast_fps).max(opts.fps),
             boost_max_kbps: (opts.bitrate_kbps * 2).min(fast_max_kbps).max(opts.bitrate_kbps),
         };
-        spawn_rate_control(enc, peers.clone());
-        Ok(Self { pipeline, encoder_name, audio: audio.is_some(), peers, wake })
+        match &fanout {
+            Some(f) => f.spawn_rate_control(enc),
+            None => spawn_rate_control(enc, peers.clone()),
+        }
+        Ok(Self { pipeline, encoder_name, audio: audio.is_some(), peers, fanout, wake })
     }
 
     /// Restart capture in place (the screen was resized).
@@ -306,7 +339,7 @@ impl Drop for Stream {
 ///   "input" (reliable, ordered): keys, clicks, wheel, clipboard, resize
 ///   "mouse" (unordered, no retransmits): pointer motion; stale moves are dropped
 ///   "file": file transfers, so they never hold up input
-pub struct Peer {
+pub struct GstPeer {
     sid: String,
     webrtc: gst::Element,
     /// Its branches' own elements (queues, the sound's valve), between the
@@ -314,12 +347,12 @@ pub struct Peer {
     branch: Vec<gst::Element>,
     /// The tees' pads feeding this peer.
     taps: Vec<(gst::Element, gst::Pad)>,
-    pub chans: Channels<WebRTCDataChannel>,
+    pub chans: Channels<DataChan>,
     // Last: dropped after this peer has let go of it.
     stream: Arc<Stream>,
 }
 
-impl Peer {
+impl GstPeer {
     /// Media and data flow between the two ends (ICE and DTLS are up): the
     /// session no longer needs the signaling server.
     pub fn connected(&self) -> bool {
@@ -368,32 +401,14 @@ impl Peer {
         let mouse_opts = gst::Structure::builder("config").field("ordered", false).field("max-retransmits", 0i32).build();
         let mouse_dc = create_dc(&webrtc, "mouse", Some(mouse_opts))?;
         let file_dc = create_dc(&webrtc, "file", None)?;
-        wire_file_channel(&file_dc, sid, links);
+        let chans = Channels { input: DataChan::Gst(input_dc.clone()), mouse: DataChan::Gst(mouse_dc.clone()), file: DataChan::Gst(file_dc) };
+        wire_file_channel(&chans.file, sid, links);
         let pinger = Arc::new(Pinger::new());
         let said_bye = Arc::new(AtomicBool::new(false));
         let view = Arc::new(Mutex::new(ViewPref::default()));
-        wire_data_channel(&input_dc, sid, links, opts, &pinger, &stream, &view, &said_bye);
-        wire_data_channel(&mouse_dc, sid, links, opts, &pinger, &stream, &view, &said_bye);
-        {
-            let latest = links.cursor.clone();
-            let room = links.room.clone();
-            let (sid, audio, encoder) = (sid.to_string(), stream.audio, stream.encoder_name);
-            let pipeline = stream.pipeline.downgrade();
-            input_dc.connect_on_open(move |dc| {
-                // What this agent understands beyond keys and clicks.
-                dc.send_string(Some(
-                    &json!({ "t": "caps", "text": true, "audio": audio, "view": true, "control": true, "encoder": encoder }).to_string(),
-                ));
-                // Negotiated by now: no sound until the browser asks.
-                if let Some(gate) = pipeline.upgrade().and_then(|p| p.by_name(&format!("agate-{sid}"))) {
-                    gate.set_property("drop", true);
-                }
-                if let Some(msg) = latest.lock().unwrap().as_deref() {
-                    dc.send_string(Some(msg));
-                }
-                room.opened(&sid);
-            });
-        }
+        wire_data_channel(&chans.input, sid, links, opts, &pinger, &stream, &view, &said_bye);
+        wire_data_channel(&chans.mouse, sid, links, opts, &pinger, &stream, &view, &said_bye);
+        wire_greeting(&chans.input, sid, links, &stream);
 
         // Offer: create, set locally, send it MACed so the relay can't swap fingerprints.
         // Only once: the browser answers a single offer per session, so later
@@ -460,7 +475,6 @@ impl Peer {
             });
         }
 
-        let chans = Channels { input: input_dc.clone(), mouse: mouse_dc.clone(), file: file_dc };
         let mut peer = Self { sid: sid.to_string(), webrtc: webrtc.clone(), branch: Vec::new(), taps: Vec::new(), chans, stream: stream.clone() };
         // From here on, dropping `peer` takes it all apart again.
         let pipeline = &stream.pipeline;
@@ -533,7 +547,7 @@ impl Peer {
     }
 }
 
-impl Drop for Peer {
+impl Drop for GstPeer {
     fn drop(&mut self) {
         let sid = &self.sid;
         self.stream.peers.lock().unwrap().retain(|p| &p.sid != sid);
@@ -1058,7 +1072,7 @@ const IMAGE_CHUNK: usize = 12 * 1024;
 const MAX_BUFFERED: u64 = 1 << 20;
 
 /// Send a PNG to the browser as `{"t":"clipimg","id","n","of","d"}` chunks.
-pub fn send_image(dc: &WebRTCDataChannel, png: &[u8]) {
+pub fn send_image(dc: &DataChan, png: &[u8]) {
     use base64::Engine;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -1066,15 +1080,15 @@ pub fn send_image(dc: &WebRTCDataChannel, png: &[u8]) {
     let total = png.len().div_ceil(IMAGE_CHUNK);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     for (n, chunk) in png.chunks(IMAGE_CHUNK).enumerate() {
-        while dc.property::<u64>("buffered-amount") > MAX_BUFFERED {
-            if std::time::Instant::now() > deadline || dc.ready_state() != gst_webrtc::WebRTCDataChannelState::Open {
+        while dc.buffered() > MAX_BUFFERED {
+            if std::time::Instant::now() > deadline || !dc.open() {
                 tracing::warn!("clipboard image send abandoned");
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let d = base64::engine::general_purpose::STANDARD.encode(chunk);
-        dc.send_string(Some(&json!({ "t": "clipimg", "id": id, "n": n, "of": total, "d": d }).to_string()));
+        dc.send(&json!({ "t": "clipimg", "id": id, "n": n, "of": total, "d": d }).to_string());
     }
     tracing::info!("sent clipboard image to browser ({} KB)", png.len() / 1024);
 }
@@ -1116,13 +1130,33 @@ fn create_dc(webrtc: &gst::Element, label: &str, opts: Option<gst::Structure>) -
         .with_context(|| format!("create data channel {label}"))
 }
 
-fn wire_file_channel(dc: &WebRTCDataChannel, sid: &str, links: &Links) {
+/// What a browser is told when its "input" channel opens.
+fn wire_greeting(input: &DataChan, sid: &str, links: &Links, stream: &Stream) {
+    let latest = links.cursor.clone();
+    let room = links.room.clone();
+    let (sid, audio, encoder) = (sid.to_string(), stream.audio, stream.encoder_name);
+    let pipeline = stream.pipeline.downgrade();
+    input.on_open(move |dc| {
+        // What this agent understands beyond keys and clicks.
+        dc.send(&json!({ "t": "caps", "text": true, "audio": audio, "view": true, "control": true, "encoder": encoder }).to_string());
+        // Negotiated by now: no sound until the browser asks.
+        if let Some(gate) = pipeline.upgrade().and_then(|p| p.by_name(&format!("agate-{sid}"))) {
+            gate.set_property("drop", true);
+        }
+        if let Some(msg) = latest.lock().unwrap().as_deref() {
+            dc.send(msg);
+        }
+        room.opened(&sid);
+    });
+}
+
+fn wire_file_channel(dc: &DataChan, sid: &str, links: &Links) {
     let transfers = Arc::new(Mutex::new(crate::files::Transfers::new(sid, links.clip.clone())));
     let t = transfers.clone();
     let gates = links.gates.clone();
     let (room, sid) = (links.room.clone(), sid.to_string());
-    dc.connect_on_message_string(move |dc, text| {
-        let Some(v) = text.and_then(|t| serde_json::from_str::<Value>(t).ok()) else { return };
+    dc.on_text(move |dc, text| {
+        let Ok(v) = serde_json::from_str::<Value>(text) else { return };
         let ty = v.get("t").and_then(Value::as_str);
         // Files reach the desktop only from whoever controls it (sending one
         // takes control, as a click would).
@@ -1141,21 +1175,21 @@ fn wire_file_channel(dc: &WebRTCDataChannel, sid: &str, links: &Links) {
                 Some("paste-files") => json!({ "t": "paste-ready", "batch": v.get("batch"), "ok": false }),
                 _ => return,
             };
-            dc.send_string(Some(&reply.to_string()));
+            dc.send(&reply.to_string());
             return;
         }
         t.lock().unwrap().on_text(dc, &v);
     });
     let gates = links.gates.clone();
-    dc.connect_on_message_data(move |dc, data| {
-        if let Some(data) = data.filter(|_| gates.files()) {
+    dc.on_data(move |dc, data| {
+        if gates.files() {
             transfers.lock().unwrap().on_data(dc, data);
         }
     });
 }
 
 fn wire_data_channel(
-    dc: &WebRTCDataChannel,
+    dc: &DataChan,
     sid: &str,
     links: &Links,
     opts: &MediaOpts,
@@ -1177,8 +1211,7 @@ fn wire_data_channel(
     let links = links.clone();
     let desktop = opts.desktop.clone();
     let gates = links.gates.clone();
-    dc.connect_on_message_string(move |_dc, text| {
-        let Some(text) = text else { return };
+    dc.on_text(move |_dc, text| {
         let Ok(v) = serde_json::from_str::<Value>(text) else { return };
         match v.get("t").and_then(Value::as_str) {
             Some("pong") => {

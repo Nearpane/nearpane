@@ -49,15 +49,6 @@ pub trait Chan: Clone + Send + 'static {
     fn send(&self, text: &str);
 }
 
-impl Chan for gst_webrtc::WebRTCDataChannel {
-    fn open(&self) -> bool {
-        self.ready_state() == gst_webrtc::WebRTCDataChannelState::Open
-    }
-    fn send(&self, text: &str) {
-        self.send_string(Some(text));
-    }
-}
-
 /// One browser's channels.
 #[derive(Clone)]
 pub struct Channels<C> {
@@ -92,7 +83,7 @@ struct State<C> {
     guests: u32,
 }
 
-pub struct Room<C: Chan = gst_webrtc::WebRTCDataChannel> {
+pub struct Room<C: Chan = crate::chan::DataChan> {
     st: Mutex<State<C>>,
     input: Mutex<Sender<InputEvent>>,
 }

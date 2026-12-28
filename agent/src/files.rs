@@ -22,9 +22,6 @@
 //!                     {t:"file", id, name, size, n, of}  data…  {t:"file-end", id} | {t:"file-err", id, error}
 
 use anyhow::{bail, Context, Result};
-use gst::glib;
-use gst::prelude::*;
-use gst_webrtc::{WebRTCDataChannel, WebRTCDataChannelState};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -35,7 +32,9 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::chan::DataChan;
 use crate::clipboard::ClipCmd;
+use crate::collab::Chan;
 
 /// Bytes per binary message (both directions).
 pub const CHUNK: usize = 16 * 1024;
@@ -51,7 +50,7 @@ static OFFER: Mutex<Option<(u64, Vec<PathBuf>)>> = Mutex::new(None);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Offer files the remote clipboard now holds to the browser.
-pub fn offer(dc: &WebRTCDataChannel, paths: Vec<PathBuf>) {
+pub fn offer(dc: &DataChan, paths: Vec<PathBuf>) {
     let mut files = Vec::new();
     let mut skipped = 0;
     for p in paths {
@@ -93,7 +92,7 @@ impl Transfers {
         Self { sid: sid.to_string(), clip, upload: None, batches: HashMap::new(), sending: None }
     }
 
-    pub fn on_text(&mut self, dc: &WebRTCDataChannel, v: &Value) {
+    pub fn on_text(&mut self, dc: &DataChan, v: &Value) {
         let id = v.get("id").and_then(Value::as_u64).unwrap_or(0);
         match v.get("t").and_then(Value::as_str) {
             Some("put") => {
@@ -146,7 +145,7 @@ impl Transfers {
         }
     }
 
-    pub fn on_data(&mut self, dc: &WebRTCDataChannel, data: &[u8]) {
+    pub fn on_data(&mut self, dc: &DataChan, data: &[u8]) {
         let Some(up) = self.upload.as_mut() else { return };
         let result = if up.got + data.len() as u64 > up.size {
             Err(anyhow::anyhow!("more data than announced"))
@@ -215,7 +214,7 @@ impl Drop for Transfers {
     }
 }
 
-fn send_files(dc: &WebRTCDataChannel, sid: &str, paths: &[PathBuf], cancel: &AtomicBool) {
+fn send_files(dc: &DataChan, sid: &str, paths: &[PathBuf], cancel: &AtomicBool) {
     let of = paths.len();
     for (n, path) in paths.iter().enumerate() {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -226,7 +225,7 @@ fn send_files(dc: &WebRTCDataChannel, sid: &str, paths: &[PathBuf], cancel: &Ato
             }
             Err(e) => {
                 send_json(dc, json!({ "t": "file-err", "id": id, "error": format!("{e:#}") }));
-                if cancel.load(Ordering::Relaxed) || dc.ready_state() != WebRTCDataChannelState::Open {
+                if cancel.load(Ordering::Relaxed) || !dc.open() {
                     return;
                 }
             }
@@ -234,18 +233,18 @@ fn send_files(dc: &WebRTCDataChannel, sid: &str, paths: &[PathBuf], cancel: &Ato
     }
 }
 
-fn send_file(dc: &WebRTCDataChannel, id: u64, n: usize, of: usize, path: &Path, cancel: &AtomicBool) -> Result<()> {
+fn send_file(dc: &DataChan, id: u64, n: usize, of: usize, path: &Path, cancel: &AtomicBool) -> Result<()> {
     let mut f = File::open(path).with_context(|| format!("open {}", path.display()))?;
     let size = f.metadata()?.len();
     send_json(dc, json!({ "t": "file", "id": id, "name": file_name(path), "size": size, "n": n, "of": of }));
     let mut buf = vec![0u8; CHUNK];
     let mut sent = 0u64;
     while sent < size {
-        while dc.property::<u64>("buffered-amount") > MAX_BUFFERED {
+        while dc.buffered() > MAX_BUFFERED {
             if cancel.load(Ordering::Relaxed) {
                 bail!("cancelled");
             }
-            if dc.ready_state() != WebRTCDataChannelState::Open {
+            if !dc.open() {
                 bail!("connection closed");
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -259,15 +258,15 @@ fn send_file(dc: &WebRTCDataChannel, id: u64, n: usize, of: usize, path: &Path, 
         if got == 0 {
             bail!("file shrank while sending");
         }
-        dc.send_data(Some(&glib::Bytes::from(&buf[..got])));
+        dc.send_data(&buf[..got]);
         sent += got as u64;
     }
     Ok(())
 }
 
-fn send_json(dc: &WebRTCDataChannel, v: Value) {
-    if dc.ready_state() == WebRTCDataChannelState::Open {
-        dc.send_string(Some(&v.to_string()));
+fn send_json(dc: &DataChan, v: Value) {
+    if dc.open() {
+        dc.send(&v.to_string());
     }
 }
 
