@@ -199,6 +199,13 @@ pub fn try_capture(source: &str) -> Result<()> {
     result
 }
 
+/// How many of this process's threads have this name.
+#[cfg(all(test, target_os = "linux"))]
+pub fn threads_named(name: &str) -> usize {
+    let tasks = std::fs::read_dir("/proc/self/task").unwrap();
+    tasks.flatten().filter(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim_end() == name)).count()
+}
+
 #[cfg(test)]
 mod capture_tests {
     #[test]
