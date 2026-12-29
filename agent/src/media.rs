@@ -1698,10 +1698,14 @@ mod relay_tests {
         pipeline.set_state(gst::State::Null).unwrap();
 
         // libnice sends UDP from this machine's addresses, and those don't
-        // reach loopback.
-        let nets = sysinfo::Networks::new_with_refreshed_list().unwrap();
-        let ours = nets.values().flat_map(|n| n.ip_networks()).map(|n| n.addr);
-        let Some(ip) = ours.filter(|ip| matches!(ip, std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_link_local())).next() else { return };
+        // reach loopback, nor always a container bridge's address: the relay
+        // gets the one this machine goes out with. Connecting sends nothing.
+        let out = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        if out.connect("192.0.2.1:9").is_err() {
+            eprintln!("no UDP: this machine has no way out over IPv4");
+            return;
+        }
+        let ip = out.local_addr().unwrap().ip();
         let udp = tokio::net::UdpSocket::bind((ip, 0)).await.unwrap();
         let (pipeline, forwarders) = gathering(&format!("turn:{ip}:{}?transport=udp", udp.local_addr().unwrap().port()), None).unwrap();
         assert!(forwarders.is_empty());
