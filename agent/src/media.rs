@@ -701,6 +701,15 @@ impl ClockSync {
     fn offset(&self) -> Option<f64> {
         self.recent.iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|s| s.2)
     }
+    /// How long packets wait on the way right now, in ms: the round trip above
+    /// the least one. The better of the last two, as one may just have been
+    /// behind a big frame.
+    fn queue(&self) -> f64 {
+        let rtt = |s: &(f64, f64, f64)| s.1;
+        let least = self.recent.iter().map(rtt).fold(f64::INFINITY, f64::min);
+        let now = self.recent.iter().rev().take(2).map(rtt).fold(f64::INFINITY, f64::min);
+        if now.is_finite() { now - least } else { 0.0 }
+    }
 }
 
 impl Pinger {
@@ -727,6 +736,9 @@ impl Pinger {
     }
     fn clock_offset(&self) -> Option<f64> {
         self.clock.lock().unwrap().offset()
+    }
+    fn queue(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f64(self.clock.lock().unwrap().queue() / 1000.0)
     }
     /// Lowest RTT since the last call; the minimum filters scheduling noise.
     fn take(&self) -> Option<f64> {
@@ -1952,6 +1964,19 @@ mod tests {
         // The fast probe ages out; the best of what's left counts.
         c.add(11_500.0, 40.0, 480.0);
         assert_eq!(c.offset(), Some(480.0));
+    }
+
+    #[test]
+    fn a_queue_on_the_way_shows_in_the_round_trips() {
+        let mut c = ClockSync::default();
+        assert_eq!(c.queue(), 0.0);
+        c.add(0.0, 20.0, 0.0);
+        c.add(200.0, 90.0, 0.0); // one late answer says little
+        assert_eq!(c.queue(), 0.0);
+        c.add(400.0, 70.0, 0.0);
+        assert_eq!(c.queue(), 50.0);
+        c.add(600.0, 25.0, 0.0);
+        assert_eq!(c.queue(), 5.0);
     }
 
     #[test]

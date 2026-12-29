@@ -373,14 +373,67 @@ fn rtp_time(at: gst::ClockTime, rate: u128) -> u64 {
 }
 
 /// The bitrate for one link: most of what it is said to carry, and less while
-/// packets queue up, so the queue drains.
-fn want_kbps(estimate: u32, backlog: Duration, max: u32) -> u32 {
-    let pct = match backlog.as_millis() {
+/// packets queue up (`wait`: how long), so the queue drains.
+fn want_kbps(estimate: u32, wait: Duration, max: u32) -> u32 {
+    let pct = match wait.as_millis() {
         101.. => 60,
-        51..=100 => 80,
+        61..=100 => 70,
+        31..=60 => 80,
         _ => 90,
     };
     ((estimate as u64 * pct / 100) as u32).min(max).max(MIN_KBPS)
+}
+
+/// How long packets for this viewer wait: here, or on the way. The estimate
+/// climbs past what a slow link carries before it falls, and the queue that
+/// makes there is seen first in the round trips.
+fn wait(v: &Viewer) -> Duration {
+    v.feed.backlog().max(v.pinger.queue())
+}
+
+/// Remembers the bitrate a link choked on. The estimate forgets: every few
+/// seconds it climbs back to where the last queue came from.
+#[derive(Default)]
+struct Ceiling {
+    /// The most to send, and when a queue last made it that.
+    at: Option<(f64, Instant)>,
+    last: Option<Instant>,
+}
+
+/// Packets waiting this long mean more is sent than the link carries.
+const CHOKED: Duration = Duration::from_millis(60);
+/// What is left of the bitrate that was too much.
+const CEILING_PCT: f64 = 0.85;
+/// The ceiling rises by this much a second at first, and faster if nothing
+/// has queued up for a while: the link may have become a better one.
+const CEILING_RISE: f64 = 0.02;
+const CEILING_RISE_LATER: f64 = 0.15;
+const CEILING_LATER: Duration = Duration::from_secs(12);
+
+impl Ceiling {
+    /// Several times a second: `sent` is the bitrate in use. Returns the most
+    /// to use now.
+    fn update(&mut self, now: Instant, wait: Duration, sent: u32) -> u32 {
+        let dt = self.last.replace(now).map_or(0.0, |l| now.saturating_duration_since(l).as_secs_f64());
+        if let Some((kbps, since)) = &mut self.at {
+            let calm = now.saturating_duration_since(*since);
+            let rise = if calm < CEILING_LATER { CEILING_RISE } else { CEILING_RISE_LATER };
+            *kbps *= 1.0 + rise * dt;
+            if wait >= CHOKED {
+                // The same queue, still draining, says nothing new.
+                if calm > Duration::from_secs(2) {
+                    *kbps = kbps.min(sent as f64 * CEILING_PCT);
+                }
+                *since = now;
+            }
+        } else if wait >= CHOKED {
+            self.at = Some((sent as f64 * CEILING_PCT, now));
+        }
+        self.kbps()
+    }
+    fn kbps(&self) -> u32 {
+        self.at.map_or(u32::MAX, |(k, _)| k.max(MIN_KBPS as f64) as u32)
+    }
 }
 
 /// What to probe for: a little above `max`, for the share `want_kbps` keeps back.
@@ -394,6 +447,7 @@ struct RtcLink {
     meter: rate::LossMeter,
     fast: rate::FastLink,
     boost: rate::Boost,
+    ceiling: Ceiling,
     max_kbps: u32,
     fps: u32,
     loss: f64,
@@ -422,6 +476,7 @@ impl RateControl {
                 meter: Default::default(),
                 fast: Default::default(),
                 boost: Default::default(),
+                ceiling: Default::default(),
                 max_kbps: 0,
                 fps: enc.fps,
                 loss: 0.0,
@@ -437,7 +492,7 @@ impl RateControl {
             }
             let sample = rate::Sample { loss: l.loss, rtt: l.rtt };
             let (_, verdict) = l.judge.update(sample);
-            let want = want_kbps(v.feed.estimate_kbps(), v.feed.backlog(), l.max_kbps);
+            let want = want_kbps(v.feed.estimate_kbps(), wait(v), l.max_kbps).min(l.ceiling.kbps());
             if enc.fast_fps > enc.fps || enc.fast_max_kbps > enc.max_kbps {
                 match l.fast.update(sample, verdict) {
                     Some(true) => tracing::info!("[{sid}] fast local network: up to {} fps, {} kbps", enc.fast_fps, enc.fast_max_kbps),
@@ -468,10 +523,11 @@ impl RateControl {
                 set_desired(&v.feed, max);
             }
             tracing::debug!(
-                "[{sid}] estimate {} kbps, queue {} ms ({:?}), loss {:.1}%, rtt {:?} ms, pli {}, nack {}, cap {max} kbps ({verdict:?})",
+                "[{sid}] estimate {} kbps, queue {} ms ({:?}), on the way {} ms, loss {:.1}%, rtt {:?} ms, pli {}, nack {}, cap {max} kbps ({verdict:?})",
                 v.feed.estimate_kbps(),
                 v.feed.backlog().as_millis(),
                 v.feed.health(),
+                v.pinger.queue().as_millis(),
                 l.loss * 100.0,
                 l.rtt.map(|r| (r * 1000.0).round()),
                 st.plis,
@@ -488,8 +544,13 @@ impl RateControl {
         }
         // Nobody judged yet: within a second.
         let Some(fps) = self.links.values().map(|l| l.fps).min() else { return };
-        let max = |v: &Viewer| self.links.get(&v.sid).map_or(self.enc.ctl.max_kbps, |l| l.max_kbps);
-        let Some(kbps) = viewers.iter().map(|v| want_kbps(v.feed.estimate_kbps(), v.feed.backlog(), max(v))).min() else { return };
+        let (now, sent, max) = (Instant::now(), self.applied, self.enc.ctl.max_kbps);
+        let want = |v: &Arc<Viewer>| {
+            let (wait, link) = (wait(v), self.links.get_mut(&v.sid));
+            let (max, ceiling) = link.map_or((max, u32::MAX), |l| (l.max_kbps, l.ceiling.update(now, wait, sent)));
+            want_kbps(v.feed.estimate_kbps(), wait, max).min(ceiling)
+        };
+        let Some(kbps) = viewers.iter().map(want).min() else { return };
         // The estimate moves all the time; the encoder needn't for 2%.
         if kbps.abs_diff(self.asked) * 50 > self.asked {
             self.asked = kbps;
@@ -528,10 +589,34 @@ mod tests {
     #[test]
     fn bitrate_follows_the_estimate_and_the_queue() {
         assert_eq!(want_kbps(3000, MS(0), 4000), 2700);
-        assert_eq!(want_kbps(3000, MS(80), 4000), 2400);
+        assert_eq!(want_kbps(3000, MS(40), 4000), 2400);
+        assert_eq!(want_kbps(3000, MS(80), 4000), 2100);
         assert_eq!(want_kbps(3000, MS(150), 4000), 1800);
         assert_eq!(want_kbps(30_000, MS(0), 4000), 4000);
         assert_eq!(want_kbps(100, MS(0), 4000), MIN_KBPS);
+    }
+
+    #[test]
+    fn a_link_that_choked_is_tried_again_slowly() {
+        let (t, mut c) = (Instant::now(), Ceiling::default());
+        let sec = |s: f64| t + Duration::from_secs_f64(s);
+        assert_eq!(c.update(t, MS(40), 2700), u32::MAX);
+        assert_eq!(c.update(sec(0.2), MS(90), 2700), 2295);
+        // The same queue draining, at a lower bitrate by now, isn't news.
+        assert!(c.update(sec(0.4), MS(70), 1900) >= 2295);
+        // Then up, slowly.
+        for i in 1..=25 {
+            c.update(sec(0.4 + i as f64 * 0.2), MS(5), 2295);
+        }
+        let after_5 = c.kbps();
+        assert!((2450..2600).contains(&after_5), "{after_5}");
+        // Too much again: back down.
+        assert!(c.update(sec(5.6), MS(80), 2500) < 2150);
+        // Never again: soon out of the way.
+        for i in 0..150 {
+            c.update(sec(6.0 + i as f64 * 0.2), MS(5), 2100);
+        }
+        assert!(c.kbps() > 20_000, "{}", c.kbps());
     }
 
     #[test]

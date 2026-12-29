@@ -46,6 +46,10 @@ const MAX_SOUNDS: usize = 10;
 /// least every few seconds. After this much silence it counts as stuck: ICE
 /// takes some 20 s to notice, and the others shouldn't suffer that long.
 const SILENT: Duration = Duration::from_secs(3);
+/// str0m wants a turn after every packet it sends, right away. After this many
+/// in a row the thread looks at what else has come in, so that a big keyframe
+/// doesn't hold up the browser's packets.
+const TURNS: usize = 32;
 /// ICE gone this long ends the session (it can come back by itself before).
 const LOST_AFTER: Duration = Duration::from_secs(10);
 /// Never connected in this time: give up.
@@ -678,6 +682,7 @@ impl Driver {
         news: &mut tokio::sync::mpsc::Receiver<News>,
         out: &[(SocketAddr, Arc<UdpSocket>)],
     ) {
+        let mut turns = 0;
         while self.ended.is_none() {
             let Some(wake) = self.drain(out).await else { break };
             let now = Instant::now();
@@ -685,6 +690,16 @@ impl Driver {
                 self.ended = Some("connection lost");
                 break;
             }
+            // Not by way of the timer: it counts in milliseconds and rounds up,
+            // so each packet of a frame would wait a millisecond or two.
+            if wake <= now && turns < TURNS {
+                turns += 1;
+                if let Err(e) = self.rtc.handle_input(Input::Timeout(now)) {
+                    self.fail("timeout", e);
+                }
+                continue;
+            }
+            turns = 0;
             let wake = self.deadline.map_or(wake, |d| wake.min(d));
             tokio::select! {
                 Some(cmd) = cmds.recv() => {
