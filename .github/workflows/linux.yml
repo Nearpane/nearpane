@@ -5,7 +5,7 @@
 # The production service URL comes from the repository variable
 # RDESK_PROD_SIGNAL_URL (Settings > Secrets and variables > Actions > Variables);
 # without it, installs pass --signal.
-# Updates: with the RDESK_UPDATE_KEY secret (a release signing key, see
+# Updates: with the TABDOOR_UPDATE_KEY secret (a release signing key, see
 # agent/release-keys.txt), the build also gets a signed linux-x86_64.json
 # manifest, published next to it for Tabdoor servers to offer (src/update.rs).
 name: linux
@@ -61,9 +61,10 @@ jobs:
 
       - name: Sign the update manifest
         env:
-          RDESK_UPDATE_KEY: ${{ secrets.RDESK_UPDATE_KEY }}
+          # The second is the old name of the secret, for repositories that still use it.
+          TABDOOR_UPDATE_KEY: ${{ secrets.TABDOOR_UPDATE_KEY || secrets.RDESK_UPDATE_KEY }}
         run: |
-          if [ -z "$RDESK_UPDATE_KEY" ]; then echo "No RDESK_UPDATE_KEY secret: no update manifest"; exit 0; fi
+          if [ -z "$TABDOOR_UPDATE_KEY" ]; then echo "No TABDOOR_UPDATE_KEY secret: no update manifest"; exit 0; fi
           dist/tabdoor-agent-linux-x86_64 release-manifest --platform linux-x86_64 --file dist/tabdoor-agent-linux-x86_64 --out-dir dist
 
       # Hands the build to the jobs below: the cache has its own quota, so this

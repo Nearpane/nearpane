@@ -681,7 +681,7 @@ stop the service under heavy battery saving; it does not start on boot.
 
 Agents update themselves from builds CI signed:
 
-- **Signing:** with the `RDESK_UPDATE_KEY` repository secret, the linux and
+- **Signing:** with the `TABDOOR_UPDATE_KEY` repository secret, the linux and
   windows workflows write a manifest next to each build (`linux-x86_64.json`,
   `windows-x86_64.json`: version, build number = commit time, file, size,
   SHA-256) and sign it. They publish both to the `nightly` release. Agents
