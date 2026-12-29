@@ -51,6 +51,15 @@ Click the coloured dot in the toolbar to see how good the connection is.
 - On Linux the X server must support it. The desktop that `--desktop` installs does; Xvfb doesn't.
 - On Windows, turn on the virtual display in the settings for exact sizes.
 
+## A program doesn't open {#open-elsewhere}
+
+Chrome, Firefox, VS Code and many others run once per user. If one is already open in another session of the same user, such as RDP, starting it again only brings it up over there. The desktop that `--desktop` installs tells you so:
+
+- **Chrome and browsers like it** (Edge, Brave, Chromium, Vivaldi) can be moved: the browser closes there and opens here with its tabs.
+- **Anything else** isn't closed for you, so nothing gets lost. Save your work and exit it there, then open it here.
+
+On other desktops, exit the program in the other session first. Disconnecting RDP isn't enough: programs keep running.
+
 ## A keyboard shortcut does nothing {#shortcut-missing}
 
 Your browser kept it for itself. Go fullscreen in Chrome or Edge and try again. For Ctrl+Alt+Del, use the button in the toolbar.
