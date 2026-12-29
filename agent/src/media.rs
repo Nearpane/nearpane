@@ -1705,8 +1705,10 @@ mod relay_tests {
         let udp = tokio::net::UdpSocket::bind((ip, 0)).await.unwrap();
         let (pipeline, forwarders) = gathering(&format!("turn:{ip}:{}?transport=udp", udp.local_addr().unwrap().port()), None).unwrap();
         assert!(forwarders.is_empty());
-        within(udp.recv_from(&mut first)).await.unwrap();
-        assert!(is_allocate(&first), "{first:02x?}");
+        // Room for all of it: Windows fails the read otherwise.
+        let mut packet = [0; 1500];
+        let (n, _) = within(udp.recv_from(&mut packet)).await.unwrap();
+        assert!(n >= 20 && is_allocate(&packet), "{:02x?}", &packet[..n]);
         pipeline.set_state(gst::State::Null).unwrap();
     }
 }
