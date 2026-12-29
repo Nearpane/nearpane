@@ -584,6 +584,10 @@ class Session {
       }
       setTimeout(() => pc.close(), 200);
     } else pc?.close();
+    // And through the server: when the page is reloaded or closed, the message
+    // above dies with it, and the agent would keep this viewer (and its
+    // control) until the connection times out, next to the reloaded page.
+    if (this.ws?.readyState === WebSocket.OPEN) this.send({ type: 'bye', reason: this.reason || 'closed' });
     this.ws?.close();
   }
 
