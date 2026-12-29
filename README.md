@@ -253,8 +253,9 @@ docker build -f apps/web/Dockerfile -t rdesk-web .
 
 - **`rdesk-api`:** needs only `DATABASE_URL`, applies migrations on start,
   and serves plain HTTP on 8080.
-- **`rdesk-web`:** serves the app with nginx on 8080. Unknown paths get
-  `index.html`; hashed assets are cached for good.
+- **`rdesk-web`:** serves the app with nginx on 8080. The app's own
+  paths get `app.html`, and unknown ones the same page with a 404 status;
+  hashed assets are cached for good.
 - **In front:** a proxy that routes like `routes.caddy` and terminates TLS,
   with `TRUST_PROXY` on the API set to that proxy's address range
   (`uniquelocal` for a private network).

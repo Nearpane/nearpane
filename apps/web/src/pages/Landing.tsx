@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { LangMenu } from '@/components/LangMenu';
-import { Link } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { OFFER_END, offerDay } from '@/lib/offer';
-import { fmt, LANG_TAG, useLang } from '@/lib/i18n';
+import { fmt, landingPath, type Lang, LANG_TAG, useLang } from '@/lib/i18n';
 import { blogPage, helpPage, pricingPage } from '@/lib/pages';
 import { useSignedIn } from '@/lib/signed-in';
 import { art } from '../../blog/art.ts';
@@ -60,7 +60,7 @@ function Session({ t }: { t: (k: Key) => string }) {
   const video = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   // Paused by hand: scrolling back to it doesn't start it again.
-  const held = useRef(matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const held = useRef(typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches);
   useEffect(() => {
     const v = video.current!;
     const seen = new IntersectionObserver(
@@ -127,6 +127,13 @@ export default function Landing() {
   const { lang, setLang, t } = useLang(EN, { zh: ZH, ru: RU });
   const offer = Date.now() < OFFER_END;
   const signedIn = useSignedIn();
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  // Each language has its address. /welcome stays put: / and /zh/ would open a signed-in visitor's dashboard.
+  const switchLang = (l: Lang) => {
+    setLang(l);
+    if (pathname !== '/welcome') navigate(landingPath(l));
+  };
 
   const title = t('doc.title');
   useEffect(() => {
@@ -134,7 +141,8 @@ export default function Landing() {
   }, [title]);
   // The blog and help pages link to /#start and the like, but a section isn't there yet when the browser looks for it.
   useEffect(() => {
-    if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+    // Already scrolled: the page was prerendered, and the browser found it.
+    if (location.hash && !scrollY) document.getElementById(location.hash.slice(1))?.scrollIntoView();
   }, []);
 
   const nav = (
@@ -148,7 +156,7 @@ export default function Landing() {
     </>
   );
   const langSwitch = (
-    <LangMenu lang={lang} onChange={setLang} label={t('a.lang')} className="lang" />
+    <LangMenu lang={lang} onChange={switchLang} label={t('a.lang')} className="lang" />
   );
   const cta = (
     <div className="cta">

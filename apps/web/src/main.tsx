@@ -7,7 +7,7 @@ import Auth from '@/pages/Auth';
 import ActivityPage from '@/pages/ActivityPage';
 import DesktopPage from '@/pages/DesktopPage';
 import { ForgotPassword, ResetPassword, VerifyEmail } from '@/pages/EmailPages';
-import Home, { Landing } from '@/pages/Home';
+import Home, { Landing, prepareLanding } from '@/pages/Home';
 import Invite from '@/pages/Invite';
 import NotFound from '@/pages/NotFound';
 import Remote from '@/pages/Remote';
@@ -15,12 +15,17 @@ import SharePage from '@/pages/SharePage';
 import Team from '@/pages/Team';
 import './index.css';
 
-createRoot(document.getElementById('root')!).render(
+const root = document.getElementById('root')!;
+
+const app = (
   <StrictMode>
     <BrowserRouter>
+      {/* A new path also goes in docker/nginx.conf, or it's served with a 404 status. */}
       <Routes>
         {/* The dashboard when logged in, the landing page (hosted build) or login otherwise; /welcome always shows the landing page. */}
         <Route path="/" element={<Home />} />
+        <Route path="/zh" element={<Home />} />
+        <Route path="/ru" element={<Home />} />
         <Route
           path="/welcome"
           element={
@@ -54,5 +59,16 @@ createRoot(document.getElementById('root')!).render(
       </Routes>
     </BrowserRouter>
     <Toaster />
-  </StrictMode>,
+  </StrictMode>
 );
+
+// The landing page's HTML is already on screen (prerender.ts): it stays there
+// until the app can draw the same thing over it.
+await prepareLanding().catch(() => {});
+const { classList } = document.documentElement;
+if (classList.contains('booting')) {
+  // Hidden, because this visitor gets another language or the dashboard.
+  root.replaceChildren();
+  classList.remove('booting');
+}
+createRoot(root).render(app);

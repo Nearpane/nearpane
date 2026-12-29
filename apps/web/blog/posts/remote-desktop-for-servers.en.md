@@ -2,6 +2,7 @@
 title: VNC, RDP, remote support apps or Tabdoor: what to use for a server
 description: Four ways to see a Linux server's screen, compared honestly: what each one needs, what it's good at, and where Tabdoor fits, including what it doesn't do yet.
 date: 2026-12-10
+updated: 2026-12-29
 category: guide
 cover: compare
 ---
@@ -49,7 +50,7 @@ It also does a few server-shaped things: it sets up a desktop with a virtual scr
 
 Better to know now than after you've installed it:
 
-- **Linux needs X11.** Wayland and macOS machines aren't supported yet. There's a Windows agent too.
+- **Linux needs X11.** Wayland isn't supported yet. Windows works too; macOS (Apple silicon) only has an early build you set up by hand.
 - **Some networks block direct connections.** Tabdoor then tells you why and what to change. The relay for those networks is part of the paid plans.
 - **One person in control at a time.** Up to five browsers can watch a desktop at once, but not more.
 

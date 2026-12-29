@@ -10,6 +10,8 @@ const api = process.env.RDESK_API ?? 'http://127.0.0.1:8080';
 export default defineConfig({
   plugins: [react(), tailwindcss(), blog()],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
+  // prerender.ts reads it for the landing page's files, then removes it.
+  build: { manifest: true },
   server: {
     proxy: {
       '/api': api,
