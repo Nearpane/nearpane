@@ -7,8 +7,7 @@
 
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { LangSwitch } from '@/components/LangSwitch';
-import { Logo } from '@/components/Logo';
+import { PublicHeader } from '@/components/PublicHeader';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -19,7 +18,7 @@ const MIN_PASSWORD = 10;
 const field = 'h-12 text-base';
 
 const EN = {
-  back: '← Back to log in',
+  back: 'Back to log in',
   email: 'Email',
   newPassword: 'New password',
   ruleLen: 'At least {n} characters.',
@@ -54,7 +53,7 @@ const EN = {
 type Key = keyof typeof EN;
 
 const ZH: Partial<Record<Key, string>> = {
-  back: '← 返回登录',
+  back: '返回登录',
   email: '邮箱',
   newPassword: '新密码',
   ruleLen: '至少 {n} 个字符。',
@@ -88,7 +87,7 @@ const ZH: Partial<Record<Key, string>> = {
 };
 
 const RU: Partial<Record<Key, string>> = {
-  back: '← Ко входу',
+  back: 'Ко входу',
   email: 'Email',
   newPassword: 'Новый пароль',
   ruleLen: 'Не короче {n} символов.',
@@ -136,16 +135,7 @@ function Shell({ lang, setLang, t, title, h1, h2, lede, children }: { lang: Lang
   }, [title]);
   return (
     <div className="flex min-h-svh flex-col bg-background px-5 pt-4 pb-5 sm:px-10 sm:py-6">
-      <header className="flex items-center gap-4">
-        <Link to="/" className="w-fit" aria-label="Tabdoor home">
-          <Logo />
-        </Link>
-        <span className="flex-1" />
-        <LangSwitch lang={lang} onChange={setLang} />
-        <Link to="/login" className="hidden text-sm font-semibold text-ink-muted hover:text-ink sm:inline">
-          {t('back')}
-        </Link>
-      </header>
+      <PublicHeader lang={lang} setLang={setLang} />
       <main className="mx-auto grid w-full max-w-[420px] flex-1 content-center gap-6 py-8 sm:gap-7">
         <div className="grid gap-1.5">
           <h1 className="display text-[32px] [word-break:keep-all] sm:text-[36px]">
@@ -211,6 +201,11 @@ export function ForgotPassword() {
           </Button>
         </form>
       )}
+      <p className="text-sm">
+        <Link to="/login" className="font-semibold text-ink underline decoration-tally decoration-2 underline-offset-4">
+          {t('back')}
+        </Link>
+      </p>
     </Shell>
   );
 }

@@ -1,6 +1,6 @@
 import { LANG_LABEL, LANGS, type Lang } from '@/lib/i18n';
 
-/** EN · 中文 · RU, for the public pages. */
+/** EN · 中文 · RU side by side, for settings. */
 export function LangSwitch({ lang, onChange }: { lang: Lang; onChange: (l: Lang) => void }) {
   return (
     <div role="group" aria-label="Language" className="flex gap-0.5 rounded-[9px] bg-[#ececE7] p-[3px] dark:bg-muted">
