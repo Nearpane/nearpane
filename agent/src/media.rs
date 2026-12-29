@@ -22,6 +22,7 @@ use crate::display;
 use crate::platform::Desktop;
 use crate::input::InputEvent;
 use crate::rate;
+use crate::turns::Forwarder;
 use crate::Ctl;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -95,6 +96,8 @@ pub struct Links {
     /// Current remote cursor shape message, sent when a channel opens.
     pub cursor: crate::cursor::Latest,
     pub gates: Arc<Gates>,
+    /// The service's own CA (PEM), if any; its relays may use it too.
+    pub ca_cert: Option<String>,
     /// The stream all peers share, while any is up.
     pub stream: Arc<Mutex<Weak<Stream>>>,
 }
@@ -327,6 +330,8 @@ pub struct Peer {
     /// The tees' pads feeding this peer.
     taps: Vec<(gst::Element, gst::Pad)>,
     pub chans: Channels<WebRTCDataChannel>,
+    /// Its way to `turns:` relays.
+    _turns: Vec<Forwarder>,
     // Last: dropped after this peer has let go of it.
     stream: Arc<Stream>,
 }
@@ -347,7 +352,7 @@ impl Peer {
         // otherwise take the whole (live) pipeline back to PAUSED, and the
         // stream would stop for everyone when a second browser joins.
         webrtc.set_property("async-handling", true);
-        configure_ice(&webrtc, ice);
+        let turns = configure_ice(&webrtc, ice, links.ca_cert.as_deref());
         replace_lost_picture(&webrtc, &stream, sid);
 
         // Set up apart from the running pipeline, then added and linked once
@@ -474,7 +479,7 @@ impl Peer {
         }
 
         let chans = Channels { input: input_dc.clone(), mouse: mouse_dc.clone(), file: file_dc };
-        let mut peer = Self { sid: sid.to_string(), webrtc: webrtc.clone(), branch: Vec::new(), taps: Vec::new(), chans, stream: stream.clone() };
+        let mut peer = Self { sid: sid.to_string(), webrtc: webrtc.clone(), branch: Vec::new(), taps: Vec::new(), chans, _turns: turns, stream: stream.clone() };
         // From here on, dropping `peer` takes it all apart again.
         let pipeline = &stream.pipeline;
         pipeline.add(&webrtc)?;
@@ -1570,8 +1575,11 @@ fn same_pixels(a: &gst::BufferRef, b: &gst::BufferRef) -> bool {
 }
 
 /// Map browser-style ICE servers onto webrtcbin's stun-server / add-turn-server.
-fn configure_ice(webrtc: &gst::Element, servers: &[IceServer]) {
+/// `turns:` relays go through the returned forwarders, which must live as long
+/// as the webrtcbin (see `turns.rs`). Needs a tokio runtime.
+fn configure_ice(webrtc: &gst::Element, servers: &[IceServer], ca_cert: Option<&str>) -> Vec<Forwarder> {
     let mut stun_set = false;
+    let mut forwarders = Vec::new();
     for s in servers {
         let urls = match &s.urls {
             Urls::One(u) => vec![u.clone()],
@@ -1585,13 +1593,30 @@ fn configure_ice(webrtc: &gst::Element, servers: &[IceServer]) {
                 }
             } else if let Some((scheme, rest)) = url.split_once(':').filter(|(s, _)| *s == "turn" || *s == "turns") {
                 let (Some(user), Some(pass)) = (&s.username, &s.credential) else { continue };
-                let uri = format!("{scheme}://{}:{}@{rest}", pct(user), pct(pass));
+                let relay = if scheme == "turns" {
+                    match crate::tls::client_config(ca_cert).and_then(|tls| Forwarder::start(rest, tls)) {
+                        Ok(f) => {
+                            let relay = format!("{}?transport=tcp", f.addr());
+                            forwarders.push(f);
+                            relay
+                        }
+                        // Not without TLS instead: that isn't what was asked for.
+                        Err(e) => {
+                            tracing::warn!("TURN server {url} left out: {e:#}");
+                            continue;
+                        }
+                    }
+                } else {
+                    rest.to_string()
+                };
+                let uri = format!("turn://{}:{}@{relay}", pct(user), pct(pass));
                 if !webrtc.emit_by_name::<bool>("add-turn-server", &[&uri]) {
-                    tracing::warn!("webrtcbin rejected TURN server {scheme}:{rest}");
+                    tracing::warn!("webrtcbin rejected TURN server {url}");
                 }
             }
         }
     }
+    forwarders
 }
 
 /// Percent-encode for URI userinfo (TURN REST usernames contain ':').
@@ -1662,6 +1687,7 @@ mod stream_tests {
             cursor: Arc::default(),
             gates: Arc::new(Gates::new(false)),
             stream: Arc::default(),
+            ca_cert: None,
         };
         (links, told)
     }
@@ -1729,6 +1755,93 @@ mod view_tests {
         assert_eq!(p(Picture::Sharp, Some(24)).apply(30, 4000, 60), (24, 4000));
         assert_eq!(p(Picture::Balanced, Some(120)).apply(30, 4000, 60), (60, 4000));
         assert_eq!(p(Picture::Balanced, Some(1)).apply(30, 4000, 60), (5, 4000));
+    }
+}
+
+/// What webrtcbin really sends to relays.
+#[cfg(test)]
+mod relay_tests {
+    use super::*;
+    use crate::turns::testing::{Certs, TlsRelay};
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+
+    /// A TURN Allocate request without credentials, as every client starts.
+    fn is_allocate(m: &[u8]) -> bool {
+        m[..2] == [0, 3] && m[4..8] == [0x21, 0x12, 0xa4, 0x42]
+    }
+
+    fn servers(url: &str) -> Vec<IceServer> {
+        serde_json::from_value(json!([{ "urls": [url], "username": "1:a", "credential": "b" }])).unwrap()
+    }
+
+    /// A webrtcbin looking for its candidates; None where it isn't installed.
+    fn gathering(url: &str, ca: Option<&str>) -> Option<(gst::Pipeline, Vec<Forwarder>)> {
+        gst::init().unwrap();
+        if gst::ElementFactory::find("webrtcbin").is_none() || gst::ElementFactory::find("nicesrc").is_none() {
+            eprintln!("skipped: no webrtcbin or libnice here");
+            return None;
+        }
+        let pipeline = gst::Pipeline::new();
+        let webrtc = gst::ElementFactory::make("webrtcbin").build().unwrap();
+        let forwarders = configure_ice(&webrtc, &servers(url), ca);
+        pipeline.add(&webrtc).unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        webrtc.emit_by_name::<WebRTCDataChannel>("create-data-channel", &[&"x", &None::<gst::Structure>]);
+        let w = webrtc.clone();
+        let made = gst::Promise::with_change_func(move |reply| {
+            let offer = reply.unwrap().unwrap().value("offer").unwrap().get::<WebRTCSessionDescription>().unwrap();
+            w.emit_by_name::<()>("set-local-description", &[&offer, &None::<gst::Promise>]);
+        });
+        webrtc.emit_by_name::<()>("create-offer", &[&None::<gst::Structure>, &made]);
+        Some((pipeline, forwarders))
+    }
+
+    async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(15), f).await.expect("nothing came")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn turns_relays_get_real_tls() {
+        let certs = Certs::new("localhost");
+        let relay = TlsRelay::bind(&certs).await;
+        let Some((pipeline, forwarders)) = gathering(&format!("turns:localhost:{}?transport=tcp", relay.port), Some(&certs.ca)) else { return };
+        assert_eq!(forwarders.len(), 1);
+        let (hello, tls) = within(relay.accept()).await;
+        assert_eq!((hello[0], hello[1], hello[5]), (0x16, 3, 1), "not a TLS ClientHello: {hello:02x?}");
+        let mut first = [0; 20];
+        within(tls.unwrap().read_exact(&mut first)).await.unwrap();
+        assert!(is_allocate(&first), "{first:02x?}");
+        pipeline.set_state(gst::State::Null).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn turn_relays_are_asked_directly() {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let Some((pipeline, forwarders)) = gathering(&format!("turn:127.0.0.1:{}?transport=tcp", tcp.local_addr().unwrap().port()), None) else { return };
+        assert!(forwarders.is_empty());
+        let mut first = [0; 20];
+        within(async { tcp.accept().await.unwrap().0.read_exact(&mut first).await }).await.unwrap();
+        assert!(is_allocate(&first), "{first:02x?}");
+        pipeline.set_state(gst::State::Null).unwrap();
+
+        // libnice sends UDP from this machine's addresses, and those don't
+        // reach loopback, nor always a container bridge's address: the relay
+        // gets the one this machine goes out with. Connecting sends nothing.
+        let out = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        if out.connect("192.0.2.1:9").is_err() {
+            eprintln!("no UDP: this machine has no way out over IPv4");
+            return;
+        }
+        let ip = out.local_addr().unwrap().ip();
+        let udp = tokio::net::UdpSocket::bind((ip, 0)).await.unwrap();
+        let (pipeline, forwarders) = gathering(&format!("turn:{ip}:{}?transport=udp", udp.local_addr().unwrap().port()), None).unwrap();
+        assert!(forwarders.is_empty());
+        // Room for all of it: Windows fails the read otherwise.
+        let mut packet = [0; 1500];
+        let (n, _) = within(udp.recv_from(&mut packet)).await.unwrap();
+        assert!(n >= 20 && is_allocate(&packet), "{:02x?}", &packet[..n]);
+        pipeline.set_state(gst::State::Null).unwrap();
     }
 }
 
