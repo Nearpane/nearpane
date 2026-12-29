@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, Globe } from 'lucide-react';
 import { Link } from 'react-router';
 import { OFFER_END, offerDay } from '@/lib/offer';
-import { fmt, LANG_LABEL, LANG_TAG, LANGS, useLang } from '@/lib/i18n';
+import { fmt, type Lang, LANG_LABEL, LANG_NAME, LANG_TAG, LANGS, useLang } from '@/lib/i18n';
 import { blogPage, helpPage, pricingPage } from '@/lib/pages';
 import { art } from '../../blog/art.ts';
 import { DRAWING, USES } from './landing-art';
@@ -187,13 +188,19 @@ export default function LandingArt() {
     </>
   );
   const langSwitch = (
-    <span className="langs" role="group" aria-label={t('a.lang')}>
-      {LANGS.map((l) => (
-        <button key={l} type="button" lang={LANG_TAG[l]} aria-pressed={lang === l} onClick={() => setLang(l)}>
-          {LANG_LABEL[l]}
-        </button>
-      ))}
-    </span>
+    <label className="lang">
+      <Globe size={18} strokeWidth={2.4} aria-hidden />
+      <span aria-hidden>{LANG_LABEL[lang]}</span>
+      <ChevronDown size={14} strokeWidth={3} aria-hidden />
+      {/* The system's own menu, invisible on top of the label. */}
+      <select aria-label={t('a.lang')} value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
+        {LANGS.map((l) => (
+          <option key={l} value={l} lang={LANG_TAG[l]}>
+            {LANG_NAME[l]}
+          </option>
+        ))}
+      </select>
+    </label>
   );
   const cta = (
     <div className="cta">
@@ -246,8 +253,8 @@ export default function LandingArt() {
             {cta}
           </div>
         </section>
-        <Pic svg={DRAWING.hero} className="wide" />
-        <Pic svg={DRAWING.heroSmall} className="small" />
+        <Pic svg={DRAWING.hero} className="wrap wide" />
+        <Pic svg={DRAWING.heroSmall} className="wrap small" />
       </div>
 
       <main>
