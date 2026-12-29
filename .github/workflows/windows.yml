@@ -3,7 +3,7 @@
 # The production service URL comes from the repository variable
 # RDESK_PROD_SIGNAL_URL (Settings > Secrets and variables > Actions > Variables),
 # so it never sits in the repository.
-# Updates: with the RDESK_UPDATE_KEY secret, also a signed windows-x86_64.json
+# Updates: with the TABDOOR_UPDATE_KEY secret, also a signed windows-x86_64.json
 # manifest (see linux.yml).
 name: windows
 
@@ -83,9 +83,10 @@ jobs:
       - name: Sign the update manifest
         shell: bash
         env:
-          RDESK_UPDATE_KEY: ${{ secrets.RDESK_UPDATE_KEY }}
+          # The second is the old name of the secret, for repositories that still use it.
+          TABDOOR_UPDATE_KEY: ${{ secrets.TABDOOR_UPDATE_KEY || secrets.RDESK_UPDATE_KEY }}
         run: |
-          if [ -z "$RDESK_UPDATE_KEY" ]; then echo "No RDESK_UPDATE_KEY secret: no update manifest"; exit 0; fi
+          if [ -z "$TABDOOR_UPDATE_KEY" ]; then echo "No TABDOOR_UPDATE_KEY secret: no update manifest"; exit 0; fi
           agent/target/release/tabdoor-agent.exe release-manifest --platform windows-x86_64 --file dist/tabdoor-agent-windows-x86_64.zip --out-dir dist
 
       # Only a convenience (the build of a branch): when the account's artifact
