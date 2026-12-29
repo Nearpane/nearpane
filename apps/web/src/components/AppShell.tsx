@@ -157,6 +157,11 @@ export default function AppShell({ workspaceId, children }: { workspaceId?: stri
     );
   }, [user, lang]);
 
+  const title = t(({ activity: 'nav.activity', teams: 'nav.members', account: 'nav.account' } as const)[location.pathname.split('/')[1]] ?? 'nav.desktops');
+  useEffect(() => {
+    document.title = `${title} · Tabdoor`;
+  }, [title]);
+
   // The phone menu closes once a link in it has taken you somewhere.
   useEffect(() => setMenu(false), [location.pathname]);
 

@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import { LangMenu } from '@/components/LangMenu';
 import { Link } from 'react-router';
 import { OFFER_END, offerDay } from '@/lib/offer';
-import { fmt, LANG_LABEL, LANG_TAG, LANGS, useLang } from '@/lib/i18n';
+import { fmt, LANG_TAG, useLang } from '@/lib/i18n';
 import { blogPage, helpPage, pricingPage } from '@/lib/pages';
+import { useSignedIn } from '@/lib/signed-in';
 import { art } from '../../blog/art.ts';
 import { DRAWING, USES } from './landing-art';
 import { EN as BASE_EN, INSTALL, type Key as BaseKey, PLANS, REPO, RU as BASE_RU, ZH as BASE_ZH } from './landing-text';
+import sessionPoster from './landing-session.webp';
+import sessionVideo from './landing-session.mp4';
 import './landing-art.css';
 
 // The landing page told in drawings, after the "落地页 · 插画" design board. At
@@ -17,6 +21,12 @@ const EN = {
   'e2e.d': 'The key stays after the # in your link. Browser and agent prove it to each other, so a compromised signaling server can drop a connection, never watch it or take it over.',
   'spd.lede': 'The pointer on top is drawn on your side, so it moves when your hand does. The one below waits for the video to come back from the server. Drag the slider to the distance between you and yours.',
   'home.t': 'Take the whole thing home.',
+  'auth.open': 'My desktops',
+  'e2e.how': 'How connections are protected', 'e2e.spec': 'Protocol spec and test vectors',
+  'shot.t': 'This is the real thing.',
+  'shot.d': 'An XFCE desktop on a virtual display with no monitor, open in Chrome. Recorded with both on one machine, so add the round trip to your own server.',
+  'shot.alt': 'Screen recording: a Linux desktop used in a browser tab. A terminal is opened, then some code in a text editor, windows are moved, and a small web server is started.',
+  'shot.play': 'Play', 'shot.pause': 'Pause',
 };
 type Key = keyof typeof EN;
 const ZH: Partial<Record<Key, string>> = {
@@ -24,6 +34,12 @@ const ZH: Partial<Record<Key, string>> = {
   'e2e.d': '密钥只在链接 # 号后面。浏览器和 agent 互相证明持有密钥，信令服务器即使被攻破，也只能断开连接，没法偷看，也没法冒充。',
   'spd.lede': '上面的指针在你这边直接绘制，手一动就到。下面的要等服务器把画面传回来。拖动滑块，换成你和服务器之间的距离。',
   'home.t': '整套都能搬回家。',
+  'auth.open': '我的桌面',
+  'e2e.how': '连接怎么受到保护', 'e2e.spec': '协议规范和测试向量',
+  'shot.t': '实际用起来就是这样。',
+  'shot.d': '没接显示器的 Linux，虚拟屏幕上跑着 XFCE，在 Chrome 里打开。录制时两端在同一台机器上，你用的时候还要加上到服务器的往返时间。',
+  'shot.alt': '录屏：在浏览器标签页里使用一台 Linux 桌面，打开终端，再打开文本编辑器查看代码，拖动窗口，启动一个小的 Web 服务。',
+  'shot.play': '播放', 'shot.pause': '暂停',
   // \u200b: where it may wrap on a phone.
   'final.title': '给你的服务器\u200b一块屏幕。',
 };
@@ -32,6 +48,12 @@ const RU: Partial<Record<Key, string>> = {
   'e2e.d': 'Ключ остаётся в ссылке после #. Браузер и агент доказывают друг другу, что знают его, поэтому взломанный сигнальный сервер может оборвать соединение, но не подсмотреть и не перехватить его.',
   'spd.lede': 'Верхний курсор рисуется у вас и движется вместе с рукой. Нижний ждёт, пока видео вернётся с сервера. Подвиньте ползунок под расстояние до вашего сервера.',
   'home.t': 'Всё это можно забрать домой.',
+  'auth.open': 'Мои столы',
+  'e2e.how': 'Как защищены соединения', 'e2e.spec': 'Спецификация протокола и тестовые векторы',
+  'shot.t': 'Так это выглядит на деле.',
+  'shot.d': 'Рабочий стол XFCE на виртуальном экране, без монитора, открыт в Chrome. При записи обе стороны были на одной машине, так что прибавьте задержку до своего сервера.',
+  'shot.alt': 'Запись экрана: рабочий стол Linux во вкладке браузера. Открываются терминал и текстовый редактор с кодом, окна перетаскиваются, запускается небольшой веб-сервер.',
+  'shot.play': 'Воспроизвести', 'shot.pause': 'Пауза',
 };
 
 /** Decoration only; the text beside it says what matters. Constant markup, nothing from the user or the network. */
@@ -74,6 +96,46 @@ function Race({ t }: { t: (k: Key) => string }) {
   );
 }
 
+/** A recorded session. Loads and plays only while on screen, and not by itself for people who asked for less motion. */
+function Session({ t }: { t: (k: Key) => string }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  // Paused by hand: scrolling back to it doesn't start it again.
+  const held = useRef(matchMedia('(prefers-reduced-motion: reduce)').matches);
+  useEffect(() => {
+    const v = video.current!;
+    const seen = new IntersectionObserver(
+      ([e]) => {
+        if (!e.isIntersecting) v.pause();
+        // Refused (data saver, low power): the picture and the button stay.
+        else if (!held.current) v.play().catch(() => {});
+      },
+      { threshold: 0.35 },
+    );
+    seen.observe(v);
+    return () => seen.disconnect();
+  }, []);
+  const toggle = () => {
+    const v = video.current!;
+    held.current = !v.paused;
+    if (v.paused) v.play().catch(() => {});
+    else v.pause();
+  };
+  return (
+    <figure className="panel shot">
+      <div className="bar">
+        <i />
+        <i />
+        <i />
+        <button type="button" onClick={toggle}>
+          {playing ? t('shot.pause') : t('shot.play')}
+        </button>
+      </div>
+      <video ref={video} src={sessionVideo} poster={sessionPoster} width={1440} height={810} aria-label={t('shot.alt')} muted loop playsInline preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} />
+    </figure>
+  );
+}
+
 function CopyCommand({ t }: { t: (k: Key) => string }) {
   const [copied, setCopied] = useState(false);
   const code = useRef<HTMLSpanElement>(null);
@@ -105,6 +167,7 @@ function CopyCommand({ t }: { t: (k: Key) => string }) {
 export default function LandingArt() {
   const { lang, setLang, t } = useLang(EN, { zh: ZH, ru: RU });
   const offer = Date.now() < OFFER_END;
+  const signedIn = useSignedIn();
 
   const title = t('doc.title');
   useEffect(() => {
@@ -130,13 +193,7 @@ export default function LandingArt() {
     </>
   );
   const langSwitch = (
-    <span className="langs" role="group" aria-label={t('a.lang')}>
-      {LANGS.map((l) => (
-        <button key={l} type="button" lang={LANG_TAG[l]} aria-pressed={lang === l} onClick={() => setLang(l)}>
-          {LANG_LABEL[l]}
-        </button>
-      ))}
-    </span>
+    <LangMenu lang={lang} onChange={setLang} label={t('a.lang')} className="lang" />
   );
   const cta = (
     <div className="cta">
@@ -166,15 +223,27 @@ export default function LandingArt() {
             <a className="btn plain" href={REPO}>
               GitHub
             </a>
-            <Link className="btn" to="/login">
-              {t('auth.login')}
-            </Link>
-            <Link className="btn ink" to="/signup">
-              {t('auth.signup')}
-            </Link>
+            {signedIn ? (
+              <Link className="btn ink" to="/">
+                {t('auth.open')}
+              </Link>
+            ) : (
+              <>
+                <Link className="btn" to="/login">
+                  {t('auth.login')}
+                </Link>
+                <Link className="btn ink" to="/signup">
+                  {t('auth.signup')}
+                </Link>
+              </>
+            )}
           </div>
         </header>
         <section className="wrap intro">
+          <p className="status">
+            <span className="tag">{t('hero.badge')}</span>
+            {t('hero.kicker')}
+          </p>
           <h1>
             {headline.map((l) => (
               <span key={l}>{l} </span>
@@ -185,11 +254,19 @@ export default function LandingArt() {
             {cta}
           </div>
         </section>
-        <Pic svg={DRAWING.hero} className="wide" />
-        <Pic svg={DRAWING.heroSmall} className="small" />
+        <Pic svg={DRAWING.hero} className="wrap wide" />
+        <Pic svg={DRAWING.heroSmall} className="wrap small" />
       </div>
 
       <main>
+        <section className="wrap sec">
+          <div className="split head">
+            <h2 className="mid">{t('shot.t')}</h2>
+            <p className="body">{t('shot.d')}</p>
+          </div>
+          <Session t={t} />
+        </section>
+
         <section className="wrap sec" id="features">
           <div className="split head">
             <h2>
@@ -211,6 +288,10 @@ export default function LandingArt() {
               <div className="txt">
                 <h3>{t('e2e.t')}</h3>
                 <p className="body">{t('e2e.d')}</p>
+                <p className="body more">
+                  <a href={helpPage(lang, 'security/#how-secure')}>{t('e2e.how')}</a>
+                  <a href={`${REPO}/tree/main/packages/protocol`}>{t('e2e.spec')}</a>
+                </p>
               </div>
             </article>
             <article className="panel net">
@@ -332,6 +413,7 @@ export default function LandingArt() {
                   <p className="price">
                     <b>{t(`pr.${p.id}.price`)}</b>
                     <span>{[p.paid && t('pr.month'), p.note && t(`pr.${p.id}.note`)].filter(Boolean).join(' · ')}</span>
+                    {offer && p.paid && <em className="tag">{t('pr.offerTag')}</em>}
                   </p>
                   <ul className="ticks">
                     {p.items.map((n) => (
