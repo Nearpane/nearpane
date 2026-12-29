@@ -77,8 +77,7 @@ pub enum Encoder {
 pub enum Transport {
     /// GStreamer's webrtcbin.
     Webrtcbin,
-    /// The str0m library (`rtc.rs`, `media/fanout.rs`). Being built: no
-    /// sound yet.
+    /// The str0m library (`rtc.rs`, `media/fanout.rs`). Being built.
     Str0m,
 }
 
@@ -195,7 +194,8 @@ struct RatePeer {
 ///   sound -> opusenc -> rtpopuspay -> tee "atee"
 ///
 /// Each peer hangs its webrtcbin off the tees; those on str0m get the encoded
-/// pictures from in front of rtph264pay (`fanout.rs`). Lives while any peer does.
+/// pictures and sound from in front of the payloaders (`fanout.rs`). Lives while
+/// any peer does.
 pub struct Stream {
     pipeline: gst::Pipeline,
     encoder_name: &'static str,
@@ -239,7 +239,7 @@ impl Stream {
                 " {src} name=asrc ! queue max-size-time=200000000 leaky=downstream ! audioconvert ! audioresample \
                  ! audio/x-raw,rate=48000,channels=2 \
                  ! opusenc name=aenc bitrate=64000 inband-fec=true packet-loss-percentage={AUDIO_START_LOSS_PCT} \
-                 ! rtpopuspay pt=111 ! application/x-rtp,media=audio,encoding-name=OPUS,payload=111,clock-rate=48000 \
+                 ! rtpopuspay name=apay pt=111 ! application/x-rtp,media=audio,encoding-name=OPUS,payload=111,clock-rate=48000 \
                  ! tee name=atee allow-not-linked=true"
             )
         });
@@ -888,7 +888,6 @@ fn spawn_rate_control(shared: Arc<SharedEncoder>, peers: Arc<Mutex<Vec<Arc<RateP
     let spawned = std::thread::Builder::new().name("rate".into()).spawn(move || {
         let mut links: std::collections::HashMap<String, Link> = std::collections::HashMap::new();
         let enc = &shared.ctl;
-        let mut audio_loss = AUDIO_START_LOSS_PCT;
         let can_go_faster = enc.fast_fps > enc.fps || enc.fast_max_kbps > enc.max_kbps;
         let can_boost = enc.boost_fps > enc.fps || enc.boost_max_kbps > enc.max_kbps;
         let open = |dc: &WebRTCDataChannel| dc.ready_state() == gst_webrtc::WebRTCDataChannelState::Open;
@@ -987,15 +986,7 @@ fn spawn_rate_control(shared: Arc<SharedEncoder>, peers: Arc<Mutex<Vec<Arc<RateP
             let lan = wants.len() == list.len() && wants.iter().all(|w| w.1.fast);
             let loss = wants.iter().map(|w| w.1.loss).fold(0.0, f64::max);
             let (Some(kbps), Some(fps)) = (wants.iter().map(|w| w.1.target).min(), wants.iter().map(|w| w.1.fps).min()) else { continue };
-            let applied = shared.ask(Transport::Webrtcbin, Some(Ask { kbps, fps, lan }));
-            // Audio shares the paths, so the worst video loss is its loss too.
-            let pct = audio_loss_pct(loss);
-            if pct != audio_loss {
-                if let Some(a) = enc.audio.as_ref().and_then(|a| a.upgrade()) {
-                    a.set_property("packet-loss-percentage", pct);
-                }
-                audio_loss = pct;
-            }
+            let applied = shared.ask(Transport::Webrtcbin, Some(Ask { kbps, fps, lan, loss_pct: audio_loss_pct(loss) }));
             for (p, w, rtt) in &wants {
                 if !open(&p.report) {
                     continue;
@@ -1249,8 +1240,7 @@ fn create_dc(webrtc: &gst::Element, label: &str, opts: Option<gst::Structure>) -
 fn wire_greeting(input: &DataChan, sid: &str, links: &Links, stream: &Stream, transport: Transport) {
     let latest = links.cursor.clone();
     let room = links.room.clone();
-    // str0m carries no sound yet.
-    let audio = stream.audio && transport == Transport::Webrtcbin;
+    let audio = stream.audio;
     let (sid, encoder) = (sid.to_string(), stream.encoder_name);
     let pipeline = stream.pipeline.downgrade();
     input.on_open(move |dc| {
@@ -1393,8 +1383,12 @@ fn wire_data_channel(
                 let _ = links.ctl.send(Ctl::EndSession { sid: sid.clone(), reason: format!("browser: {reason}") });
             }
             Some("audio") => {
-                if let Some(gate) = stream.upgrade().and_then(|s| s.pipeline.by_name(&format!("agate-{sid}"))) {
-                    gate.set_property("drop", v.get("on").and_then(Value::as_bool) != Some(true));
+                let on = v.get("on").and_then(Value::as_bool) == Some(true);
+                if let Some(s) = stream.upgrade() {
+                    match s.pipeline.by_name(&format!("agate-{sid}")) {
+                        Some(gate) => gate.set_property("drop", !on),
+                        None => s.fanout.set_sound(&sid, on),
+                    }
                 }
             }
             Some("resize") => {

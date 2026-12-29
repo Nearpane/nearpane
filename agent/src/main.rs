@@ -155,8 +155,8 @@ enum Cmd {
         display: Option<String>,
         #[arg(long, value_enum, default_value_t = Encoder::Auto)]
         encoder: Encoder,
-        /// What carries the stream to a new session. str0m is being built: no
-        /// sound yet.
+        /// What carries the stream to a new session. str0m is being
+        /// built.
         #[arg(long, value_enum, default_value_t = Transport::Webrtcbin)]
         transport: Transport,
         /// Frame rate over the internet.

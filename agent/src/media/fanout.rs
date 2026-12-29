@@ -5,12 +5,13 @@
 //!   capture -> videoconvert -> H.264 encoder -> h264parse -> rtph264pay -> ...
 //!                                                         `=> str0m peers
 //!
-//! No sound yet: browsers are told so in "caps".
+//! Sound likewise, between opusenc and rtpopuspay, to the browsers that asked
+//! for it.
 
 use super::*;
 use super::annexb::{Layout, Packer};
 use crate::gather::{Server, Url};
-use crate::rtc::{self, Feed, Frame, Health};
+use crate::rtc::{self, Feed, Frame, Health, Sound};
 use std::time::{Duration, Instant};
 
 /// One browser on str0m.
@@ -36,6 +37,7 @@ impl RtcPeer {
             pinger: Arc::new(Pinger::new()),
             view: Arc::default(),
             said_bye: Arc::default(),
+            sound: AtomicBool::new(false),
         });
         wire_file_channel(&chans.file, sid, links);
         for dc in [&chans.input, &chans.mouse] {
@@ -43,6 +45,7 @@ impl RtcPeer {
         }
         wire_greeting(&chans.input, sid, links, &stream, Transport::Str0m);
         fanout.viewers.lock().unwrap().push(viewer.clone());
+        let sound = stream.audio;
         // From here on, dropping it takes it off the stream again.
         let mut me = Self { sid: sid.to_string(), peer, chans, stream };
 
@@ -75,7 +78,7 @@ impl RtcPeer {
         };
         let start_kbps = rate::Controller::new(MIN_KBPS, opts.bitrate_kbps).target_kbps();
         let net = rtc::Net { servers: servers(ice), tls: crate::tls::client_config(links.ca_cert.as_deref())? };
-        me.peer.launch(sid, start_kbps, net, rtc::Hooks { offer: Box::new(offer), candidate: Box::new(candidate), event: Box::new(event) })?;
+        me.peer.launch(sid, start_kbps, sound, net, rtc::Hooks { offer: Box::new(offer), candidate: Box::new(candidate), event: Box::new(event) })?;
         Ok(me)
     }
 }
@@ -124,6 +127,8 @@ struct Viewer {
     pinger: Arc<Pinger>,
     view: Arc<Mutex<ViewPref>>,
     said_bye: Arc<AtomicBool>,
+    /// It wants the sound (`{"t":"audio","on":true}`).
+    sound: AtomicBool,
 }
 
 /// Least time between keyframes asked of the encoder. They are big, and with
@@ -215,6 +220,14 @@ impl Fanout {
             }
             gst::PadProbeReturn::Ok
         });
+        let Some(sound) = pipeline.by_name("apay").and_then(|s| s.static_pad("sink")) else { return Ok(()) };
+        let me = Arc::downgrade(self);
+        sound.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
+            if let (Some(f), Some(buf)) = (me.upgrade(), info.buffer()) {
+                f.send_sound(pad, buf);
+            }
+            gst::PadProbeReturn::Ok
+        });
         Ok(())
     }
 
@@ -243,14 +256,27 @@ impl Fanout {
         }
     }
 
+    fn send_sound(&self, pad: &gst::Pad, buf: &gst::BufferRef) {
+        let viewers = self.viewers.lock().unwrap();
+        let mut to = viewers.iter().filter(|v| v.sound.load(Relaxed)).peekable();
+        if to.peek().is_none() {
+            return;
+        }
+        let (Some(at), Ok(data)) = (running_time(pad, buf), buf.map_readable()) else { return };
+        let sound = Arc::new(Sound { data: Arc::from(data.as_slice()), rtp: rtp_time(at, 48_000) });
+        to.for_each(|v| v.feed.push_sound(&sound));
+    }
+
+    /// Whether a browser gets the sound.
+    pub(super) fn set_sound(&self, sid: &str, on: bool) {
+        if let Some(v) = self.viewers.lock().unwrap().iter().find(|v| v.sid == sid) {
+            v.sound.store(on, Relaxed);
+        }
+    }
+
     /// The encoded picture in `buf`, as str0m takes it.
     fn frame(&self, pad: &gst::Pad, buf: &gst::BufferRef) -> Option<Frame> {
-        let pts = buf.pts()?;
-        // RTP time follows running time, as in the clock message.
-        let at = pad
-            .sticky_event::<gst::event::Segment>(0)
-            .and_then(|s| s.segment().downcast_ref::<gst::ClockTime>().and_then(|s| s.to_running_time(pts)))
-            .unwrap_or(pts);
+        let at = running_time(pad, buf)?;
         let caps = pad.current_caps()?;
         let caps = caps.structure(0)?;
         let config = caps.get::<gst::Buffer>("codec_data").ok();
@@ -261,7 +287,7 @@ impl Fanout {
         };
         let key = !buf.flags().contains(gst::BufferFlags::DELTA_UNIT);
         let data = self.packer.lock().unwrap().pack(&buf.map_readable().ok()?, layout, key);
-        let rtp = rtp_time(at);
+        let rtp = rtp_time(at, 90_000);
         *self.last.lock().unwrap() = Some(Last { rtp, at });
         Some(Frame { data: data.into(), rtp, key })
     }
@@ -334,8 +360,16 @@ impl Fanout {
     }
 }
 
-fn rtp_time(at: gst::ClockTime) -> u64 {
-    (at.nseconds() as u128 * 90_000 / 1_000_000_000) as u64
+/// When `buf` was captured. RTP time follows it, as in the clock message.
+fn running_time(pad: &gst::Pad, buf: &gst::BufferRef) -> Option<gst::ClockTime> {
+    let pts = buf.pts()?;
+    let segment = pad.sticky_event::<gst::event::Segment>(0);
+    let at = segment.and_then(|s| s.segment().downcast_ref::<gst::ClockTime>().and_then(|s| s.to_running_time(pts)));
+    Some(at.unwrap_or(pts))
+}
+
+fn rtp_time(at: gst::ClockTime, rate: u128) -> u64 {
+    (at.nseconds() as u128 * rate / 1_000_000_000) as u64
 }
 
 /// The bitrate for one link: most of what it is said to carry, and less while
@@ -461,7 +495,8 @@ impl RateControl {
             self.asked = kbps;
         }
         let lan = self.links.values().all(|l| l.fast.is_on());
-        self.applied = self.enc.ask(Transport::Str0m, Some(Ask { kbps: self.asked, fps, lan }));
+        let loss = self.links.values().map(|l| l.loss).fold(0.0, f64::max);
+        self.applied = self.enc.ask(Transport::Str0m, Some(Ask { kbps: self.asked, fps, lan, loss_pct: audio_loss_pct(loss) }));
     }
 
     fn report(&self, fanout: &Fanout, viewers: &[Arc<Viewer>]) {
@@ -514,10 +549,11 @@ mod tests {
     }
 
     #[test]
-    fn rtp_time_is_90_khz() {
-        assert_eq!(rtp_time(gst::ClockTime::from_mseconds(1000)), 90_000);
+    fn rtp_time_counts_at_the_medias_rate() {
+        assert_eq!(rtp_time(gst::ClockTime::from_mseconds(1000), 90_000), 90_000);
+        assert_eq!(rtp_time(gst::ClockTime::from_mseconds(20), 48_000), 960);
         // Past where 64-bit nanoseconds times the rate would overflow.
-        assert_eq!(rtp_time(gst::ClockTime::from_seconds(400_000)), 36_000_000_000);
+        assert_eq!(rtp_time(gst::ClockTime::from_seconds(400_000), 90_000), 36_000_000_000);
     }
 
     /// The end of the real pipeline, whichever form of H.264 it settles on:

@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
+use str0m::format::Codec;
 use str0m::media::{Direction, Frequency, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::rtp::Extension;
@@ -39,6 +40,8 @@ const STUCK: Duration = Duration::from_millis(1000);
 /// Frames handed to a peer's thread that it hasn't taken yet: more than this
 /// and the peer counts as stuck.
 const MAX_WAITING: usize = 30;
+/// The same for packets of sound (20 ms each): more, and they are dropped.
+const MAX_SOUNDS: usize = 10;
 /// A live browser is heard several times a second (feedback, pings), and at
 /// least every few seconds. After this much silence it counts as stuck: ICE
 /// takes some 20 s to notice, and the others shouldn't suffer that long.
@@ -84,6 +87,13 @@ pub struct Frame {
     pub key: bool,
 }
 
+/// One Opus packet, shared the same way.
+pub struct Sound {
+    pub data: Arc<[u8]>,
+    /// Capture time on the 48 kHz RTP clock.
+    pub rtp: u64,
+}
+
 pub enum Event {
     /// Media can flow.
     Connected,
@@ -105,6 +115,7 @@ enum Cmd {
     Answer(SdpAnswer),
     Remote(Candidate),
     Frame(Arc<Frame>),
+    Sound(Arc<Sound>),
     Send { chan: usize, binary: bool, data: Vec<u8> },
     Desired(u32),
     Close,
@@ -127,6 +138,8 @@ struct Shared {
     estimate_kbps: AtomicU32,
     /// Frames sent to the thread that it hasn't taken.
     waiting: AtomicUsize,
+    /// Packets of sound likewise.
+    sounds: AtomicUsize,
     epoch: Instant,
     /// When the oldest unsent packet was queued, in ms after `epoch`, plus
     /// one; 0: nothing is waiting.
@@ -232,6 +245,15 @@ impl Feed {
         }
         self.shared.waiting.fetch_add(1, Relaxed);
         let _ = self.tx.send(Cmd::Frame(frame.clone()));
+    }
+    /// Hand over a packet of sound. Late sound is worth nothing: on a link
+    /// that is stuck it is dropped.
+    pub fn push_sound(&self, sound: &Arc<Sound>) {
+        if !self.connected() || self.health() == Health::Stuck || self.shared.sounds.load(Relaxed) >= MAX_SOUNDS {
+            return;
+        }
+        self.shared.sounds.fetch_add(1, Relaxed);
+        let _ = self.tx.send(Cmd::Sound(sound.clone()));
     }
     pub fn connected(&self) -> bool {
         self.shared.connected.load(Relaxed)
@@ -387,6 +409,7 @@ impl Peer {
             connected: AtomicBool::new(false),
             estimate_kbps: AtomicU32::new(0),
             waiting: AtomicUsize::new(0),
+            sounds: AtomicUsize::new(0),
             epoch: Instant::now(),
             oldest: AtomicU64::new(0),
             heard: AtomicU64::new(0),
@@ -400,12 +423,12 @@ impl Peer {
         Feed { tx: self.tx.clone(), shared: self.shared.clone(), gate: Mutex::new(Gate::new()) }
     }
 
-    /// Make the offer, open the sockets, and run.
-    pub fn launch(&mut self, sid: &str, start_kbps: u32, net: Net, hooks: Hooks) -> Result<()> {
-        self.launch_on(sid, start_kbps, net, hooks, &local_addresses())
+    /// Make the offer, open the sockets, and run. `sound`: there will be some.
+    pub fn launch(&mut self, sid: &str, start_kbps: u32, sound: bool, net: Net, hooks: Hooks) -> Result<()> {
+        self.launch_on(sid, start_kbps, sound, net, hooks, &local_addresses())
     }
 
-    fn launch_on(&mut self, sid: &str, start_kbps: u32, net: Net, hooks: Hooks, addresses: &[IpAddr]) -> Result<()> {
+    fn launch_on(&mut self, sid: &str, start_kbps: u32, sound: bool, net: Net, hooks: Hooks, addresses: &[IpAddr]) -> Result<()> {
         let rx = self.rx.take().context("already running")?;
         let mut exts = str0m::rtp::ExtensionMap::standard();
         // Tells the browser to show each frame as soon as it is decoded.
@@ -414,6 +437,7 @@ impl Peer {
             .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
             .clear_codecs()
             .enable_h264(true)
+            .enable_opus(sound, false)
             .set_extension_map(exts)
             .enable_bwe(Some(Bitrate::kbps(start_kbps as u64)))
             .set_stats_interval(Some(Duration::from_secs(1)))
@@ -424,6 +448,9 @@ impl Peer {
 
         let mut api = rtc.sdp_api();
         let mid = api.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
+        // In a stream of its own: the browser would otherwise hold the picture
+        // back to match the sound.
+        let sound_mid = sound.then(|| api.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None));
         let unreliable = Reliability::MaxRetransmits { retransmits: 0 };
         let ids = [
             api.add_channel(LABELS[INPUT].into()),
@@ -459,6 +486,7 @@ impl Peer {
             rtc,
             mid,
             pt: None,
+            sound_mid,
             pending: Some(pending),
             early: Vec::new(),
             chans,
@@ -571,6 +599,8 @@ struct Driver {
     mid: Mid,
     /// The payload type frames go out as, once negotiated.
     pt: Option<Pt>,
+    /// The sound's place in the session, if it has any.
+    sound_mid: Option<Mid>,
     pending: Option<SdpPendingOffer>,
     /// The browser's candidates that came before its answer.
     early: Vec<Candidate>,
@@ -762,7 +792,8 @@ impl Driver {
                 st.rtt = s.rtt;
                 st.path = s.selected_candidate_pair.map(|p| self.path(p.local.addr, p.remote.addr));
             }
-            str0m::Event::MediaEgressStats(s) => {
+            // The picture's only: it has the most packets, and the resends.
+            str0m::Event::MediaEgressStats(s) if s.mid == self.mid => {
                 let mut st = self.shared.stats.lock().unwrap();
                 (st.packets, st.plis, st.nacks) = (s.packets, s.plis, s.nacks);
                 if let Some(r) = s.remote {
@@ -805,6 +836,10 @@ impl Driver {
             Cmd::Frame(f) => {
                 self.shared.waiting.fetch_sub(1, Relaxed);
                 self.write(&f);
+            }
+            Cmd::Sound(s) => {
+                self.shared.sounds.fetch_sub(1, Relaxed);
+                self.write_sound(&s);
             }
             Cmd::Send { chan, binary, data } => {
                 let l = &mut self.chans[chan];
@@ -904,6 +939,17 @@ impl Driver {
         let time = MediaTime::new(f.rtp, Frequency::NINETY_KHZ);
         if let Err(e) = w.playout_delay(now, now).write(pt, Instant::now(), time, f.data.clone()) {
             tracing::warn!("[{}] frame not sent: {e}", self.sid);
+        }
+    }
+
+    /// str0m doesn't hold sound back with the picture's packets.
+    fn write_sound(&mut self, s: &Sound) {
+        let Some(w) = self.sound_mid.and_then(|mid| self.rtc.writer(mid)) else { return };
+        // None: the browser didn't take the sound.
+        let Some(pt) = w.payload_params().find(|p| p.spec().codec == Codec::Opus).map(|p| p.pt()) else { return };
+        let time = MediaTime::new(s.rtp, Frequency::FORTY_EIGHT_KHZ);
+        if let Err(e) = w.write(pt, Instant::now(), time, s.data.clone()) {
+            tracing::debug!("[{}] sound not sent: {e}", self.sid);
         }
     }
 
@@ -1045,6 +1091,29 @@ mod tests {
     }
 
     #[test]
+    fn late_sound_is_dropped() {
+        let peer = Peer::new();
+        let feed = peer.feed();
+        let sound = Arc::new(Sound { data: Arc::from([0u8; 4].as_slice()), rtp: 0 });
+        let waiting = || peer.shared.sounds.load(Relaxed);
+        feed.push_sound(&sound);
+        assert_eq!(waiting(), 0, "not connected yet");
+        peer.shared.connected.store(true, Relaxed);
+        feed.push_sound(&sound);
+        assert_eq!(waiting(), 1);
+        peer.shared.waiting.store(MAX_WAITING, Relaxed);
+        feed.push_sound(&sound);
+        assert_eq!(waiting(), 1, "the link is stuck");
+        peer.shared.waiting.store(0, Relaxed);
+        for _ in 0..3 * MAX_SOUNDS {
+            feed.push_sound(&sound); // nothing takes them
+        }
+        assert_eq!(waiting(), MAX_SOUNDS);
+        // And the picture doesn't suffer for it.
+        assert_eq!(feed.health(), Health::Good);
+    }
+
+    #[test]
     fn a_silent_browser_counts_as_stuck_until_heard_again() {
         let mut peer = Peer::new();
         let past = Instant::now().checked_sub(SILENT + MS(500)).unwrap();
@@ -1096,6 +1165,8 @@ mod tests {
         channels: Vec<(String, ChannelId)>,
         texts: Vec<String>,
         frames: Vec<(bool, Vec<u8>)>,
+        /// Packets of sound, with their RTP times.
+        sounds: Vec<(u64, Vec<u8>)>,
         closed: bool,
     }
 
@@ -1106,9 +1177,10 @@ mod tests {
                 .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
                 .clear_codecs()
                 .enable_h264(true)
+                .enable_opus(true, false)
                 .build(Instant::now());
             rtc.add_local_candidate(Candidate::host(sock.local_addr().unwrap(), "udp").unwrap());
-            Self { rtc, sock, channels: vec![], texts: vec![], frames: vec![], closed: false }
+            Self { rtc, sock, channels: vec![], texts: vec![], frames: vec![], sounds: vec![], closed: false }
         }
         fn step(&mut self) {
             let wake = loop {
@@ -1117,6 +1189,9 @@ mod tests {
                     Output::Transmit(t) => drop(self.sock.send_to(&t.contents, t.destination)),
                     Output::Event(str0m::Event::ChannelOpen(id, label)) => self.channels.push((label, id)),
                     Output::Event(str0m::Event::ChannelData(d)) => self.texts.push(String::from_utf8(d.data).unwrap()),
+                    Output::Event(str0m::Event::MediaData(d)) if d.params.spec().codec == Codec::Opus => {
+                        self.sounds.push((d.time.numer(), d.data.to_vec()));
+                    }
                     Output::Event(str0m::Event::MediaData(d)) => self.frames.push((d.is_keyframe(), d.data.to_vec())),
                     Output::Event(str0m::Event::Closed) => self.closed = true,
                     Output::Event(_) => {}
@@ -1187,7 +1262,7 @@ mod tests {
         }
         let feed = peer.feed();
         let (hooks, news) = hooks();
-        peer.launch_on("s", 2000, net(vec![], None), hooks, &["127.0.0.1".parse().unwrap()]).unwrap();
+        peer.launch_on("s", 2000, true, net(vec![], None), hooks, &["127.0.0.1".parse().unwrap()]).unwrap();
         let Ok(News::Offer(offer)) = news.recv() else { panic!("no offer first") };
         assert!(!offer.contains("a=candidate"), "candidates are trickled");
         let Ok(News::Candidate(cand)) = news.recv() else { panic!("no candidate") };
@@ -1222,6 +1297,15 @@ mod tests {
         assert!(client.frames[0].0, "starts with a keyframe");
         assert!(client.frames[0].1.len() > 3000);
 
+        // Sound goes along, on its own clock, and doesn't wait for a keyframe.
+        assert!(client.sounds.is_empty());
+        for i in 0..5u8 {
+            feed.push_sound(&Arc::new(Sound { data: Arc::from([i; 80].as_slice()), rtp: 48_000 + i as u64 * 960 }));
+        }
+        client.until("sound", |c| c.sounds.len() == 5);
+        assert!(client.sounds.iter().zip(0u8..).all(|(s, i)| s.1 == [i; 80]));
+        assert_eq!(client.sounds[4].0 - client.sounds[0].0, 4 * 960);
+
         // More than str0m takes at once still arrives, in order.
         for i in 0..40 {
             peer.chans[FILE].send(false, format!("{i:03}{}", "x".repeat(64 * 1024)).into_bytes());
@@ -1241,7 +1325,7 @@ mod tests {
     fn the_browser_closing_ends_it() {
         let mut peer = Peer::new();
         let (hooks, news) = hooks();
-        peer.launch_on("s", 2000, net(vec![], None), hooks, &["127.0.0.1".parse().unwrap()]).unwrap();
+        peer.launch_on("s", 2000, true, net(vec![], None), hooks, &["127.0.0.1".parse().unwrap()]).unwrap();
         let (Ok(News::Offer(offer)), Ok(News::Candidate(cand))) = (news.recv(), news.recv()) else { panic!() };
         let mut client = Client::new();
         let answer = client.rtc.sdp_api().accept_offer(SdpOffer::from_sdp_string(&offer).unwrap()).unwrap();
@@ -1268,7 +1352,7 @@ mod tests {
     fn connect(net: Net, addresses: &[IpAddr], take: impl Fn(&str) -> bool) -> (Peer, Client, mpsc::Receiver<News>) {
         let mut peer = Peer::new();
         let (hooks, news) = hooks();
-        peer.launch_on("s", 2000, net, hooks, addresses).unwrap();
+        peer.launch_on("s", 2000, true, net, hooks, addresses).unwrap();
         let Ok(News::Offer(offer)) = news.recv() else { panic!("no offer first") };
         let mut client = Client::new();
         let answer = client.rtc.sdp_api().accept_offer(SdpOffer::from_sdp_string(&offer).unwrap()).unwrap();

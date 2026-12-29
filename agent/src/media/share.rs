@@ -11,6 +11,9 @@ pub(super) struct Ask {
     pub fps: u32,
     /// Every one of them is on a fast local network.
     pub lan: bool,
+    /// The worst loss on any of their links, as told to Opus: sound shares
+    /// the paths, and its in-band FEC covers what goes missing.
+    pub loss_pct: i32,
 }
 
 struct State {
@@ -28,7 +31,7 @@ pub(super) struct SharedEncoder {
 impl SharedEncoder {
     pub fn new(ctl: EncCtl) -> Self {
         let kbps = rate::Controller::new(MIN_KBPS, ctl.max_kbps).target_kbps();
-        let now = Ask { kbps, fps: ctl.fps, lan: false };
+        let now = Ask { kbps, fps: ctl.fps, lan: false, loss_pct: AUDIO_START_LOSS_PCT };
         Self { ctl, st: Mutex::new(State { asks: [None; 2], now }) }
     }
 
@@ -50,6 +53,12 @@ impl SharedEncoder {
             }
             now.lan = want.lan;
         }
+        if want.loss_pct != now.loss_pct {
+            if let Some(a) = ctl.audio.as_ref().and_then(|a| a.upgrade()) {
+                a.set_property("packet-loss-percentage", want.loss_pct);
+            }
+            now.loss_pct = want.loss_pct;
+        }
         if want.kbps != now.kbps {
             // Looked up now: the swap may just have replaced it.
             if let Some(encoder) = ctl.encoder() {
@@ -63,7 +72,12 @@ impl SharedEncoder {
 }
 
 fn least(asks: &[Option<Ask>]) -> Option<Ask> {
-    asks.iter().flatten().copied().reduce(|a, b| Ask { kbps: a.kbps.min(b.kbps), fps: a.fps.min(b.fps), lan: a.lan && b.lan })
+    asks.iter().flatten().copied().reduce(|a, b| Ask {
+        kbps: a.kbps.min(b.kbps),
+        fps: a.fps.min(b.fps),
+        lan: a.lan && b.lan,
+        loss_pct: a.loss_pct.max(b.loss_pct),
+    })
 }
 
 #[cfg(test)]
@@ -72,12 +86,12 @@ mod tests {
 
     #[test]
     fn the_encoder_gets_the_least_anyone_asks_for() {
-        let fast = Ask { kbps: 20_000, fps: 60, lan: true };
-        let slow = Ask { kbps: 900, fps: 30, lan: false };
+        let fast = Ask { kbps: 20_000, fps: 60, lan: true, loss_pct: 0 };
+        let slow = Ask { kbps: 900, fps: 30, lan: false, loss_pct: 7 };
         assert_eq!(least(&[None, None]), None);
         assert_eq!(least(&[Some(fast), None]), Some(fast));
         assert_eq!(least(&[Some(fast), Some(slow)]), Some(slow));
-        let sharp = Ask { kbps: 4000, fps: 15, lan: true };
-        assert_eq!(least(&[Some(sharp), Some(slow)]), Some(Ask { kbps: 900, fps: 15, lan: false }));
+        let sharp = Ask { kbps: 4000, fps: 15, lan: true, loss_pct: 2 };
+        assert_eq!(least(&[Some(sharp), Some(slow)]), Some(Ask { kbps: 900, fps: 15, lan: false, loss_pct: 7 }));
     }
 }
