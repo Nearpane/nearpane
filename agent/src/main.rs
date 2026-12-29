@@ -206,7 +206,7 @@ enum Cmd {
         out: PathBuf,
     },
     /// Release tooling: write <platform>.json and its .sig for a build of this
-    /// very binary, signed with the key in $RDESK_UPDATE_KEY.
+    /// very binary, signed with the key in $TABDOOR_UPDATE_KEY.
     #[command(hide = true)]
     ReleaseManifest {
         #[arg(long)]
@@ -452,8 +452,8 @@ fn main() -> Result<()> {
             println!("{public}");
         }
         Cmd::ReleaseManifest { file, platform, out_dir } => {
-            let key = std::env::var("RDESK_UPDATE_KEY").context("set RDESK_UPDATE_KEY to the release signing key")?;
-            let key = auth::unb64(key.trim()).context("RDESK_UPDATE_KEY isn't base64url")?;
+            let key = std::env::var("TABDOOR_UPDATE_KEY").context("set TABDOOR_UPDATE_KEY to the release signing key")?;
+            let key = auth::unb64(key.trim()).context("TABDOOR_UPDATE_KEY isn't base64url")?;
             let m = update::manifest_for(&file, &platform)?;
             let body = serde_json::to_vec_pretty(&m)?;
             let sig = update::sign(&body, &key)?;

@@ -41,6 +41,8 @@ pub struct Opts {
 const FILES: &[(&str, &str, u32)] = &[
     ("install.sh", include_str!("../../deploy/agent/install.sh"), 0o755),
     ("xorg-dummy.conf", include_str!("../../deploy/agent/xorg-dummy.conf"), 0o644),
+    ("desktop/session.sh", include_str!("../../deploy/agent/desktop/session.sh"), 0o755),
+    ("desktop/single-instance", include_str!("../../deploy/agent/desktop/single-instance"), 0o755),
     ("systemd/tabdoor-agent@.service", include_str!("../../deploy/agent/systemd/tabdoor-agent@.service"), 0o644),
     ("systemd/tabdoor-desktop@.service", include_str!("../../deploy/agent/systemd/tabdoor-desktop@.service"), 0o644),
     ("systemd/tabdoor-xorg.service", include_str!("../../deploy/agent/systemd/tabdoor-xorg.service"), 0o644),
