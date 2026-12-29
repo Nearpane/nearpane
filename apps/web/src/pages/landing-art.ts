@@ -1,4 +1,4 @@
-// The drawings of the illustrated landing page (LandingArt.tsx), after the
+// The drawings of the landing page (Landing.tsx), after the
 // "落地页 · 插画" design board: the same pen as the blog covers and the login
 // page (blog/ink.ts). Constant markup, each drawing with its own wobble filter.
 

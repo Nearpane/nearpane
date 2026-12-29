@@ -7,7 +7,7 @@ import Auth from '@/pages/Auth';
 import ActivityPage from '@/pages/ActivityPage';
 import DesktopPage from '@/pages/DesktopPage';
 import { ForgotPassword, ResetPassword, VerifyEmail } from '@/pages/EmailPages';
-import Home, { Landing, LandingArt } from '@/pages/Home';
+import Home, { Landing } from '@/pages/Home';
 import Invite from '@/pages/Invite';
 import NotFound from '@/pages/NotFound';
 import Remote from '@/pages/Remote';
@@ -33,19 +33,8 @@ createRoot(document.getElementById('root')!).render(
             )
           }
         />
-        {/* The illustrated landing page, beside the current one. */}
-        <Route
-          path="/new"
-          element={
-            LandingArt ? (
-              <Suspense>
-                <LandingArt />
-              </Suspense>
-            ) : (
-              <Navigate to="/" replace />
-            )
-          }
-        />
+        {/* Where the landing page was tried out before it moved to `/`. */}
+        <Route path="/new" element={<Navigate to="/" replace />} />
         <Route path="/login" element={<Auth mode="login" />} />
         <Route path="/signup" element={<Auth mode="signup" />} />
         {/* Links from emails carry their token in the #fragment. */}
