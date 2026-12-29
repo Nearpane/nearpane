@@ -171,7 +171,9 @@ their account (Account → Relay), or leaves it at *Nearest*: the browser then
 measures every relay (the time to get a relay address) while connecting, and
 uses the nearest; the names of one relay (say `rdesk.example.com` for UDP and
 `turn.rdesk.example.com` for TLS) are grouped by the address they lead to.
-Remote machines get the same relays as the browser. `TURN_URLS`, the older
+Remote machines get the same relays as the browser, and check the certificate
+of a `turns:` relay as they do the service's (public CAs, plus the one given
+with `--ca-file`). `TURN_URLS`, the older
 setting without names, still works: each host in it is a relay named after it.
 
 Relays can also announce themselves, so adding or removing one needs no change

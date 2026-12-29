@@ -34,6 +34,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+# TLS to TURN relays (src/turns.rs); the version tokio-tungstenite uses.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+socket2 = { version = "0.6", features = ["all"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 tracing = "0.1"
 # Machine details for the dashboard (src/machine.rs).
@@ -43,6 +46,10 @@ sysinfo = { version = "0.40", default-features = false, features = ["system", "d
 ureq = { version = "2", default-features = false, features = ["tls"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+# Certificates for the TLS tests (src/turns.rs).
+rcgen = "0.14"
 
 # Platform backends (see src/platform).
 [target.'cfg(target_os = "linux")'.dependencies]
