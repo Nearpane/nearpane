@@ -99,6 +99,9 @@ impl Connection for RtcPeer {
     fn connected(&self) -> bool {
         self.peer.connected()
     }
+    fn reached(&self) -> bool {
+        self.peer.reached()
+    }
     fn set_answer(&self, sdp: &str) -> Result<()> {
         self.peer.set_answer(sdp)
     }

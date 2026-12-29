@@ -15,6 +15,7 @@ mod config;
 mod cursor;
 mod desktop_session;
 mod display;
+mod fallback;
 mod files;
 mod gather;
 mod hwenc;
@@ -595,6 +596,7 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str,
     );
     let mut backoff = Duration::from_secs(1);
     let mut lockout = Lockout::default();
+    let mut fallback = fallback::Fallback::load(cfg_path.with_extension("transport.json"));
     // Settings from the dashboard override the command line while connected.
     let mut current_opts = opts.clone();
     let mut capture_failed_at = None;
@@ -647,6 +649,7 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str,
             links,
             sessions: &mut sessions,
             lockout: &mut lockout,
+            fallback: &mut fallback,
             cfg: &mut cfg,
             cfg_path: &cfg_path,
             upd: &mut upd,
@@ -945,6 +948,10 @@ impl Lockout {
     }
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
 enum State {
     Joined,
     Challenged { nonce: String },
@@ -963,6 +970,8 @@ struct Session {
     who: String,
     /// For the tray icon, once streaming.
     viewer: ipc::Viewer,
+    /// What it streams over and since when, once it does.
+    over: Option<(Transport, Instant)>,
 }
 
 struct Agent<'a> {
@@ -972,6 +981,8 @@ struct Agent<'a> {
     links: Links,
     sessions: &'a mut HashMap<String, Session>,
     lockout: &'a mut Lockout,
+    /// Who str0m couldn't reach.
+    fallback: &'a mut fallback::Fallback,
     /// When screen capture last failed (across reconnects to the server).
     capture_failed_at: &'a mut Option<std::time::Instant>,
     cfg: &'a mut Config,
@@ -1209,11 +1220,42 @@ impl Agent<'_> {
         }
     }
 
-    /// The transport a new session gets. The one place that decides: a choice
-    /// per desktop from the dashboard, or going back to webrtcbin for a browser
-    /// that str0m couldn't reach, belongs here.
-    fn transport_for(&self, _sid: &str) -> Transport {
+    /// The transport a new session gets. The one place that decides; a choice
+    /// per desktop from the dashboard belongs here, too.
+    fn transport_for(&self, sid: &str) -> Transport {
+        if self.opts.transport == Transport::Str0m {
+            if let Some(why) = self.fallback.why(&self.fallback_id(&self.sessions[sid].who), unix_now()) {
+                tracing::info!("[{sid}] webrtcbin instead of str0m, which failed for {} before ({why})", self.sessions[sid].who);
+                return Transport::Webrtcbin;
+            }
+        }
         self.opts.transport
+    }
+
+    /// `who` for `fallback`'s file, which is to name nobody.
+    fn fallback_id(&self, who: &str) -> String {
+        auth::mac(&self.links.key, "transport", "", who)
+    }
+
+    /// Before a session is dropped: whether its transport failed.
+    fn judge_transport(&mut self, sid: &str, reason: &str) {
+        let Some(Session { state: State::Active(peer), over: Some((transport, since)), who, .. }) = self.sessions.get(sid) else { return };
+        let outcome = fallback::outcome(peer.reached(), since.elapsed(), reason);
+        let who = who.clone();
+        if *transport != Transport::Str0m {
+            if outcome == fallback::Outcome::Unreached && self.opts.transport == Transport::Str0m {
+                tracing::warn!("[{sid}] webrtcbin didn't reach {who} either ({reason}): the network is in the way, or no relay works");
+            }
+            return;
+        }
+        match self.fallback.ended(&self.fallback_id(&who), outcome, reason, unix_now()) {
+            Some(time) => tracing::warn!(
+                "[{sid}] str0m failed for {who} ({outcome:?}: {reason}): new sessions get webrtcbin for the next {} h",
+                time.as_secs() / 3600
+            ),
+            None if outcome == fallback::Outcome::Dropped => tracing::info!("[{sid}] str0m lost its connection ({reason}); once more soon, and {who} gets webrtcbin"),
+            None => {}
+        }
     }
 
     /// Start the stream for an authenticated session.
@@ -1223,17 +1265,24 @@ impl Agent<'_> {
         let ice = self.sessions[&sid].ice.clone();
         // The offer is MACed with this session's handshake key.
         let links = Links { key, ..self.links.clone() };
-        let transport = self.transport_for(&sid);
-        match media::start_peer(transport, &sid, &self.opts, &ice, &links) {
+        let mut transport = self.transport_for(&sid);
+        let mut peer = media::start_peer(transport, &sid, &self.opts, &ice, &links);
+        if let (Err(e), Transport::Str0m) = (&peer, transport) {
+            tracing::warn!("[{sid}] str0m could not start: {e:#}; webrtcbin instead");
+            transport = Transport::Webrtcbin;
+            peer = media::start_peer(transport, &sid, &self.opts, &ice, &links);
+        }
+        match peer {
             Ok(peer) => {
                 let first = self.active().next().is_none();
                 let sess = self.sessions.get_mut(&sid).unwrap();
                 tracing::info!("[{sid}] authenticated; streaming to {} over {}", sess.who, transport.name());
                 self.links.room.join(&sid, &sess.who, peer.chans().clone());
                 sess.state = State::Active(peer);
+                sess.over = Some((transport, Instant::now()));
                 sess.viewer = ipc::Viewer {
                     who: sess.who.clone(),
-                    since: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+                    since: unix_now(),
                 };
                 self.publish_viewers();
                 if first {
@@ -1252,6 +1301,7 @@ impl Agent<'_> {
         match c {
             Ctl::EndSession { sid, reason } => {
                 if self.sessions.contains_key(&sid) {
+                    self.judge_transport(&sid, &reason);
                     self.bye(&sid, &reason);
                 }
             }
@@ -1376,7 +1426,7 @@ impl Agent<'_> {
                     return;
                 }
                 let ice = serde_json::from_value(v.get("iceServers").cloned().unwrap_or_default()).unwrap_or_default();
-                self.sessions.insert(sid, Session { ice, state: State::Joined, key: self.links.key.clone(), who: "link".into(), viewer: ipc::Viewer::default() });
+                self.sessions.insert(sid, Session { ice, state: State::Joined, key: self.links.key.clone(), who: "link".into(), viewer: ipc::Viewer::default(), over: None });
             }
             // The browser's link to the server closed. A connected session
             // doesn't need it (the browser says goodbye on the data channel,
@@ -1385,11 +1435,17 @@ impl Agent<'_> {
                 Some(Session { state: State::Active(p), .. }) if p.connected() => {
                     tracing::info!("[{sid}] the browser lost the server; the session carries on peer to peer");
                 }
-                _ => self.drop_session(&sid),
+                _ => {
+                    self.judge_transport(&sid, "the browser left");
+                    self.drop_session(&sid);
+                }
             },
-            // Ended by the server: the dashboard disconnected it, a share link
-            // was revoked.
-            "bye" => self.drop_session(&sid),
+            // Ended by the browser, or by the server: the dashboard
+            // disconnected it, a share link was revoked.
+            "bye" => {
+                self.judge_transport(&sid, s("reason"));
+                self.drop_session(&sid);
+            }
             "hello" => {
                 let cnonce = s("cnonce");
                 let pass = s("pass");
@@ -1404,7 +1460,7 @@ impl Agent<'_> {
                     let Some(server_key) = server_key else {
                         return self.bye(&sid, "this desktop accepts only its connect link");
                     };
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    let now = unix_now();
                     match auth::verify_pass(&server_key, pass, &device_id, &sid, now) {
                         Ok(p) => {
                             tracing::info!("[{sid}] connect pass for {}", p.user);
@@ -1478,6 +1534,7 @@ impl Agent<'_> {
                 };
                 if let Err(e) = res {
                     tracing::warn!("[{sid}] {e:#}");
+                    self.judge_transport(&sid, "bad answer");
                     self.bye(&sid, "bad answer");
                 }
             }

@@ -213,6 +213,7 @@ fn run(uninstall: Option<Uninstall>, o: Opts) -> Result<()> {
         let config = crate::config::Config::path_for("prod")?;
         if u.purge {
             let _ = std::fs::remove_file(&config);
+            let _ = std::fs::remove_file(config.with_extension("transport.json"));
             println!("Removed, with the device id and key.");
         } else {
             println!("Removed. The device id and key are kept in {}, for installing again (uninstall --purge deletes them).", config.display());

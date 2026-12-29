@@ -52,8 +52,13 @@ const SILENT: Duration = Duration::from_secs(3);
 const TURNS: usize = 32;
 /// ICE gone this long ends the session (it can come back by itself before).
 const LOST_AFTER: Duration = Duration::from_secs(10);
-/// Never connected in this time: give up.
+/// No answer from the browser in this time: give up.
 const CONNECT_WITHIN: Duration = Duration::from_secs(30);
+/// Not connected this long after its answer: give up. Before the browser does
+/// (20 s), as its next try may get the other transport (`fallback.rs`).
+const REACH_WITHIN: Duration = Duration::from_secs(12);
+/// Why it ended then; the page knows how to put it.
+pub const UNREACHED: &str = "network path timed out";
 /// How long a closing connection may take to say goodbye.
 const CLOSE_WITHIN: Duration = Duration::from_millis(500);
 /// And then giving back its relay addresses.
@@ -139,6 +144,8 @@ pub struct Stats {
 
 struct Shared {
     connected: AtomicBool,
+    /// It was connected at some time.
+    reached: AtomicBool,
     estimate_kbps: AtomicU32,
     /// Frames sent to the thread that it hasn't taken.
     waiting: AtomicUsize,
@@ -411,6 +418,7 @@ impl Peer {
         let (tx, rx) = unbounded_channel();
         let shared = Arc::new(Shared {
             connected: AtomicBool::new(false),
+            reached: AtomicBool::new(false),
             estimate_kbps: AtomicU32::new(0),
             waiting: AtomicUsize::new(0),
             sounds: AtomicUsize::new(0),
@@ -519,6 +527,11 @@ impl Peer {
 
     pub fn connected(&self) -> bool {
         self.shared.connected.load(Relaxed)
+    }
+
+    /// Whether it was ever connected.
+    pub fn reached(&self) -> bool {
+        self.shared.reached.load(Relaxed)
     }
 
     pub fn set_answer(&self, sdp: &str) -> Result<()> {
@@ -687,7 +700,7 @@ impl Driver {
             let Some(wake) = self.drain(out).await else { break };
             let now = Instant::now();
             if self.deadline.is_some_and(|d| now >= d) {
-                self.ended = Some("connection lost");
+                self.ended = Some(if self.shared.reached.load(Relaxed) { "connection lost" } else { UNREACHED });
                 break;
             }
             // Not by way of the timer: it counts in milliseconds and rounds up,
@@ -829,6 +842,7 @@ impl Driver {
         tracing::info!("[{}] connection {}", self.sid, if on { "up" } else { "interrupted" });
         self.deadline = (!on).then(|| Instant::now() + LOST_AFTER);
         if on {
+            self.shared.reached.store(true, Relaxed);
             (self.hooks.event)(Event::Connected);
         }
     }
@@ -842,6 +856,7 @@ impl Driver {
                     self.ended = Some("bad answer");
                     return;
                 }
+                self.deadline = Some(Instant::now() + REACH_WITHIN);
                 for c in std::mem::take(&mut self.early) {
                     self.remote(c);
                 }

@@ -38,6 +38,8 @@ pub trait Connection {
     /// Media and data flow between the two ends (ICE and DTLS are up): the
     /// session no longer needs the signaling server.
     fn connected(&self) -> bool;
+    /// Whether that was ever so.
+    fn reached(&self) -> bool;
     fn set_answer(&self, sdp: &str) -> Result<()>;
     fn add_ice(&self, mline: u32, candidate: &str);
     fn chans(&self) -> &Channels<DataChan>;
@@ -396,6 +398,7 @@ struct GstPeer {
     /// The tees' pads feeding this peer.
     taps: Vec<(gst::Element, gst::Pad)>,
     chans: Channels<DataChan>,
+    reached: Arc<AtomicBool>,
     /// Its way to `turns:` relays.
     _turns: Vec<Forwarder>,
     // Last: dropped after this peer has let go of it.
@@ -451,6 +454,7 @@ impl GstPeer {
         let pinger = Arc::new(Pinger::new());
         let said_bye = Arc::new(AtomicBool::new(false));
         let view = Arc::new(Mutex::new(ViewPref::default()));
+        let reached = Arc::new(AtomicBool::new(false));
         wire_data_channel(&chans.input, sid, links, opts, &pinger, &stream, &view, &said_bye);
         wire_data_channel(&chans.mouse, sid, links, opts, &pinger, &stream, &view, &said_bye);
         wire_greeting(&chans.input, sid, links, &stream, Transport::Webrtcbin);
@@ -511,16 +515,20 @@ impl GstPeer {
         {
             let sid = sid.to_string();
             let ctl = links.ctl.clone();
+            let reached = reached.clone();
             webrtc.connect_notify(Some("connection-state"), move |w, _| {
                 let state = w.property::<WebRTCPeerConnectionState>("connection-state");
                 tracing::info!("[{sid}] connection {state:?}");
+                if state == WebRTCPeerConnectionState::Connected {
+                    reached.store(true, Relaxed);
+                }
                 if matches!(state, WebRTCPeerConnectionState::Failed | WebRTCPeerConnectionState::Closed) {
                     let _ = ctl.send(Ctl::EndSession { sid: sid.clone(), reason: "connection lost".into() });
                 }
             });
         }
 
-        let mut peer = Self { sid: sid.to_string(), webrtc: webrtc.clone(), branch: Vec::new(), taps: Vec::new(), chans, _turns: turns, stream: stream.clone() };
+        let mut peer = Self { sid: sid.to_string(), webrtc: webrtc.clone(), branch: Vec::new(), taps: Vec::new(), chans, reached, _turns: turns, stream: stream.clone() };
         // From here on, dropping `peer` takes it all apart again.
         let pipeline = &stream.pipeline;
         pipeline.add(&webrtc)?;
@@ -578,6 +586,10 @@ impl GstPeer {
 impl Connection for GstPeer {
     fn connected(&self) -> bool {
         self.webrtc.property::<WebRTCPeerConnectionState>("connection-state") == WebRTCPeerConnectionState::Connected
+    }
+
+    fn reached(&self) -> bool {
+        self.reached.load(Relaxed)
     }
 
     fn chans(&self) -> &Channels<DataChan> {
