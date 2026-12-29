@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Globe } from 'lucide-react';
+import { LangMenu } from '@/components/LangMenu';
 import { Link } from 'react-router';
 import { OFFER_END, offerDay } from '@/lib/offer';
-import { fmt, type Lang, LANG_LABEL, LANG_NAME, LANG_TAG, LANGS, useLang } from '@/lib/i18n';
+import { fmt, LANG_TAG, useLang } from '@/lib/i18n';
 import { blogPage, helpPage, pricingPage } from '@/lib/pages';
+import { useSignedIn } from '@/lib/signed-in';
 import { art } from '../../blog/art.ts';
 import { DRAWING, USES } from './landing-art';
 import { EN as BASE_EN, INSTALL, type Key as BaseKey, PLANS, REPO, RU as BASE_RU, ZH as BASE_ZH } from './landing-text';
@@ -20,6 +21,7 @@ const EN = {
   'e2e.d': 'The key stays after the # in your link. Browser and agent prove it to each other, so a compromised signaling server can drop a connection, never watch it or take it over.',
   'spd.lede': 'The pointer on top is drawn on your side, so it moves when your hand does. The one below waits for the video to come back from the server. Drag the slider to the distance between you and yours.',
   'home.t': 'Take the whole thing home.',
+  'auth.open': 'My desktops',
   'e2e.how': 'How connections are protected', 'e2e.spec': 'Protocol spec and test vectors',
   'shot.t': 'This is the real thing.',
   'shot.d': 'An XFCE desktop on a virtual display with no monitor, open in Chrome. Recorded with both on one machine, so add the round trip to your own server.',
@@ -32,6 +34,7 @@ const ZH: Partial<Record<Key, string>> = {
   'e2e.d': '密钥只在链接 # 号后面。浏览器和 agent 互相证明持有密钥，信令服务器即使被攻破，也只能断开连接，没法偷看，也没法冒充。',
   'spd.lede': '上面的指针在你这边直接绘制，手一动就到。下面的要等服务器把画面传回来。拖动滑块，换成你和服务器之间的距离。',
   'home.t': '整套都能搬回家。',
+  'auth.open': '我的桌面',
   'e2e.how': '连接怎么受到保护', 'e2e.spec': '协议规范和测试向量',
   'shot.t': '实际用起来就是这样。',
   'shot.d': '没接显示器的 Linux，虚拟屏幕上跑着 XFCE，在 Chrome 里打开。录制时两端在同一台机器上，你用的时候还要加上到服务器的往返时间。',
@@ -45,6 +48,7 @@ const RU: Partial<Record<Key, string>> = {
   'e2e.d': 'Ключ остаётся в ссылке после #. Браузер и агент доказывают друг другу, что знают его, поэтому взломанный сигнальный сервер может оборвать соединение, но не подсмотреть и не перехватить его.',
   'spd.lede': 'Верхний курсор рисуется у вас и движется вместе с рукой. Нижний ждёт, пока видео вернётся с сервера. Подвиньте ползунок под расстояние до вашего сервера.',
   'home.t': 'Всё это можно забрать домой.',
+  'auth.open': 'Мои столы',
   'e2e.how': 'Как защищены соединения', 'e2e.spec': 'Спецификация протокола и тестовые векторы',
   'shot.t': 'Так это выглядит на деле.',
   'shot.d': 'Рабочий стол XFCE на виртуальном экране, без монитора, открыт в Chrome. При записи обе стороны были на одной машине, так что прибавьте задержку до своего сервера.',
@@ -163,6 +167,7 @@ function CopyCommand({ t }: { t: (k: Key) => string }) {
 export default function LandingArt() {
   const { lang, setLang, t } = useLang(EN, { zh: ZH, ru: RU });
   const offer = Date.now() < OFFER_END;
+  const signedIn = useSignedIn();
 
   const title = t('doc.title');
   useEffect(() => {
@@ -188,19 +193,7 @@ export default function LandingArt() {
     </>
   );
   const langSwitch = (
-    <label className="lang">
-      <Globe size={18} strokeWidth={2.4} aria-hidden />
-      <span aria-hidden>{LANG_LABEL[lang]}</span>
-      <ChevronDown size={14} strokeWidth={3} aria-hidden />
-      {/* The system's own menu, invisible on top of the label. */}
-      <select aria-label={t('a.lang')} value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
-        {LANGS.map((l) => (
-          <option key={l} value={l} lang={LANG_TAG[l]}>
-            {LANG_NAME[l]}
-          </option>
-        ))}
-      </select>
-    </label>
+    <LangMenu lang={lang} onChange={setLang} label={t('a.lang')} className="lang" />
   );
   const cta = (
     <div className="cta">
@@ -230,12 +223,20 @@ export default function LandingArt() {
             <a className="btn plain" href={REPO}>
               GitHub
             </a>
-            <Link className="btn" to="/login">
-              {t('auth.login')}
-            </Link>
-            <Link className="btn ink" to="/signup">
-              {t('auth.signup')}
-            </Link>
+            {signedIn ? (
+              <Link className="btn ink" to="/">
+                {t('auth.open')}
+              </Link>
+            ) : (
+              <>
+                <Link className="btn" to="/login">
+                  {t('auth.login')}
+                </Link>
+                <Link className="btn ink" to="/signup">
+                  {t('auth.signup')}
+                </Link>
+              </>
+            )}
           </div>
         </header>
         <section className="wrap intro">

@@ -1,14 +1,14 @@
 import { type FormEvent, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { AuthArt } from '@/components/AuthArt';
-import { Logo } from '@/components/Logo';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { LangSwitch } from '@/components/LangSwitch';
+import { PublicHeader } from '@/components/PublicHeader';
 import { api } from '@/lib/api';
 import { HOSTED } from '@/lib/hosted';
 import { helpPage } from '@/lib/pages';
+import { useSignedIn } from '@/lib/signed-in';
 import { fmt, useLang } from '@/lib/i18n';
 
 /** Where to go after logging in: back to a connect page or invite that sent us here, else the dashboard. */
@@ -44,7 +44,7 @@ export const AUTH_EN = {
   'signup.busy': 'Creating your account…',
   'signup.switchText': 'Have an account?',
   'signup.switchLink': 'Log in',
-  back: '← Back to site',
+  back: 'Back to site',
   email: 'Email',
   password: 'Password',
   cantLogin: 'Can’t log in?',
@@ -92,7 +92,7 @@ export const AUTH_ZH: Partial<Record<AuthKey, string>> = {
   'signup.busy': '正在创建账号…',
   'signup.switchText': '已有账号？',
   'signup.switchLink': '登录',
-  back: '← 返回首页',
+  back: '返回首页',
   email: '邮箱',
   password: '密码',
   cantLogin: '登录不了？',
@@ -139,7 +139,7 @@ export const AUTH_RU: Partial<Record<AuthKey, string>> = {
   'signup.busy': 'Создаём аккаунт…',
   'signup.switchText': 'Уже есть аккаунт?',
   'signup.switchLink': 'Войти',
-  back: '← На сайт',
+  back: 'На сайт',
   email: 'Email',
   password: 'Пароль',
   cantLogin: 'Не получается войти?',
@@ -223,6 +223,19 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
     );
   }, [help, mail]);
 
+  function goOn() {
+    const to = safeNext(next);
+    // A connect page is a full page load (it reads the session cookie on its websocket).
+    if (to.startsWith('/c/')) location.replace(to);
+    else navigate(to, { replace: true });
+  }
+
+  // Already logged in: nothing to do here. The form shows meanwhile, so nobody waits for the answer to log in.
+  const signedIn = useSignedIn();
+  useEffect(() => {
+    if (signedIn) goOn();
+  }, [signedIn]);
+
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (mode === 'signup' && password.length < MIN_PASSWORD) {
@@ -237,10 +250,7 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
     setError('');
     try {
       await api('POST', mode === 'login' ? '/api/login' : '/api/signup', { email, password, lang });
-      const to = safeNext(next);
-      // A connect page is a full page load (it reads the session cookie on its websocket).
-      if (to.startsWith('/c/')) location.assign(to);
-      else navigate(to, { replace: true });
+      goOn();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -270,18 +280,8 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
   return (
     <div className="flex min-h-svh gap-3.5 bg-background lg:p-3.5">
     <div className="flex min-w-0 flex-1 flex-col px-5 pt-4 pb-5 sm:px-10 sm:py-6">
-      <header className="flex items-center gap-4">
-        <Link to="/" className="w-fit" aria-label="Tabdoor home">
-          <Logo />
-        </Link>
-        <span className="flex-1" />
-        <LangSwitch lang={lang} onChange={setLang} />
-        {HOSTED && (
-          <Link to="/welcome" className="hidden text-sm font-semibold text-ink-muted hover:text-ink sm:inline">
-            {t('back')}
-          </Link>
-        )}
-      </header>
+      {/* Without a landing page, `/` leads back here. */}
+      <PublicHeader lang={lang} setLang={setLang} back={HOSTED ? { to: '/', label: t('back') } : undefined} />
 
       <form onSubmit={submit} noValidate className="mx-auto flex w-full max-w-[400px] flex-1 flex-col sm:justify-center sm:py-12">
         <div className="grid flex-1 content-center gap-6 py-8 sm:flex-none sm:py-0">
