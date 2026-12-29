@@ -107,6 +107,8 @@ AUTOSTART="$HOME_DIR/.config/autostart/tabdoor-tray.desktop"
 POLKIT_RULE="/etc/polkit-1/rules.d/50-tabdoor-desktop-$USER_NAME.rules"
 # System default for the headless desktop's screen locker (--desktop).
 SAVER_DEFAULTS_DIR="/etc/xdg/xfce4/xfconf/xfce-perchannel-xml"
+# What starts the headless desktop, and starts programs that run only once per user (--desktop).
+DESKTOP_DIR="/usr/local/lib/tabdoor"
 
 # A running tray icon (from an earlier install) uses the old binary; stop it.
 stop_tray() { pkill -u "$USER_NAME" -f "^/usr/local/bin/$1-agent( --profile [a-z0-9-]+)? tray\$" 2>/dev/null || true; }
@@ -142,7 +144,10 @@ if [[ $UNINSTALL -eq 1 ]]; then
   echo "==> Removing the Tabdoor agent for $USER_NAME"
   remove_install tabdoor
   remove_install "$OLD"
-  [[ -n "$(installed_users)" ]] || rm -f "$SAVER_DEFAULTS_DIR/xfce4-screensaver.xml"
+  if [[ -z "$(installed_users)" ]]; then
+    rm -f "$SAVER_DEFAULTS_DIR/xfce4-screensaver.xml"
+    rm -rf "$DESKTOP_DIR"
+  fi
   systemctl daemon-reload
   KEPT=()
   for app in tabdoor "$OLD"; do
@@ -183,8 +188,9 @@ apt-get install -y -qq "${PKGS[@]}" >/dev/null
 
 if [[ $DESKTOP -eq 1 ]]; then
   echo "==> Installing headless desktop (Xorg dummy + XFCE)"
-  # xfce4-screensaver: "Lock screen" from the dashboard (src/actions.rs).
-  apt-get install -y -qq xserver-xorg-core xserver-xorg-video-dummy xfce4 xfce4-terminal xfce4-screensaver dbus-x11 polkitd >/dev/null
+  # xfce4-screensaver: "Lock screen" from the dashboard (src/actions.rs);
+  # zenity: messages about programs open elsewhere (desktop/single-instance).
+  apt-get install -y -qq xserver-xorg-core xserver-xorg-video-dummy xfce4 xfce4-terminal xfce4-screensaver dbus-x11 polkitd zenity >/dev/null
   install -m 0644 "$HERE/xorg-dummy.conf" /etc/X11/tabdoor-dummy.conf
   # It locks when asked, not when idle: nobody sits at this screen, and an idle
   # one isn't a reason to make the next viewer type a password. (A default;
@@ -199,6 +205,8 @@ if [[ $DESKTOP -eq 1 ]]; then
   </property>
 </channel>
 XML
+  install -d "$DESKTOP_DIR"
+  install -m 0755 "$HERE/desktop/session.sh" "$HERE/desktop/single-instance" "$DESKTOP_DIR/"
   install -m 0644 "$HERE/systemd/tabdoor-xorg.service" /etc/systemd/system/
   install -m 0644 "$HERE/systemd/tabdoor-desktop@.service" /etc/systemd/system/
 fi

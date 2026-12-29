@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# Starts a program that runs only once per user, on Tabdoor's own desktop.
+# session.sh puts links to this file, named after such programs, first in that
+# desktop's PATH; other sessions don't use it.
+#
+# If the same user already has the program open in another session (RDP, say),
+# a second start only hands over to that one and exits: nothing shows up here.
+# So say so. Browsers built on Chromium save their tabs when they're closed and
+# can bring them back, so for those offer to move it here. Others are never
+# closed from here: there's no telling what would be lost.
+# In every other case this just starts the program.
+set -u
+
+SELF="$(readlink -f "$0")"
+NAME="$(basename "$0")"
+
+# The real one: the next of that name in PATH.
+REAL=""
+while IFS= read -r p; do
+  [[ "$(readlink -f "$p")" == "$SELF" ]] || { REAL="$p"; break; }
+done < <(type -aP "$NAME")
+[[ -n "$REAL" ]] || { echo "$NAME: not installed" >&2; exit 127; }
+
+# Runs with a profile of their own, or that show no window.
+for a in "$@"; do
+  case "$a" in
+    --user-data-dir*|--headless*|-headless|--version|-v|-V|--product-version|--help|-h|-\?|\
+    -P|-p|-profile|--profile|--no-remote|-no-remote|--new-instance|-CreateProfile|\
+    --convert-to|--cat|-env:UserInstallation=*|\
+    --list-extensions|--install-extension*|--uninstall-extension*|--update-extensions|--status|-s|tunnel|serve-web|chat)
+      exec "$REAL" "$@" ;;
+  esac
+done
+[[ -n "${DISPLAY:-}" ]] || exec "$REAL" "$@"
+
+MOVABLE=0
+case "$NAME" in
+  google-chrome*) TITLE="Google Chrome"; MOVABLE=1 ;;
+  chromium*) TITLE="Chromium"; MOVABLE=1 ;;
+  microsoft-edge*) TITLE="Microsoft Edge"; MOVABLE=1 ;;
+  brave*) TITLE="Brave"; MOVABLE=1 ;;
+  vivaldi*) TITLE="Vivaldi"; MOVABLE=1 ;;
+  firefox*) TITLE="Firefox" ;;
+  thunderbird*) TITLE="Thunderbird" ;;
+  code|code-insiders) TITLE="Visual Studio Code" ;;
+  libreoffice*|soffice*) TITLE="LibreOffice" ;;
+  *) TITLE="$NAME" ;;
+esac
+
+# Where the program's own files are, to tell its processes from others'.
+DIR="$(dirname "$(readlink -f "$REAL")")"
+[[ "$(basename "$DIR")" != bin ]] || DIR="$(dirname "$DIR")"
+HOMES=("/usr/lib/$NAME/" "/usr/lib64/$NAME/" "/snap/$NAME/")
+[[ "$DIR" == /usr || "$DIR" == /usr/local || "$DIR" == / ]] || HOMES+=("$DIR/")
+
+# Is $1 a running process of this program, and ours to signal?
+is_ours() {
+  local exe h
+  [[ "$1" =~ ^[0-9]+$ ]] && kill -0 "$1" 2>/dev/null || return 1
+  exe="$(readlink "/proc/$1/exe" 2>/dev/null)" || return 1 # none: a zombie
+  for h in "${HOMES[@]}"; do
+    [[ "$exe" != "$h"* ]] || return 0
+  done
+  return 1
+}
+
+# The pid of the one that's running, from the locks these programs keep in the
+# user's profile folders. (They name a pid; a crash leaves them behind.)
+running_pid() {
+  local c="${XDG_CONFIG_HOME:-$HOME/.config}" f pid
+  shopt -s nullglob
+  # Chromium and Electron: a link to "<host>-<pid>".
+  # Firefox and Thunderbird: a link to "<address>:+<pid>".
+  for f in "$c"/*/SingletonLock "$c"/*/*/SingletonLock "$HOME"/snap/"$NAME"/common/*/SingletonLock \
+    "$HOME"/.mozilla/firefox/*/lock "$c"/mozilla/firefox/*/lock "$HOME"/snap/firefox/common/.mozilla/firefox/*/lock \
+    "$HOME"/.thunderbird/*/lock "$HOME"/snap/thunderbird/common/.thunderbird/*/lock; do
+    [[ -L "$f" ]] || continue
+    pid="$(readlink "$f")"
+    pid="${pid##*[-+]}"
+    ! is_ours "$pid" || { echo "$pid"; return 0; }
+  done
+  # VS Code and editors made from it: a file with the pid.
+  for f in "$c"/*/code.lock; do
+    pid="$(head -c 20 "$f" 2>/dev/null)"
+    ! is_ours "$pid" || { echo "$pid"; return 0; }
+  done
+  # LibreOffice's lock has no pid.
+  if [[ "$TITLE" == LibreOffice ]]; then
+    for pid in $(pgrep -u "$(id -u)" -x soffice.bin); do
+      ! is_ours "$pid" || { echo "$pid"; return 0; }
+    done
+  fi
+  return 1
+}
+
+# Has process $1 a window on this display? (Hidden ones count: these programs
+# keep some.) Fails with 2 if the display can't be read.
+is_here() {
+  local tree w
+  tree="$(xwininfo -root -tree 2>/dev/null)" || return 2
+  while read -r w; do
+    [[ "$(xprop -id "$w" _NET_WM_PID 2>/dev/null)" == *"= $1" ]] && return 0
+  done < <(grep -F ': ("' <<<"$tree" | grep -oE '^ +0x[0-9a-f]+')
+  return 1
+}
+
+# It runs, but not on this display; sets PID. One that has only just started
+# may be about to open its window here, so give it time.
+elsewhere() {
+  local age
+  while PID="$(running_pid)"; do
+    is_here "$PID"
+    [[ $? -eq 1 ]] || return 1
+    age="$(ps -o etimes= -p "$PID" 2>/dev/null)" || return 1
+    [[ "$age" -lt 10 ]] || return 0
+    sleep 0.3
+  done
+  return 1
+}
+
+# Held while a message is open or the program is being moved.
+mkdir -p "$HOME/.cache/tabdoor"
+exec 9>"$HOME/.cache/tabdoor/single-instance-${TITLE// /-}.lock"
+if ! elsewhere; then
+  # Being moved here just now: let that one start first, or its tabs are lost.
+  flock -w 20 9
+  exec "$REAL" "$@" 9>&-
+fi
+
+ZENITY=0
+! command -v zenity >/dev/null || ZENITY=1
+LANGUAGE_CODE="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+[[ $ZENITY -eq 1 ]] || LANGUAGE_CODE="" # xmessage only does English
+case "$LANGUAGE_CODE" in
+  zh*)
+    T_OPEN="$TITLE 正开在这台电脑的另一个桌面上（比如远程桌面会话），同一时间只能在一个桌面上使用。"
+    T_ASK="要移到这里吗？那边的会关闭，然后在这里打开并恢复标签页。正在进行的下载和没提交的表单会丢失。"
+    T_TELL="要在这里使用，请先到那边保存并退出，再重新打开。"
+    T_FAIL="另一个桌面上的 $TITLE 没有关闭。请到那边关掉它，再试一次。"
+    T_MOVE="移到这里"
+    T_CANCEL="取消" ;;
+  ru*)
+    T_OPEN="Программа $TITLE открыта на другом рабочем столе этого компьютера (например, в сеансе RDP), а работать она может только на одном."
+    T_ASK="Перенести её сюда? Там она закроется, а здесь откроется с теми же вкладками. Незавершённые загрузки и неотправленные формы будут потеряны."
+    T_TELL="Чтобы работать здесь, сохраните там всё нужное, выйдите из программы и откройте её снова."
+    T_FAIL="Программа $TITLE на другом рабочем столе не закрылась. Закройте её там и попробуйте ещё раз."
+    T_MOVE="Перенести сюда"
+    T_CANCEL="Отмена" ;;
+  *)
+    T_OPEN="$TITLE is open on another desktop of this computer (a remote desktop session, for example), and can only run on one at a time."
+    T_ASK="Move it here? It closes there and opens here with its tabs. Downloads in progress and unsent forms are lost."
+    T_TELL="To use it here, save your work and exit it there, then open it again."
+    T_FAIL="$TITLE didn't close on the other desktop. Close it there, then try again."
+    T_MOVE="Move here"
+    T_CANCEL="Cancel" ;;
+esac
+
+ask() {
+  local text="$T_OPEN"$'\n\n'"$T_ASK"
+  if [[ $ZENITY -eq 1 ]]; then
+    zenity --question --no-markup --title="$TITLE" --width=420 --text="$text" --ok-label="$T_MOVE" --cancel-label="$T_CANCEL" 2>/dev/null 9>&-
+  else
+    xmessage -center -title "$TITLE" -buttons "$T_CANCEL:1,$T_MOVE:0" "$(fold -s -w 70 <<<"$text")" 9>&-
+  fi
+}
+tell() {
+  if [[ $ZENITY -eq 1 ]]; then
+    zenity --info --no-markup --title="$TITLE" --width=420 --text="$1" 2>/dev/null 9>&-
+  else
+    xmessage -center -title "$TITLE" "$(fold -s -w 70 <<<"$1")" 9>&-
+  fi
+}
+
+# One message at a time, however often the icon is clicked.
+flock -n 9 || exit 0
+# An earlier click may have moved it meanwhile.
+elsewhere || exec "$REAL" "$@" 9>&-
+
+if [[ $MOVABLE -eq 0 ]]; then
+  tell "$T_OPEN"$'\n\n'"$T_TELL"
+  exit 1
+fi
+ask || exit 0
+
+# It may have been closed, or replaced, while the question was open.
+if elsewhere; then
+  # Like "Exit" in its menu: it saves its tabs. Never SIGKILL: that could
+  # damage the profile.
+  kill -TERM "$PID" 2>/dev/null
+  for _ in $(seq 150); do
+    kill -0 "$PID" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$PID" 2>/dev/null; then
+    tell "$T_FAIL"
+    exit 1
+  fi
+  "$REAL" --restore-last-session "$@" 9>&- &
+  for _ in $(seq 100); do
+    ! running_pid >/dev/null || break
+    sleep 0.1
+  done
+  exec 9>&-
+  wait $!
+  exit
+fi
+exec "$REAL" "$@" 9>&-
