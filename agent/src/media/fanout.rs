@@ -74,7 +74,7 @@ impl RtcPeer {
             }
         };
         let start_kbps = rate::Controller::new(MIN_KBPS, opts.bitrate_kbps).target_kbps();
-        let net = rtc::Net { servers: servers(ice), tls: links.tls.clone() };
+        let net = rtc::Net { servers: servers(ice), tls: crate::tls::client_config(links.ca_cert.as_deref())? };
         me.peer.launch(sid, start_kbps, net, rtc::Hooks { offer: Box::new(offer), candidate: Box::new(candidate), event: Box::new(event) })?;
         Ok(me)
     }

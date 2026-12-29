@@ -10,9 +10,31 @@ export const REPO = 'https://github.com/Nearpane/nearpane';
 
 /** A page's address in a language: /help/, /zh/help/, /ru/help/. */
 export const localPath = (lang: Lang, path: string) => (lang === 'en' ? path : `/${lang}${path}`);
+/** The landing page: /, /zh/, /ru/. */
+export const landingPath = (lang: Lang) => localPath(lang, '/');
 export const blogPath = (lang: Lang) => localPath(lang, '/blog/');
 export const pricingPath = (lang: Lang) => localPath(lang, '/pricing/');
 export const helpPath = (lang: Lang, topic?: string) => localPath(lang, topic ? `/help/${topic}/` : '/help/');
+
+/** Language tags for `lang` and hreflang. */
+export const HREFLANG: Record<Lang, string> = { en: 'en', zh: 'zh-Hans', ru: 'ru' };
+
+/** Links between a page's language versions; English is for everyone else. */
+export function alternateLinks(pages: { lang: Lang; path: string }[], site: string) {
+  if (pages.length < 2) return [];
+  const en = pages.find((p) => p.lang === 'en');
+  return [...pages.map((p) => [HREFLANG[p.lang], p.path]), ...(en ? [['x-default', en.path]] : [])].map(([tag, path]) => `<link rel="alternate" hreflang="${tag}" href="${site}${path}">`);
+}
+
+/** The picture for link previews: public/og/<scene>.png, drawn by blog/og.ts. Needs a full address, so only with a site. */
+export const SOCIAL = ['launch', 'vps', 'compare', 'team', 'agent', 'speed', 'pricing', 'help'] as const satisfies Scene[];
+export const socialImage = (scene: (typeof SOCIAL)[number], site: string) =>
+  site
+    ? [`<meta property="og:image" content="${site}/og/${scene}.png">`, '<meta property="og:image:width" content="1200">', '<meta property="og:image:height" content="630">', '<meta name="twitter:card" content="summary_large_image">']
+    : ['<meta name="twitter:card" content="summary">'];
+
+/** Structured data for search engines. */
+export const jsonLd = (data: object) => `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`;
 
 // Russian typesetting, as on the landing page: one- and two-letter words and
 // numbers stay with the next word, and a dash never starts a line. Only text

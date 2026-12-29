@@ -10,8 +10,17 @@ Tabdoor to work.
   a description, Open Graph tags and links between its language versions
   (hreflang). The pricing page (`/pricing/`) and the help center (`/help/`,
   texts in `apps/web/help`) are built the same way. Crawlers don't need to run JavaScript to read them.
-- **The landing page** (`/`) is client-rendered, but `apps/web/index.html`
-  carries its title, description and Open Graph tags.
+- **The landing page** (`/`, `/zh/`, `/ru/`) is turned into HTML at build time
+  on a hosted build with `RDESK_SITE_URL` set (`apps/web/prerender.ts`); the
+  app then takes over in the browser.
+- **Unknown addresses** get a 404 status, and the app's own pages (`/login`,
+  `/c/…`) are marked `noindex`. A new route in `apps/web/src/main.tsx` also
+  goes in `apps/web/docker/nginx.conf`.
+- **Link previews** use the pictures in `apps/web/public/og`, drawn by
+  `node apps/web/blog/og.ts`.
+- **Structured data** (schema.org) on the landing page and blog posts. When you
+  change a post, set `updated: YYYY-MM-DD` in its front matter: it's the
+  `lastmod` in the sitemap.
 - **With `RDESK_SITE_URL` set at build time**, the build adds `sitemap.xml`,
   `robots.txt` (which points to the sitemap and keeps crawlers out of `/api/`,
   `/c/`, `/s/` and `/invite/`) and canonical links.
@@ -24,7 +33,7 @@ last one. None of them is secret: every one ends up in public pages.
 
 | Variable | Value | Used for |
 |---|---|---|
-| `RDESK_SITE_URL` | `https://rdesk.example.com` (no trailing slash) | sitemap, robots.txt, canonical links |
+| `RDESK_SITE_URL` | `https://rdesk.example.com` (no trailing slash) | sitemap, robots.txt, canonical links, landing page HTML |
 | `RDESK_GOOGLE_SITE_VERIFICATION` | the `content` value of Search Console's HTML tag | verifying the site in Google |
 | `RDESK_BING_SITE_VERIFICATION` | the `content` value of Bing's `msvalidate.01` tag | verifying the site in Bing |
 | `RDESK_INDEXNOW_KEY` | any 8 to 128 letters, digits or dashes, e.g. `openssl rand -hex 16` | IndexNow, below |

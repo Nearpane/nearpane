@@ -55,10 +55,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Marked } from 'marked';
 import type { Plugin } from 'vite';
-import { SCENES, type Scene } from './art.ts';
+import { SCENES } from './art.ts';
 import { HELP, helpPages } from './help.ts';
 import { pricingBody, pricingMeta } from './pricing.ts';
-import { ARROW, blogPath as base, esc, frontMatter, helpPath, type Lang, LANGS, picture, pricingPath, REPO, ru2, typesetRu } from './shared.ts';
+import { alternateLinks, ARROW, blogPath as base, esc, frontMatter, helpPath, HREFLANG as TAG, jsonLd, landingPath, type Lang, LANGS, picture, pricingPath, REPO, ru2, type SOCIAL, socialImage, typesetRu } from './shared.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const POSTS = join(here, 'posts');
@@ -104,7 +104,6 @@ const LEGAL_PAGES = ['terms', 'privacy', 'refunds'] as const;
 const legalPath = (name: string) => `/legal/${name}/`;
 
 type Category = 'launch' | 'guide' | 'story';
-const TAG: Record<Lang, string> = { en: 'en', zh: 'zh-Hans', ru: 'ru' };
 const LABEL: Record<Lang, string> = { en: 'EN', zh: '中文', ru: 'RU' };
 
 interface Post {
@@ -114,7 +113,9 @@ interface Post {
   description: string;
   date: string;
   category: Category;
-  cover: Scene;
+  /** When the text last changed: `updated` in the front matter, else the date. */
+  updated: string;
+  cover: (typeof SCENES)[number];
   minutes: number;
   toc: { id: string; text: string }[];
   html: string;
@@ -196,6 +197,7 @@ function readPosts(): Post[] {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(meta.date)) throw new Error(`blog/posts/${file}: date must be YYYY-MM-DD`);
     if (!(meta.category in UI.en.cat)) throw new Error(`blog/posts/${file}: category must be ${Object.keys(UI.en.cat).join(' or ')}`);
     if (!(SCENES as readonly string[]).includes(meta.cover)) throw new Error(`blog/posts/${file}: cover must be one of ${SCENES.join(', ')}`);
+    if (meta.updated && !/^\d{4}-\d{2}-\d{2}$/.test(meta.updated)) throw new Error(`blog/posts/${file}: updated must be YYYY-MM-DD`);
 
     const lang = m[2] as Lang;
     const toc: Post['toc'] = [];
@@ -223,7 +225,8 @@ function readPosts(): Post[] {
       description: lang === 'ru' ? ru2(meta.description) : meta.description,
       date: meta.date,
       category: meta.category as Category,
-      cover: meta.cover as Scene,
+      updated: meta.updated ?? meta.date,
+      cover: meta.cover as Post['cover'],
       minutes: minutes(lang, html),
       toc,
       html,
@@ -233,7 +236,7 @@ function readPosts(): Post[] {
   return posts.sort((a, b) => b.date.localeCompare(a.date) || Number(b.category === 'launch') - Number(a.category === 'launch'));
 }
 
-const logo = () => `<a class="logo" href="/" aria-label="Tabdoor"><i aria-hidden="true">›</i>Tabdoor</a>`;
+const logo = (lang: Lang) => `<a class="logo" href="${operator() ? landingPath(lang) : '/'}" aria-label="Tabdoor"><i aria-hidden="true">›</i>Tabdoor</a>`;
 const mark = (cls: string) => `<i class="${cls}" aria-hidden="true">›</i>`;
 const RSS_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.4" fill="currentColor"/></svg>`;
 /** The cover: the post's illustration on its tint. Sizes: lead (the listing's top post), card, hero (the article) or thumb. */
@@ -241,7 +244,7 @@ const cover = (p: Post, size: 'lead' | 'card' | 'hero' | 'thumb') => picture(p.c
 
 type Section = 'blog' | 'pricing' | 'help';
 
-function page(opts: { lang: Lang; path: string; section?: Section; css?: string; title: string; description: string; alternates: { lang: Lang; path: string }[]; site: string; body: string; type: 'article' | 'website' }) {
+function page(opts: { lang: Lang; path: string; section?: Section; css?: string; title: string; description: string; alternates: { lang: Lang; path: string }[]; site: string; body: string; type: 'article' | 'website'; image?: (typeof SOCIAL)[number]; data?: object }) {
   const ui = UI[opts.lang];
   const hosted = operator() !== null;
   const abs = (p: string) => (opts.site ? opts.site + p : p);
@@ -256,7 +259,7 @@ function page(opts: { lang: Lang; path: string; section?: Section; css?: string;
   const sections: [Section, string, string][] = [['pricing', pricingPath(opts.lang), ui.pricing], ['help', helpPath(opts.lang), ui.help], ['blog', base(opts.lang), ui.blog]];
   // The open-source build has no landing page, prices or blog to link to.
   const links = (header: boolean) =>
-    (hosted ? `<a href="/#features">${ui.features}</a><a href="/#speed">${ui.speed}</a>` : '') +
+    (hosted ? `<a href="${landingPath(opts.lang)}#features">${ui.features}</a><a href="${landingPath(opts.lang)}#speed">${ui.speed}</a>` : '') +
     sections
       .filter(([id]) => hosted || id === 'help')
       .map(([id, path, label]) => `<a href="${path}"${header && opts.section === id ? ' class="on"' : ''}${header && opts.path === path ? ' aria-current="page"' : ''}>${label}</a>`)
@@ -275,9 +278,10 @@ function page(opts: { lang: Lang; path: string; section?: Section; css?: string;
     `<meta property="og:description" content="${esc(opts.description)}">`,
     `<meta property="og:site_name" content="Tabdoor">`,
     `<meta property="og:locale" content="${{ en: 'en_US', zh: 'zh_CN', ru: 'ru_RU' }[opts.lang]}">`,
-    `<meta name="twitter:card" content="summary">`,
+    ...socialImage(opts.image ?? 'launch', opts.site),
     ...(opts.site ? [`<link rel="canonical" href="${abs(opts.path)}">`, `<meta property="og:url" content="${abs(opts.path)}">`] : []),
-    ...opts.alternates.map((a) => `<link rel="alternate" hreflang="${TAG[a.lang]}" href="${abs(a.path)}">`),
+    ...alternateLinks(opts.alternates, opts.site),
+    ...(opts.data ? [jsonLd(opts.data)] : []),
     ...(hosted ? [`<link rel="alternate" type="application/rss+xml" title="${esc(ui.blogTitle)}" href="${base(opts.lang)}feed.xml">`] : []),
     `<style>${fontFaces}\n${['blog.css', ...(opts.css ? [opts.css] : [])].map((f) => readFileSync(join(here, f), 'utf8')).join('\n')}</style>`,
   ];
@@ -289,7 +293,7 @@ ${head.join('\n')}
 <body>
 <header class="top">
   <div class="wrap">
-    ${logo()}
+    ${logo(opts.lang)}
     <nav class="nav" aria-label="${ui.sections}">${links(true)}</nav>
     <div class="actions">
       <a class="btn sm ghost gh" href="${REPO}">★ GitHub</a>
@@ -300,7 +304,7 @@ ${head.join('\n')}
 </header>
 ${opts.body}
 <footer class="wrap foot">
-  ${logo()}
+  ${logo(opts.lang)}
   <span>${ui.footer}</span>
   <nav aria-label="${ui.footerLinks}">${links(false)}<a href="${REPO}">GitHub</a>${hosted ? LEGAL_PAGES.map((n) => `<a href="${legalPath(n)}">${ui[n]}</a>`).join('') : ''}</nav>
   ${langSeg}
@@ -341,7 +345,7 @@ ${cards}
 </div>
 </section>
 <section class="wrap">
-  <div class="final"><span class="ring" aria-hidden="true"></span><h2 class="h">${ui.finalA}<br>${ui.finalB}</h2><div><a class="btn ink big" href="/#start">${ui.start}</a><a class="btn outline big" href="${REPO}">${ui.github}</a></div></div>
+  <div class="final"><span class="ring" aria-hidden="true"></span><h2 class="h">${ui.finalA}<br>${ui.finalB}</h2><div><a class="btn ink big" href="${landingPath(lang)}#start">${ui.start}</a><a class="btn outline big" href="${REPO}">${ui.github}</a></div></div>
 </section>
 </main>`;
 }
@@ -369,13 +373,28 @@ function article(p: Post, next: Post | undefined, site: string) {
   ${toc}
   <article>
     <div class="prose">${p.html}</div>
-    <aside class="cta"><div><span class="h">${ui.ctaT}</span><span>${ui.ctaD}</span></div><a class="btn go big" href="/#start">${ui.start}</a></aside>
+    <aside class="cta"><div><span class="h">${ui.ctaT}</span><span>${ui.ctaD}</span></div><a class="btn go big" href="${landingPath(p.lang)}#start">${ui.start}</a></aside>
   </article>
   <aside class="share"><span>${ui.share}</span>${copy}${shareX}</aside>
 </div>
 ${nextCard}
 </main>`;
 }
+
+/** The post for search engines (schema.org). */
+const articleData = (p: Post, site: string) => ({
+  '@context': 'https://schema.org',
+  '@type': 'BlogPosting',
+  headline: p.title.replace(/\u00a0/g, ' '),
+  description: p.description.replace(/\u00a0/g, ' '),
+  image: `${site}/og/${p.cover}.png`,
+  datePublished: p.date,
+  dateModified: p.updated,
+  inLanguage: TAG[p.lang],
+  mainEntityOfPage: site + postPath(p),
+  author: { '@type': 'Organization', name: 'Tabdoor', url: `${site}/` },
+  publisher: { '@type': 'Organization', name: 'Tabdoor', url: `${site}/`, logo: `${site}/icon-512.png` },
+});
 
 /** A legal page (legal/<name>.md) with the operator's details filled in. */
 function legalPage(name: string, op: Operator, site: string) {
@@ -418,14 +437,14 @@ function build(site: string): Map<string, string | Buffer> {
   const help = helpPages(LANGS, op !== null, site);
   for (const h of help) {
     const path = helpPath(h.lang, h.topic);
-    out.set(`${path.slice(1)}index.html`, page({ lang: h.lang, path, section: 'help', css: 'pages.css', title: h.title.replace(/\u00a0/g, ' '), description: h.description.replace(/\u00a0/g, ' '), alternates: LANGS.map((l) => ({ lang: l, path: helpPath(l, h.topic) })), site, body: h.body, type: 'website' }));
+    out.set(`${path.slice(1)}index.html`, page({ lang: h.lang, path, section: 'help', css: 'pages.css', title: h.title.replace(/\u00a0/g, ' '), description: h.description.replace(/\u00a0/g, ' '), alternates: LANGS.map((l) => ({ lang: l, path: helpPath(l, h.topic) })), site, body: h.body, type: 'website', image: 'help' }));
   }
   if (!op) return out;
 
   const posts = readPosts();
   for (const lang of LANGS) {
     const path = pricingPath(lang);
-    out.set(`${path.slice(1)}index.html`, page({ lang, path, section: 'pricing', css: 'pages.css', ...pricingMeta(lang), alternates: LANGS.map((l) => ({ lang: l, path: pricingPath(l) })), site, body: pricingBody(lang), type: 'website' }));
+    out.set(`${path.slice(1)}index.html`, page({ lang, path, section: 'pricing', css: 'pages.css', ...pricingMeta(lang), alternates: LANGS.map((l) => ({ lang: l, path: pricingPath(l) })), site, body: pricingBody(lang), type: 'website', image: 'pricing' }));
   }
   for (const n of LEGAL_PAGES) out.set(`${legalPath(n).slice(1)}index.html`, legalPage(n, op, site));
 
@@ -434,7 +453,7 @@ function build(site: string): Map<string, string | Buffer> {
     const mine = posts.filter((q) => q.lang === p.lang);
     const i = mine.indexOf(p);
     const next = mine[i + 1] ?? (i > 0 ? mine[0] : undefined);
-    out.set(`${postPath(p).slice(1)}index.html`, page({ lang: p.lang, path: postPath(p), section: 'blog', title: `${p.title.replace(/ /g, ' ')} · Tabdoor`, description: p.description.replace(/ /g, ' '), alternates, site, body: article(p, next, site), type: 'article' }));
+    out.set(`${postPath(p).slice(1)}index.html`, page({ lang: p.lang, path: postPath(p), section: 'blog', title: `${p.title.replace(/ /g, ' ')} · Tabdoor`, description: p.description.replace(/ /g, ' '), alternates, site, body: article(p, next, site), type: 'article', image: p.cover, data: site ? articleData(p, site) : undefined }));
   }
 
   for (const lang of LANGS) {
@@ -450,8 +469,10 @@ function build(site: string): Map<string, string | Buffer> {
   }
 
   if (site) {
-    const urls = ['/', ...LANGS.map(pricingPath), ...help.map((h) => helpPath(h.lang, h.topic)), ...LANGS.map(base), ...posts.map(postPath), ...LEGAL_PAGES.map(legalPath)];
-    out.set('sitemap.xml', `<?xml version="1.0" encoding="utf-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `<url><loc>${site}${u}</loc></url>`).join('\n')}\n</urlset>\n`);
+    const urls = [...LANGS.map(landingPath), ...LANGS.map(pricingPath), ...help.map((h) => helpPath(h.lang, h.topic)), ...LANGS.map(base), ...posts.map(postPath), ...LEGAL_PAGES.map(legalPath)];
+    // Only where the date is known: search engines stop trusting a lastmod that changes with every build.
+    const updated = new Map(posts.map((p) => [postPath(p), p.updated]));
+    out.set('sitemap.xml', `<?xml version="1.0" encoding="utf-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `<url><loc>${site}${u}</loc>${updated.has(u) ? `<lastmod>${updated.get(u)}</lastmod>` : ''}</url>`).join('\n')}\n</urlset>\n`);
     out.set('robots.txt', `User-agent: *\nDisallow: /api/\nDisallow: /c/\nDisallow: /s/\nDisallow: /invite/\nSitemap: ${site}/sitemap.xml\n`);
   }
   const indexNow = env('RDESK_INDEXNOW_KEY');
@@ -467,7 +488,7 @@ export function blog(): Plugin {
   return {
     name: 'rdesk-blog',
     // A hosted build (src/lib/hosted.ts): the landing page, prices and links to the legal pages.
-    config: () => ({ define: { __RDESK_HOSTED__: JSON.stringify(operator() !== null) } }),
+    config: () => ({ define: { __RDESK_HOSTED__: JSON.stringify(operator() !== null), __RDESK_SITE_URL__: JSON.stringify(site) } }),
     configureServer(server) {
       server.watcher.add(here);
       server.watcher.add(LEGAL);

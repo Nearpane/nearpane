@@ -23,6 +23,7 @@ use crate::display;
 use crate::platform::Desktop;
 use crate::input::InputEvent;
 use crate::rate;
+use crate::turns::Forwarder;
 use crate::Ctl;
 
 mod annexb;
@@ -144,11 +145,10 @@ pub struct Links {
     /// Current remote cursor shape message, sent when a channel opens.
     pub cursor: crate::cursor::Latest,
     pub gates: Arc<Gates>,
+    /// The service's own CA (PEM), if any; its relays may use it too.
+    pub ca_cert: Option<String>,
     /// The stream all peers share, while any is up.
     pub stream: Arc<Mutex<Weak<Stream>>>,
-    /// Which certificates to trust, for relays reached over TLS (str0m;
-    /// webrtcbin uses the system's).
-    pub tls: Arc<rustls::ClientConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -324,7 +324,10 @@ impl Stream {
             })?;
         }
 
-        pipeline.set_state(gst::State::Playing)?;
+        if let Err(e) = pipeline.set_state(gst::State::Playing) {
+            stop(&pipeline);
+            return Err(e.into());
+        }
         let enc = pipeline.by_name("enc").context("encoder missing")?;
         let fps_caps = pipeline.by_name("fps").context("fps capsfilter missing")?;
         let fast_fps = opts.desktop.refresh_rate().map_or(opts.fast_fps, |hz| opts.fast_fps.min(hz)).max(opts.fps);
@@ -358,11 +361,24 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        if let Some(bus) = self.pipeline.bus() {
-            bus.set_flushing(true); // unblocks the bus thread
-        }
-        let _ = self.pipeline.set_state(gst::State::Null);
+        stop(&self.pipeline);
         tracing::info!("stream stopped");
+    }
+}
+
+/// Stop a stream's pipeline, and the thread reading its bus.
+fn stop(pipeline: &gst::Pipeline) {
+    let bus = pipeline.bus();
+    // Errors from here on are of its stopping: nobody needs them.
+    if let Some(bus) = &bus {
+        bus.set_flushing(true);
+    }
+    let _ = pipeline.set_state(gst::State::Null);
+    // Flushing doesn't wake a thread waiting for a message; a message does.
+    // Only now: stopping throws away what is on the bus.
+    if let Some(bus) = &bus {
+        bus.set_flushing(false);
+        let _ = bus.post(gst::message::Eos::new());
     }
 }
 
@@ -380,6 +396,8 @@ struct GstPeer {
     /// The tees' pads feeding this peer.
     taps: Vec<(gst::Element, gst::Pad)>,
     chans: Channels<DataChan>,
+    /// Its way to `turns:` relays.
+    _turns: Vec<Forwarder>,
     // Last: dropped after this peer has let go of it.
     stream: Arc<Stream>,
 }
@@ -394,7 +412,7 @@ impl GstPeer {
         // otherwise take the whole (live) pipeline back to PAUSED, and the
         // stream would stop for everyone when a second browser joins.
         webrtc.set_property("async-handling", true);
-        configure_ice(&webrtc, ice);
+        let turns = configure_ice(&webrtc, ice, links.ca_cert.as_deref());
         replace_lost_picture(&webrtc, &stream, sid);
 
         // Set up apart from the running pipeline, then added and linked once
@@ -502,7 +520,7 @@ impl GstPeer {
             });
         }
 
-        let mut peer = Self { sid: sid.to_string(), webrtc: webrtc.clone(), branch: Vec::new(), taps: Vec::new(), chans, stream: stream.clone() };
+        let mut peer = Self { sid: sid.to_string(), webrtc: webrtc.clone(), branch: Vec::new(), taps: Vec::new(), chans, _turns: turns, stream: stream.clone() };
         // From here on, dropping `peer` takes it all apart again.
         let pipeline = &stream.pipeline;
         pipeline.add(&webrtc)?;
@@ -1615,8 +1633,11 @@ fn same_pixels(a: &gst::BufferRef, b: &gst::BufferRef) -> bool {
 }
 
 /// Map browser-style ICE servers onto webrtcbin's stun-server / add-turn-server.
-fn configure_ice(webrtc: &gst::Element, servers: &[IceServer]) {
+/// `turns:` relays go through the returned forwarders, which must live as long
+/// as the webrtcbin (see `turns.rs`). Needs a tokio runtime.
+fn configure_ice(webrtc: &gst::Element, servers: &[IceServer], ca_cert: Option<&str>) -> Vec<Forwarder> {
     let mut stun_set = false;
+    let mut forwarders = Vec::new();
     for s in servers {
         let urls = match &s.urls {
             Urls::One(u) => vec![u.clone()],
@@ -1630,13 +1651,30 @@ fn configure_ice(webrtc: &gst::Element, servers: &[IceServer]) {
                 }
             } else if let Some((scheme, rest)) = url.split_once(':').filter(|(s, _)| *s == "turn" || *s == "turns") {
                 let (Some(user), Some(pass)) = (&s.username, &s.credential) else { continue };
-                let uri = format!("{scheme}://{}:{}@{rest}", pct(user), pct(pass));
+                let relay = if scheme == "turns" {
+                    match crate::tls::client_config(ca_cert).and_then(|tls| Forwarder::start(rest, tls)) {
+                        Ok(f) => {
+                            let relay = format!("{}?transport=tcp", f.addr());
+                            forwarders.push(f);
+                            relay
+                        }
+                        // Not without TLS instead: that isn't what was asked for.
+                        Err(e) => {
+                            tracing::warn!("TURN server {url} left out: {e:#}");
+                            continue;
+                        }
+                    }
+                } else {
+                    rest.to_string()
+                };
+                let uri = format!("turn://{}:{}@{relay}", pct(user), pct(pass));
                 if !webrtc.emit_by_name::<bool>("add-turn-server", &[&uri]) {
-                    tracing::warn!("webrtcbin rejected TURN server {scheme}:{rest}");
+                    tracing::warn!("webrtcbin rejected TURN server {url}");
                 }
             }
         }
     }
+    forwarders
 }
 
 /// Percent-encode for URI userinfo (TURN REST usernames contain ':').
@@ -1647,6 +1685,136 @@ fn pct(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod stream_tests {
+    use super::*;
+    use crate::platform::CursorImage;
+
+    /// A screen without a desktop, for the stream alone.
+    struct Bars(&'static str);
+
+    impl Desktop for Bars {
+        fn describe(&self) -> String {
+            "test bars".into()
+        }
+        fn capture_source(&self) -> String {
+            self.0.into()
+        }
+        fn screen_size(&self) -> Result<(u32, u32)> {
+            Ok((320, 240))
+        }
+        fn resize(&self, w: u32, h: u32) -> Result<(u32, u32)> {
+            Ok((w, h))
+        }
+        fn spawn_input(&self) -> Result<Sender<InputEvent>> {
+            bail!("none")
+        }
+        fn watch_cursor(&self, _: &mut dyn FnMut(CursorImage)) -> Result<()> {
+            Ok(())
+        }
+        fn watch_clipboard(&self, _: &mut dyn FnMut()) -> Result<()> {
+            Ok(())
+        }
+        fn set_clipboard_files(&self, _: &[std::path::PathBuf]) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn opts(source: &'static str) -> MediaOpts {
+        MediaOpts {
+            desktop: Arc::new(Bars(source)),
+            encoder: Encoder::Software,
+            fps: 30,
+            bitrate_kbps: 2000,
+            fast_fps: 30,
+            fast_bitrate_kbps: 2000,
+            allow_resize: false,
+            transport: Transport::Webrtcbin,
+        }
+    }
+
+    fn links() -> (Links, tokio::sync::mpsc::UnboundedReceiver<Ctl>) {
+        let (ctl, told) = tokio::sync::mpsc::unbounded_channel();
+        let links = Links {
+            key: Arc::default(),
+            ws: tokio::sync::mpsc::unbounded_channel().0,
+            ctl,
+            clip: std::sync::mpsc::channel().0,
+            room: Arc::new(Room::new(std::sync::mpsc::channel().0)),
+            cursor: Arc::default(),
+            gates: Arc::new(Gates::new(false)),
+            stream: Arc::default(),
+            ca_cert: None,
+        };
+        (links, told)
+    }
+
+    /// Waits for a stream's own threads to be gone: how many are left.
+    fn threads_left() -> usize {
+        let count = || crate::platform::threads_named("gst-bus") + crate::platform::threads_named("rate");
+        for _ in 0..50 {
+            if count() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        count()
+    }
+
+    // One test: it counts threads by name, in the whole process.
+    #[test]
+    fn a_stopped_stream_leaves_no_threads() {
+        gst::init().unwrap();
+        if gst::ElementFactory::find("x264enc").is_none() && gst::ElementFactory::find("openh264enc").is_none() {
+            eprintln!("skipped: no software encoder here");
+            return;
+        }
+        let (links, mut told) = links();
+        for _ in 0..3 {
+            let s = Stream::shared(&opts("videotestsrc name=src is-live=true"), &links).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert_eq!(crate::platform::threads_named("gst-bus"), 1);
+            drop(s);
+        }
+        assert_eq!(threads_left(), 0);
+        // The same with a browser on str0m. Its own threads all hold `links`;
+        // other tests have threads of those names too.
+        for _ in 0..3 {
+            let p = start_peer(Transport::Str0m, "s", &opts("videotestsrc name=src is-live=true"), &[], &links).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert_eq!(crate::platform::threads_named("gst-bus"), 1);
+            assert!(Arc::strong_count(&links.key) > 1);
+            drop(p);
+        }
+        assert_eq!(threads_left(), 0);
+        for _ in 0..50 {
+            if Arc::strong_count(&links.key) == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(Arc::strong_count(&links.key), 1, "a browser's thread is still there");
+        assert!(told.try_recv().is_err(), "stopping isn't a failure");
+
+        // Errors still get through, and stopping after one is fine too.
+        let s = Stream::shared(&opts("videotestsrc name=src is-live=true"), &links).unwrap();
+        gst::element_error!(s.pipeline.by_name("src").unwrap(), gst::ResourceError::Read, ["gone"]);
+        let mut failed = None;
+        for _ in 0..50 {
+            failed = told.try_recv().ok();
+            if failed.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(matches!(failed, Some(Ctl::StreamFailed { capture: true, .. })));
+        drop(s);
+        // A screen that can't be captured: the stream doesn't even start.
+        assert!(Stream::shared(&opts("filesrc name=src location=/nonexistent"), &links).is_err());
+        assert_eq!(threads_left(), 0);
+    }
 }
 
 #[cfg(test)]
@@ -1663,6 +1831,93 @@ mod view_tests {
         assert_eq!(p(Picture::Sharp, Some(24)).apply(30, 4000, 60), (24, 4000));
         assert_eq!(p(Picture::Balanced, Some(120)).apply(30, 4000, 60), (60, 4000));
         assert_eq!(p(Picture::Balanced, Some(1)).apply(30, 4000, 60), (5, 4000));
+    }
+}
+
+/// What webrtcbin really sends to relays.
+#[cfg(test)]
+mod relay_tests {
+    use super::*;
+    use crate::turns::testing::{Certs, TlsRelay};
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+
+    /// A TURN Allocate request without credentials, as every client starts.
+    fn is_allocate(m: &[u8]) -> bool {
+        m[..2] == [0, 3] && m[4..8] == [0x21, 0x12, 0xa4, 0x42]
+    }
+
+    fn servers(url: &str) -> Vec<IceServer> {
+        serde_json::from_value(json!([{ "urls": [url], "username": "1:a", "credential": "b" }])).unwrap()
+    }
+
+    /// A webrtcbin looking for its candidates; None where it isn't installed.
+    fn gathering(url: &str, ca: Option<&str>) -> Option<(gst::Pipeline, Vec<Forwarder>)> {
+        gst::init().unwrap();
+        if gst::ElementFactory::find("webrtcbin").is_none() || gst::ElementFactory::find("nicesrc").is_none() {
+            eprintln!("skipped: no webrtcbin or libnice here");
+            return None;
+        }
+        let pipeline = gst::Pipeline::new();
+        let webrtc = gst::ElementFactory::make("webrtcbin").build().unwrap();
+        let forwarders = configure_ice(&webrtc, &servers(url), ca);
+        pipeline.add(&webrtc).unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        webrtc.emit_by_name::<WebRTCDataChannel>("create-data-channel", &[&"x", &None::<gst::Structure>]);
+        let w = webrtc.clone();
+        let made = gst::Promise::with_change_func(move |reply| {
+            let offer = reply.unwrap().unwrap().value("offer").unwrap().get::<WebRTCSessionDescription>().unwrap();
+            w.emit_by_name::<()>("set-local-description", &[&offer, &None::<gst::Promise>]);
+        });
+        webrtc.emit_by_name::<()>("create-offer", &[&None::<gst::Structure>, &made]);
+        Some((pipeline, forwarders))
+    }
+
+    async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(15), f).await.expect("nothing came")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn turns_relays_get_real_tls() {
+        let certs = Certs::new("localhost");
+        let relay = TlsRelay::bind(&certs).await;
+        let Some((pipeline, forwarders)) = gathering(&format!("turns:localhost:{}?transport=tcp", relay.port), Some(&certs.ca)) else { return };
+        assert_eq!(forwarders.len(), 1);
+        let (hello, tls) = within(relay.accept()).await;
+        assert_eq!((hello[0], hello[1], hello[5]), (0x16, 3, 1), "not a TLS ClientHello: {hello:02x?}");
+        let mut first = [0; 20];
+        within(tls.unwrap().read_exact(&mut first)).await.unwrap();
+        assert!(is_allocate(&first), "{first:02x?}");
+        pipeline.set_state(gst::State::Null).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn turn_relays_are_asked_directly() {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let Some((pipeline, forwarders)) = gathering(&format!("turn:127.0.0.1:{}?transport=tcp", tcp.local_addr().unwrap().port()), None) else { return };
+        assert!(forwarders.is_empty());
+        let mut first = [0; 20];
+        within(async { tcp.accept().await.unwrap().0.read_exact(&mut first).await }).await.unwrap();
+        assert!(is_allocate(&first), "{first:02x?}");
+        pipeline.set_state(gst::State::Null).unwrap();
+
+        // libnice sends UDP from this machine's addresses, and those don't
+        // reach loopback, nor always a container bridge's address: the relay
+        // gets the one this machine goes out with. Connecting sends nothing.
+        let out = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        if out.connect("192.0.2.1:9").is_err() {
+            eprintln!("no UDP: this machine has no way out over IPv4");
+            return;
+        }
+        let ip = out.local_addr().unwrap().ip();
+        let udp = tokio::net::UdpSocket::bind((ip, 0)).await.unwrap();
+        let (pipeline, forwarders) = gathering(&format!("turn:{ip}:{}?transport=udp", udp.local_addr().unwrap().port()), None).unwrap();
+        assert!(forwarders.is_empty());
+        // Room for all of it: Windows fails the read otherwise.
+        let mut packet = [0; 1500];
+        let (n, _) = within(udp.recv_from(&mut packet)).await.unwrap();
+        assert!(n >= 20 && is_allocate(&packet), "{:02x?}", &packet[..n]);
+        pipeline.set_state(gst::State::Null).unwrap();
     }
 }
 

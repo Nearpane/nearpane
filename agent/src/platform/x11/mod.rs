@@ -61,8 +61,33 @@ fn survive_xlib_errors() {
     }
 }
 
+/// Whether there's a PulseAudio server to record from. A `pulsesrc` that can't
+/// reach one never cleans up: its thread and two files stay, each time it is
+/// tried. `pulsesink` looks for the server the same way, and does clean up;
+/// nothing is played.
+fn sound_server_answers(server: Option<&str>) -> bool {
+    use gst::prelude::*;
+    let Ok(sink) = gst::ElementFactory::make("pulsesink").build() else { return false };
+    if let Some(server) = server {
+        sink.set_property("server", server);
+    }
+    let answers = sink.set_state(gst::State::Ready).is_ok();
+    let _ = sink.set_state(gst::State::Null);
+    answers
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_sound_server_leaves_no_threads() {
+        gst::init().unwrap();
+        for _ in 0..3 {
+            assert!(!super::sound_server_answers(Some("unix:/nonexistent")));
+        }
+        // PulseAudio's name for its thread, cut to 15 letters by the system.
+        assert_eq!(crate::platform::threads_named("threaded-ml"), 0);
+    }
+
     /// Needs an X server: `DISPLAY=:0 cargo test -- --ignored xlib_errors`.
     #[test]
     #[ignore]
@@ -106,12 +131,15 @@ impl Desktop for X11Desktop {
         // What the user's PulseAudio (or PipeWire) plays: the default output's
         // monitor. A system service has no XDG_RUNTIME_DIR, so name the socket.
         let mut src = "pulsesrc device=@DEFAULT_MONITOR@ provide-clock=false".to_string();
+        let mut server = None;
         if std::env::var_os("PULSE_SERVER").is_none() && std::env::var_os("XDG_RUNTIME_DIR").is_none() {
             use std::os::unix::fs::MetadataExt;
             let uid = std::fs::metadata("/proc/self").ok()?.uid();
-            src.push_str(&format!(" server=unix:/run/user/{uid}/pulse/native"));
+            let socket = format!("unix:/run/user/{uid}/pulse/native");
+            src.push_str(&format!(" server={socket}"));
+            server = Some(socket);
         }
-        Some(src)
+        sound_server_answers(server.as_deref()).then_some(src)
     }
 
     fn screen_size(&self) -> Result<(u32, u32)> {

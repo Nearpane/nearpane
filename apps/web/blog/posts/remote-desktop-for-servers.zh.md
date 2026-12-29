@@ -2,6 +2,7 @@
 title: VNC、RDP、远程协助软件还是 Tabdoor：服务器该用哪个
 description: 看 Linux 服务器屏幕的四种办法，老老实实比一比：各自需要什么、擅长什么，Tabdoor 适合哪里，以及它暂时还做不到什么。
 date: 2026-12-10
+updated: 2026-12-29
 category: guide
 cover: compare
 ---
@@ -49,7 +50,7 @@ Tabdoor 就是为服务器这个场景做的。在机器上装一个 agent，它
 
 与其装完才发现，不如现在就知道：
 
-- **Linux 需要 X11。** 暂不支持 Wayland 和 macOS 机器。另外也有 Windows 版 agent。
+- **Linux 需要 X11。** 暂不支持 Wayland。Windows 也能用；macOS（Apple 芯片）只有早期版本，需要手动安装。
 - **有些网络会阻断直连。** 这时 Tabdoor 会告诉你原因和需要调整的地方。面向这类网络的中继包含在付费套餐里。
 - **同一时间只有一个人控制。** 一台桌面最多可以有 5 个浏览器同时观看，再多就不行了。
 

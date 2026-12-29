@@ -20,8 +20,19 @@ export const LANG_NAME: Record<Lang, string> = { en: 'English', zh: '简体中�
 const KEY = 'rdesk.lang';
 const isLang = (v: unknown): v is Lang => typeof v === 'string' && (LANGS as readonly string[]).includes(v);
 
-/** ?lang=, then the last choice, then the browser's languages, then English. */
+/** The landing page's language when its address has one: /zh/ and /ru/ (English is at /). */
+export function pathLang(path: string): Lang | null {
+  const m = /^\/(zh|ru)\/?$/.exec(path);
+  return m ? (m[1] as Lang) : null;
+}
+
+/** The landing page's address in a language. */
+export const landingPath = (lang: Lang) => (lang === 'en' ? '/' : `/${lang}/`);
+
+/** The address's own language, then ?lang=, then the last choice, then the browser's languages, then English. */
 export function initialLang(): Lang {
+  const p = pathLang(location.pathname);
+  if (p) return p;
   const q = new URLSearchParams(location.search).get('lang');
   if (isLang(q)) return q;
   try {
@@ -49,11 +60,16 @@ export function getLang(): Lang {
   return current;
 }
 
-/** Switch the whole app, and remember the choice. */
-export function setLang(lang: Lang) {
+/** For rendering without a browser (src/prerender.tsx), where there's nothing to detect. */
+export function presetLang(lang: Lang) {
+  current = lang;
+}
+
+/** Switch the whole app, and remember the choice unless told not to. */
+export function setLang(lang: Lang, remember = true) {
   current = lang;
   try {
-    localStorage.setItem(KEY, lang);
+    if (remember) localStorage.setItem(KEY, lang);
   } catch {
     // storage blocked
   }
@@ -67,7 +83,7 @@ const subscribe = (l: () => void) => {
 };
 
 /** The current language; re-renders when it changes. */
-export const useCurrentLang = () => useSyncExternalStore(subscribe, getLang);
+export const useCurrentLang = () => useSyncExternalStore(subscribe, getLang, getLang);
 
 export type Vars = Record<string, string | number>;
 export type Translate<K extends string> = (k: K, vars?: Vars) => string;

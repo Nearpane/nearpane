@@ -30,6 +30,7 @@ mod rtc;
 mod status;
 mod tls;
 mod tray;
+mod turns;
 mod update;
 
 use anyhow::{Context, Result};
@@ -515,7 +516,6 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str,
     let gates = Arc::new(media::Gates::new(opts.allow_resize));
     let room: Arc<collab::Room> = Arc::new(collab::Room::new(opts.desktop.spawn_input()?));
     let stream: Arc<Mutex<std::sync::Weak<media::Stream>>> = Arc::default();
-    let relay_tls = tls::client_config(cfg.ca_cert.as_deref()).context("CA certificate in the config")?;
     // What's copied on the remote goes to whoever controls it.
     let clip = {
         let room = room.clone();
@@ -638,8 +638,8 @@ async fn run(mut cfg: Config, cfg_path: PathBuf, opts: MediaOpts, profile: &str,
             room: room.clone(),
             cursor: cursor.clone(),
             gates: gates.clone(),
+            ca_cert: cfg.ca_cert.clone(),
             stream: stream.clone(),
-            tls: relay_tls.clone(),
         };
         let mut agent = Agent {
             opts: current_opts.clone(),
