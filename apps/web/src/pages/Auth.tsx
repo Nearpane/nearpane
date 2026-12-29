@@ -44,7 +44,6 @@ export const AUTH_EN = {
   'signup.busy': 'Creating your account…',
   'signup.switchText': 'Have an account?',
   'signup.switchLink': 'Log in',
-  back: 'Back to site',
   email: 'Email',
   password: 'Password',
   cantLogin: 'Can’t log in?',
@@ -92,7 +91,6 @@ export const AUTH_ZH: Partial<Record<AuthKey, string>> = {
   'signup.busy': '正在创建账号…',
   'signup.switchText': '已有账号？',
   'signup.switchLink': '登录',
-  back: '返回首页',
   email: '邮箱',
   password: '密码',
   cantLogin: '登录不了？',
@@ -139,7 +137,6 @@ export const AUTH_RU: Partial<Record<AuthKey, string>> = {
   'signup.busy': 'Создаём аккаунт…',
   'signup.switchText': 'Уже есть аккаунт?',
   'signup.switchLink': 'Войти',
-  back: 'На сайт',
   email: 'Email',
   password: 'Пароль',
   cantLogin: 'Не получается войти?',
@@ -280,8 +277,7 @@ export default function Auth({ mode }: { mode: 'login' | 'signup' }) {
   return (
     <div className="flex min-h-svh gap-3.5 bg-background lg:p-3.5">
     <div className="flex min-w-0 flex-1 flex-col px-5 pt-4 pb-5 sm:px-10 sm:py-6">
-      {/* Without a landing page, `/` leads back here. */}
-      <PublicHeader lang={lang} setLang={setLang} back={HOSTED ? { to: '/', label: t('back') } : undefined} />
+      <PublicHeader lang={lang} setLang={setLang} />
 
       <form onSubmit={submit} noValidate className="mx-auto flex w-full max-w-[400px] flex-1 flex-col sm:justify-center sm:py-12">
         <div className="grid flex-1 content-center gap-6 py-8 sm:flex-none sm:py-0">

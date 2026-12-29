@@ -135,7 +135,7 @@ function Shell({ lang, setLang, t, title, h1, h2, lede, children }: { lang: Lang
   }, [title]);
   return (
     <div className="flex min-h-svh flex-col bg-background px-5 pt-4 pb-5 sm:px-10 sm:py-6">
-      <PublicHeader lang={lang} setLang={setLang} back={{ to: '/login', label: t('back') }} />
+      <PublicHeader lang={lang} setLang={setLang} />
       <main className="mx-auto grid w-full max-w-[420px] flex-1 content-center gap-6 py-8 sm:gap-7">
         <div className="grid gap-1.5">
           <h1 className="display text-[32px] [word-break:keep-all] sm:text-[36px]">
@@ -201,6 +201,11 @@ export function ForgotPassword() {
           </Button>
         </form>
       )}
+      <p className="text-sm">
+        <Link to="/login" className="font-semibold text-ink underline decoration-tally decoration-2 underline-offset-4">
+          {t('back')}
+        </Link>
+      </p>
     </Shell>
   );
 }
