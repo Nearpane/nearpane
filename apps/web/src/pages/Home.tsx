@@ -4,10 +4,8 @@ import '@/lib/hosted';
 import { useSignedIn } from '@/lib/signed-in';
 import Dashboard from './Dashboard';
 
-// Only a hosted build has landing pages; the open-source build leaves them out of the bundle.
+// Only a hosted build has a landing page; the open-source build leaves it out of the bundle.
 export const Landing = __RDESK_HOSTED__ ? lazy(() => import('./Landing')) : null;
-/** The illustrated one, at /new. */
-export const LandingArt = __RDESK_HOSTED__ ? lazy(() => import('./LandingArt')) : null;
 
 /** `/`: the dashboard when logged in; otherwise the landing page (hosted build) or the login page. */
 export default function Home() {

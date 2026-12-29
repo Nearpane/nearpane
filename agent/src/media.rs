@@ -260,7 +260,10 @@ impl Stream {
             })?;
         }
 
-        pipeline.set_state(gst::State::Playing)?;
+        if let Err(e) = pipeline.set_state(gst::State::Playing) {
+            stop(&pipeline);
+            return Err(e.into());
+        }
         let enc = pipeline.by_name("enc").context("encoder missing")?;
         let fps_caps = pipeline.by_name("fps").context("fps capsfilter missing")?;
         let fast_fps = opts.desktop.refresh_rate().map_or(opts.fast_fps, |hz| opts.fast_fps.min(hz)).max(opts.fps);
@@ -292,11 +295,24 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        if let Some(bus) = self.pipeline.bus() {
-            bus.set_flushing(true); // unblocks the bus thread
-        }
-        let _ = self.pipeline.set_state(gst::State::Null);
+        stop(&self.pipeline);
         tracing::info!("stream stopped");
+    }
+}
+
+/// Stop a stream's pipeline, and the thread reading its bus.
+fn stop(pipeline: &gst::Pipeline) {
+    let bus = pipeline.bus();
+    // Errors from here on are of its stopping: nobody needs them.
+    if let Some(bus) = &bus {
+        bus.set_flushing(true);
+    }
+    let _ = pipeline.set_state(gst::State::Null);
+    // Flushing doesn't wake a thread waiting for a message; a message does.
+    // Only now: stopping throws away what is on the bus.
+    if let Some(bus) = &bus {
+        bus.set_flushing(false);
+        let _ = bus.post(gst::message::Eos::new());
     }
 }
 
@@ -1611,6 +1627,118 @@ fn pct(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod stream_tests {
+    use super::*;
+    use crate::platform::CursorImage;
+
+    /// A screen without a desktop, for the stream alone.
+    struct Bars(&'static str);
+
+    impl Desktop for Bars {
+        fn describe(&self) -> String {
+            "test bars".into()
+        }
+        fn capture_source(&self) -> String {
+            self.0.into()
+        }
+        fn screen_size(&self) -> Result<(u32, u32)> {
+            Ok((320, 240))
+        }
+        fn resize(&self, w: u32, h: u32) -> Result<(u32, u32)> {
+            Ok((w, h))
+        }
+        fn spawn_input(&self) -> Result<Sender<InputEvent>> {
+            bail!("none")
+        }
+        fn watch_cursor(&self, _: &mut dyn FnMut(CursorImage)) -> Result<()> {
+            Ok(())
+        }
+        fn watch_clipboard(&self, _: &mut dyn FnMut()) -> Result<()> {
+            Ok(())
+        }
+        fn set_clipboard_files(&self, _: &[std::path::PathBuf]) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn opts(source: &'static str) -> MediaOpts {
+        MediaOpts {
+            desktop: Arc::new(Bars(source)),
+            encoder: Encoder::Software,
+            fps: 30,
+            bitrate_kbps: 2000,
+            fast_fps: 30,
+            fast_bitrate_kbps: 2000,
+            allow_resize: false,
+        }
+    }
+
+    fn links() -> (Links, tokio::sync::mpsc::UnboundedReceiver<Ctl>) {
+        let (ctl, told) = tokio::sync::mpsc::unbounded_channel();
+        let links = Links {
+            key: Arc::default(),
+            ws: tokio::sync::mpsc::unbounded_channel().0,
+            ctl,
+            clip: std::sync::mpsc::channel().0,
+            room: Arc::new(Room::new(std::sync::mpsc::channel().0)),
+            cursor: Arc::default(),
+            gates: Arc::new(Gates::new(false)),
+            stream: Arc::default(),
+            ca_cert: None,
+        };
+        (links, told)
+    }
+
+    /// Waits for a stream's own threads to be gone: how many are left.
+    fn threads_left() -> usize {
+        let count = || crate::platform::threads_named("gst-bus") + crate::platform::threads_named("rate");
+        for _ in 0..50 {
+            if count() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        count()
+    }
+
+    // One test: it counts threads by name, in the whole process.
+    #[test]
+    fn a_stopped_stream_leaves_no_threads() {
+        gst::init().unwrap();
+        if gst::ElementFactory::find("x264enc").is_none() && gst::ElementFactory::find("openh264enc").is_none() {
+            eprintln!("skipped: no software encoder here");
+            return;
+        }
+        let (links, mut told) = links();
+        for _ in 0..3 {
+            let s = Stream::shared(&opts("videotestsrc name=src is-live=true"), &links).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert_eq!(crate::platform::threads_named("gst-bus"), 1);
+            drop(s);
+        }
+        assert_eq!(threads_left(), 0);
+        assert!(told.try_recv().is_err(), "stopping isn't a failure");
+
+        // Errors still get through, and stopping after one is fine too.
+        let s = Stream::shared(&opts("videotestsrc name=src is-live=true"), &links).unwrap();
+        gst::element_error!(s.pipeline.by_name("src").unwrap(), gst::ResourceError::Read, ["gone"]);
+        let mut failed = None;
+        for _ in 0..50 {
+            failed = told.try_recv().ok();
+            if failed.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(matches!(failed, Some(Ctl::StreamFailed { capture: true, .. })));
+        drop(s);
+        // A screen that can't be captured: the stream doesn't even start.
+        assert!(Stream::shared(&opts("filesrc name=src location=/nonexistent"), &links).is_err());
+        assert_eq!(threads_left(), 0);
+    }
 }
 
 #[cfg(test)]

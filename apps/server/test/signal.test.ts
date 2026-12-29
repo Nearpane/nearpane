@@ -177,7 +177,11 @@ test('full handshake: mutual auth, MACed offer/answer, ICE relay', async () => {
   const ice = await agent.next('ice');
   assert.equal(ice.sdpMLineIndex, 0);
 
+  // A page being reloaded says goodbye and closes at once: the agent must hear
+  // the goodbye (it ignores a mere client-left once connected peer to peer).
+  client.send({ type: 'bye', reason: 'page closed' });
   client.ws.close();
+  assert.equal((await agent.next('bye')).sid, sid);
   const left = await agent.next('client-left');
   assert.equal(left.sid, sid);
   agent.ws.close();
