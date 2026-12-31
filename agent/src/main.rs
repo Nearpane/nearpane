@@ -1070,6 +1070,7 @@ impl Agent<'_> {
             "notice": platform::screen_notice(),
             "access": self.cfg.access(),
             "actions": actions::available(),
+            "transports": Transport::ALL.map(Transport::name),
             "system": machine::snapshot(),
             // No desktop session (--session-cmd): one starts on connecting.
             "signedOut": self.desktop_session.as_ref().map(|s| !s.running()),
@@ -1093,6 +1094,11 @@ impl Agent<'_> {
         self.opts.fast_fps = num("fastFps", 5, MAX_FAST_FPS).unwrap_or(base.fast_fps);
         self.opts.fast_bitrate_kbps = num("fastBitrateKbps", 300, MAX_FAST_KBPS).unwrap_or(base.fast_bitrate_kbps);
         self.opts.allow_resize = flag("allowResize").unwrap_or(base.allow_resize);
+        // For new sessions; the running ones keep theirs.
+        self.opts.transport = s.get("transport").and_then(Value::as_str).and_then(Transport::named).unwrap_or(base.transport);
+        if self.fallback.chosen(self.opts.transport.name()) {
+            tracing::info!("new sessions go over {}", self.opts.transport.name());
+        }
         self.links.gates.resize.store(self.opts.allow_resize, Relaxed);
         let virtual_display = flag("virtualDisplay").unwrap_or(false);
         platform::set_virtual_display(virtual_display);
@@ -1220,8 +1226,8 @@ impl Agent<'_> {
         }
     }
 
-    /// The transport a new session gets. The one place that decides; a choice
-    /// per desktop from the dashboard belongs here, too.
+    /// The transport a new session gets: the one chosen on the dashboard or the
+    /// command line, unless it failed for them. The one place that decides.
     fn transport_for(&self, sid: &str) -> Transport {
         if self.opts.transport == Transport::Str0m {
             if let Some(why) = self.fallback.why(&self.fallback_id(&self.sessions[sid].who), unix_now()) {

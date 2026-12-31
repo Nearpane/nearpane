@@ -113,7 +113,7 @@ Agent options (`tabdoor-agent run --help`): `--display`, `--encoder auto|softwar
 `--fps` (default 30), `--bitrate-kbps` (default 4000), `--fast-fps` / `--fast-bitrate-kbps`
 (on a LAN, default 60 / 20000), `--no-resize`. Dashboard settings override these.
 `--transport str0m` tries the transport being built to replace GStreamer's `webrtcbin`
-(the default).
+(the default); the dashboard can choose it per desktop.
 
 ## Deploy the hosted service
 

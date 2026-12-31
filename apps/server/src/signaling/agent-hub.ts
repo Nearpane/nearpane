@@ -24,6 +24,8 @@ export interface AgentInfo {
   access?: 'account' | 'link';
   /** Remote actions it can do (see devices.service ACTIONS). */
   actions?: string[];
+  /** The transports it can stream over (the `transport` setting); older agents don't say. */
+  transports?: string[];
   /** About the machine, refreshed every few minutes. */
   system?: SystemInfo;
   /** Nobody is signed in: the agent opens a desktop session on connecting (Linux --session-cmd). */
@@ -191,6 +193,7 @@ export function cleanInfo(info: unknown): AgentInfo {
   if (i.access === 'account' || i.access === 'link') out.access = i.access;
   if (i.signedOut === true) out.signedOut = true;
   if (Array.isArray(i.actions)) out.actions = i.actions.filter((a): a is string => typeof a === 'string').slice(0, 10).map((a) => a.slice(0, 30));
+  if (Array.isArray(i.transports)) out.transports = i.transports.filter((t): t is string => typeof t === 'string').slice(0, 5).map((t) => t.slice(0, 30));
   if (i.system && typeof i.system === 'object') {
     const s = i.system as Record<string, unknown>;
     const sys: SystemInfo = {};

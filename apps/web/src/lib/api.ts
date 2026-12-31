@@ -45,6 +45,8 @@ export interface DeviceInfo {
   notice?: string;
   /** Remote actions the agent can do. */
   actions?: string[];
+  /** The transports it can stream over; older agents don't say. */
+  transports?: string[];
   system?: SystemInfo;
   access?: 'account' | 'link';
   /** Nobody is signed in; connecting opens a new desktop session (Linux). */
@@ -62,6 +64,7 @@ export type Settings = Partial<{
   fileTransfer: boolean;
   autoUpdate: boolean;
   thumbnails: boolean;
+  transport: 'webrtcbin' | 'str0m';
 }>;
 
 export interface SystemInfo {

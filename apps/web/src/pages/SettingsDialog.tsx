@@ -26,6 +26,12 @@ const FLAGS = [
   { key: 'thumbnails', label: 'set.thumbnails' },
 ] as const;
 
+const TRANSPORTS = [
+  { value: 'default', label: 'set.transportDefault' },
+  { value: 'webrtcbin', label: 'set.transportStable' },
+  { value: 'str0m', label: 'set.transportNew' },
+] as const;
+
 type NumKey = (typeof NUMBERS)[number]['key'];
 type FlagKey = (typeof FLAGS)[number]['key'];
 
@@ -52,6 +58,7 @@ export default function SettingsDialog({
     autoUpdate: true,
     thumbnails: false,
   });
+  const [transport, setTransport] = useState<(typeof TRANSPORTS)[number]['value']>('default');
   const [tags, setTags] = useState('');
   const [error, setError] = useState('');
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -77,6 +84,7 @@ export default function SettingsDialog({
       autoUpdate: s.autoUpdate ?? true,
       thumbnails: s.thumbnails ?? false,
     });
+    setTransport(s.transport ?? 'default');
     setTags(device.tags.join(', '));
     setError('');
     setConfirmRemove(false);
@@ -86,6 +94,8 @@ export default function SettingsDialog({
   if (!device) return null;
 
   const manage = canManage(device.role);
+  /** Agents from before the setting would ignore it. */
+  const pickTransport = !!device.info.transports?.includes('str0m');
   const moveTo = workspaces.filter((w) => canManage(w.role));
   /** The other workspace picked, if any: saving moves the desktop there. */
   const moving = moveTo.find((w) => w.id === target && w.id !== device.workspace.id);
@@ -94,11 +104,15 @@ export default function SettingsDialog({
     e.preventDefault();
     const settings: Settings = { ...flags };
     // Empty = back to the agent's default: send nothing, and drop the stored value.
-    const clear: NumKey[] = [];
+    const clear: (keyof Settings)[] = [];
     for (const { key } of NUMBERS) {
       if (nums[key] === '') {
         if (device!.settings[key] !== undefined) clear.push(key);
       } else settings[key] = Number(nums[key]);
+    }
+    if (pickTransport) {
+      if (transport !== 'default') settings.transport = transport;
+      else if (device!.settings.transport !== undefined) clear.push('transport');
     }
     try {
       await api('PATCH', `/api/devices/${device!.id}`, { name, settings, clear, tags: tags.split(',') });
@@ -198,6 +212,26 @@ export default function SettingsDialog({
                 </div>
               ))}
             </div>
+            {pickTransport && (
+              <div className="grid gap-1.5">
+                <Label htmlFor="s-transport" className="text-xs text-muted-foreground">
+                  {t('set.transport')}
+                </Label>
+                <Select value={transport} onValueChange={(v) => setTransport(v as typeof transport)} disabled={!manage}>
+                  <SelectTrigger id="s-transport" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {TRANSPORTS.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>
+                        {t(o.label)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">{t('set.transportHint')}</p>
+              </div>
+            )}
             <p className="text-xs text-muted-foreground">{t('set.videoHint')}</p>
           </fieldset>
 

@@ -594,6 +594,28 @@ test('updates: release files are served, behind desktops are flagged, admins can
   assert.equal((await api('POST', '/api/devices/updatedevice01/update', {}, alice)).status, 409, 'offline');
 });
 
+test('transport: admins choose it per desktop, from two values, and can go back to the default', async () => {
+  const { cookie, team, agent } = await teamDesktop('transport@example.com', 'transportdev1');
+  const member = await signup('transportmember@example.com');
+  const invite = (await api('POST', `/api/workspaces/${team.id}/invites`, { email: 'transportmember@example.com', role: 'member' }, cookie)).body;
+  assert.equal((await api('POST', `/api/invites/${invite.token}/accept`, {}, member)).status, 200);
+  const url = '/api/devices/transportdev1';
+
+  agent.send({ type: 'status', info: { access: 'account', transports: ['webrtcbin', 'str0m', 7] } });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual((await api('GET', `/api/devices?workspace=${team.id}`, null, cookie)).body.devices[0].info.transports, ['webrtcbin', 'str0m']);
+
+  assert.equal((await api('PATCH', url, { settings: { transport: 'str0m' } }, member)).status, 403);
+  for (const bad of ['quic', '', 1, true, null, ['str0m']]) {
+    assert.deepEqual((await api('PATCH', url, { settings: { transport: bad } }, cookie)).body.device.settings, {});
+  }
+  assert.deepEqual((await api('PATCH', url, { settings: { transport: 'str0m', fps: 20 } }, cookie)).body.device.settings, { transport: 'str0m', fps: 20 });
+  assert.deepEqual((await agent.next('settings')).settings, { transport: 'str0m', fps: 20 });
+  assert.deepEqual((await api('PATCH', url, { clear: ['transport'] }, cookie)).body.device.settings, { fps: 20 });
+  assert.deepEqual((await agent.next('settings')).settings, { fps: 20 });
+  agent.ws.close();
+});
+
 // --- dashboard: history, sessions, sharing, actions, account -------------------
 
 /** A team with an online desktop that accepts passes; returns the owner's cookie and the agent. */

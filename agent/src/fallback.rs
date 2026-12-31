@@ -61,26 +61,47 @@ struct Entry {
     why: String,
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    /// The transport last chosen: the settings come again on each connection to
+    /// the server, and only a change is to clear the entries.
+    chosen: Option<String>,
+    entries: HashMap<String, Entry>,
+}
+
 /// Kept in a file, as the agent restarts now and then (after each session on
 /// Windows) and would run into the same failure again.
 #[derive(Default)]
 pub struct Fallback {
     path: Option<PathBuf>,
-    entries: HashMap<String, Entry>,
+    saved: Saved,
     /// When connections broke lately.
     drops: HashMap<String, Vec<u64>>,
 }
 
 impl Fallback {
     pub fn load(path: PathBuf) -> Self {
-        let entries = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Self { path: Some(path), entries, drops: HashMap::new() }
+        let saved = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Self { path: Some(path), saved, drops: HashMap::new() }
+    }
+
+    /// The transport chosen on the dashboard or the command line. Another one
+    /// than before gives everybody a fresh start. Returns whether it is another.
+    pub fn chosen(&mut self, transport: &str) -> bool {
+        // Nothing chosen yet, and the default now: no need for a file.
+        if self.saved.chosen.as_deref().unwrap_or("webrtcbin") == transport {
+            return false;
+        }
+        self.saved = Saved { chosen: Some(transport.into()), entries: HashMap::new() };
+        self.drops.clear();
+        self.save();
+        true
     }
 
     /// Why `who` gets webrtcbin now, if so.
     pub fn why(&self, who: &str, now: u64) -> Option<&str> {
         // A clock set back must not make it last for ever.
-        self.entries.get(who).filter(|e| now < e.until && e.until - now <= e.secs).map(|e| e.why.as_str())
+        self.saved.entries.get(who).filter(|e| now < e.until && e.until - now <= e.secs).map(|e| e.why.as_str())
     }
 
     /// A session on str0m ended. Returns for how long `who` gets webrtcbin, if
@@ -91,7 +112,7 @@ impl Fallback {
             Outcome::Fine => {
                 // Not while webrtcbin's time lasts: this session is from before
                 // it, or of someone else with the same link.
-                if self.why(who, now).is_none() && self.entries.remove(who).is_some() {
+                if self.why(who, now).is_none() && self.saved.entries.remove(who).is_some() {
                     self.save();
                 }
                 return None;
@@ -112,10 +133,10 @@ impl Fallback {
         if self.why(who, now).is_some() {
             return None;
         }
-        let secs = self.entries.get(who).map_or(FIRST_SECS, |e| (e.secs * 2).min(LONGEST_SECS));
+        let secs = self.saved.entries.get(who).map_or(FIRST_SECS, |e| (e.secs * 2).min(LONGEST_SECS));
         // Old ones have no say in how long the next takes.
-        self.entries.retain(|_, e| now < e.until + LONGEST_SECS);
-        self.entries.insert(who.into(), Entry { until: now + secs, secs, why });
+        self.saved.entries.retain(|_, e| now < e.until + LONGEST_SECS);
+        self.saved.entries.insert(who.into(), Entry { until: now + secs, secs, why });
         self.save();
         Some(Duration::from_secs(secs))
     }
@@ -123,8 +144,8 @@ impl Fallback {
     fn save(&self) {
         let Some(path) = &self.path else { return };
         let tmp = path.with_extension("tmp");
-        let saved = serde_json::to_vec(&self.entries).map_err(Into::into).and_then(|b| std::fs::write(&tmp, b)).and_then(|()| std::fs::rename(&tmp, path));
-        if let Err(e) = saved {
+        let written = serde_json::to_vec(&self.saved).map_err(Into::into).and_then(|b| std::fs::write(&tmp, b)).and_then(|()| std::fs::rename(&tmp, path));
+        if let Err(e) = written {
             tracing::warn!("saving {}: {e}", path.display());
         }
     }
@@ -180,11 +201,29 @@ mod tests {
     }
 
     #[test]
+    fn another_choice_starts_afresh() {
+        let mut f = Fallback::default();
+        assert!(!f.chosen("webrtcbin"));
+        assert!(f.chosen("str0m"));
+        f.ended("a", Unreached, "x", T);
+        f.ended("b", Dropped, "x", T);
+        // The settings again, on reconnecting or for another change.
+        assert!(!f.chosen("str0m"));
+        assert!(f.why("a", T + 1).is_some());
+        assert!(f.chosen("webrtcbin"));
+        assert!(f.chosen("str0m"));
+        assert_eq!(f.why("a", T + 1), None);
+        assert_eq!(f.ended("b", Dropped, "x", T + 1), None);
+    }
+
+    #[test]
     fn survives_a_restart() {
         let path = std::env::temp_dir().join(format!("tabdoor-fallback-{}.json", std::process::id()));
         let mut f = Fallback::load(path.clone());
+        f.chosen("str0m");
         f.ended("a", Unreached, "x", T);
-        let again = Fallback::load(path.clone());
+        let mut again = Fallback::load(path.clone());
+        assert!(!again.chosen("str0m"));
         let _ = std::fs::remove_file(&path);
         assert_eq!(again.why("a", T + 10), Some("no connection: x"));
     }

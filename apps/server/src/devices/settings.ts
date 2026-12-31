@@ -17,16 +17,18 @@ export const SETTINGS: Record<string, (v: unknown) => boolean> = {
   autoUpdate: (v) => typeof v === 'boolean',
   /** Send a small screen preview every minute for the dashboard (default off). */
   thumbnails: (v) => typeof v === 'boolean',
+  /** What carries the stream (unset: the agent's own default). */
+  transport: (v) => v === 'webrtcbin' || v === 'str0m',
 };
 
-export type Settings = Record<string, number | boolean>;
+export type Settings = Record<string, number | boolean | string>;
 
 export function cleanSettings(input: unknown): Settings {
   const out: Settings = {};
   if (!input || typeof input !== 'object') return out;
   for (const [k, ok] of Object.entries(SETTINGS)) {
     const v = (input as Record<string, unknown>)[k];
-    if (k in input && ok(v)) out[k] = v as number | boolean;
+    if (k in input && ok(v)) out[k] = v as number | boolean | string;
   }
   return out;
 }
